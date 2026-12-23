@@ -41,7 +41,7 @@ apt install -y \
     qml-module-qtquick-window2 \
     libqt5gui5
 
-echo "→ Installing utilities..."
+echo "→ Installing utilities and llama.cpp build tools..."
 apt install -y \
     curl \
     wget \
@@ -49,6 +49,10 @@ apt install -y \
     unzip \
     jq \
     sox \
+    cmake \
+    ninja-build \
+    ccache \
+    libcurl4-openssl-dev \
     libgpiod-dev \
     netcat-openbsd \
     systemd

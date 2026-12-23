@@ -53,7 +53,7 @@ echo "→ Installing Python dependencies..."
 apt install -y libgpiod-dev python3-libgpiod || apt install -y libgpiod-dev
 
 # Install Python packages
-pip3 install --break-system-packages "ollama>=0.6.0"
+pip3 install --break-system-packages requests "ollama>=0.6.0"
 if ! python3 -c "import gpiod" 2>/dev/null; then
     pip3 install --break-system-packages "gpiod>=2.2.0"
 fi
@@ -111,6 +111,7 @@ echo "✓ Configuration checked"
 
 # Install systemd service files
 echo "→ Installing systemd service units..."
+smart_install 644 "${SCRIPT_DIR}/services/llama-server.service" /etc/systemd/system/llama-server.service
 smart_install 644 "${SCRIPT_DIR}/services/ai-chatbot.service" /etc/systemd/system/ai-chatbot.service
 smart_install 644 "${SCRIPT_DIR}/services/shatrox-buttons.service" /etc/systemd/system/shatrox-buttons.service
 smart_install 644 "${SCRIPT_DIR}/services/shatrox-display.service" /etc/systemd/system/shatrox-display.service
@@ -119,16 +120,23 @@ smart_install 644 "${SCRIPT_DIR}/services/shatrox-volume-monitor.service" /etc/s
 smart_install 644 "${SCRIPT_DIR}/services/startup-sound.service" /etc/systemd/system/startup-sound.service
 smart_install 644 "${SCRIPT_DIR}/services/shatrox-motor-control.service" /etc/systemd/system/shatrox-motor-control.service
 
-# Install Ollama systemd drop-in (keep unified model resident in RAM after reboot)
+# Install Ollama systemd drop-in (used when backend = ollama)
 if [ -f "${SCRIPT_DIR}/services/ollama-override.conf" ]; then
     mkdir -p /etc/systemd/system/ollama.service.d
     smart_install 644 "${SCRIPT_DIR}/services/ollama-override.conf" /etc/systemd/system/ollama.service.d/override.conf
 fi
 
-
-# Reload systemd and enable services
-echo "→ Enabling and starting services..."
+# Reload systemd and enable services for the configured backend
+echo "→ Enabling services..."
 systemctl daemon-reload
+LLM_BACKEND=$(awk -F'=' '/^[[:space:]]*backend[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}' /etc/ai-chatbot/config.ini 2>/dev/null || true)
+LLM_BACKEND=${LLM_BACKEND:-llamacpp}
+if [ "$LLM_BACKEND" = "llamacpp" ]; then
+    systemctl enable llama-server.service
+else
+    systemctl disable llama-server.service 2>/dev/null || true
+    systemctl enable ollama.service 2>/dev/null || true
+fi
 systemctl enable ai-chatbot.service
 systemctl enable shatrox-buttons.service
 systemctl enable shatrox-display.service

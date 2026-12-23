@@ -8,6 +8,7 @@ Modified for VOSK ASR (offline speech recognition)
 import os
 import sys
 import time
+import base64
 import socket
 import threading
 import subprocess
@@ -19,6 +20,13 @@ from pathlib import Path
 from datetime import datetime
 from enum import Enum
 from collections import deque
+from types import SimpleNamespace
+
+# HTTP client for llama-server (OpenAI-compatible API)
+try:
+    import requests
+except ImportError:
+    requests = None
 
 # VOSK imports
 try:
@@ -27,12 +35,13 @@ except ImportError:
     print("ERROR: VOSK not installed. Run: pip3 install vosk")
     sys.exit(1)
 
-# Ollama import
+# Ollama import (optional when using llama-server backend)
 try:
     import ollama
+    OLLAMA_AVAILABLE = True
 except ImportError:
-    print("ERROR: Ollama Python package not installed. Run: pip3 install ollama")
-    sys.exit(1)
+    ollama = None
+    OLLAMA_AVAILABLE = False
 
 # Wake word detection and audio processing imports
 try:
@@ -206,9 +215,14 @@ class AIChatBot:
         # Load VOSK model
         self.load_vosk_model()
         
-        # Initialize Ollama client (network or local) and LLM runtime options
-        self.ollama_client = self.init_ollama_client()
+        # Initialize LLM backend ('llamacpp' default or 'ollama') and runtime options
+        self.llm_backend = self.config['llm'].get('backend', 'llamacpp').strip().lower()
+        self.llamacpp_url = self.config['llamacpp'].get('server_url', 'http://127.0.0.1:8080').rstrip('/')
+        self.llamacpp_model = self.config['llamacpp'].get('model_name', 'qwen3.5')
+        self.llamacpp_timeout = int(self.config['llamacpp'].get('timeout', 60))
+        self._http_session = requests.Session() if requests is not None else None
         self.use_network_ollama = self.config['ollama']['ollama_host'] != 'local'
+        self.ollama_client = self.init_ollama_client() if (self.llm_backend == 'ollama' or self.use_network_ollama) else None
         self.llm_think = self.config['llm'].getboolean('think', fallback=False)
         self.llm_num_ctx = int(self.config['llm'].get('num_ctx', 2048))
         raw_keep_alive = self.config['llm'].get('keep_alive', '-1').strip()
@@ -232,7 +246,10 @@ class AIChatBot:
             sys.exit(1)
     
     def init_ollama_client(self):
-        """Initialize Ollama client (network or local)"""
+        """Initialize Ollama client (network or local) when Ollama backend is enabled"""
+        if not OLLAMA_AVAILABLE:
+            self.log("Ollama Python package not installed; using llama.cpp backend only", "WARN")
+            return None
         ollama_host = self.config['ollama']['ollama_host']
         
         if ollama_host != 'local':
@@ -249,6 +266,11 @@ class AIChatBot:
         config = configparser.ConfigParser()
         
         # Defaults
+        config['llamacpp'] = {
+            'server_url': 'http://127.0.0.1:8080',
+            'model_name': 'qwen3.5',
+            'timeout': '60'
+        }
         config['ollama'] = {
             'ollama_host': 'local',
             'network_vision_model': 'qwen3.5:0.8b-q8_0',
@@ -256,6 +278,7 @@ class AIChatBot:
             'network_timeout': '5'
         }
         config['llm'] = {
+            'backend': 'llamacpp',
             'system_prompt': 'You are a helpful robot. Answer in 1 sentence maximum. Be direct and concise.',
             'text_model': 'qwen3.5:0.8b-q8_0',
             'vision_model': 'qwen3.5:0.8b-q8_0',
@@ -682,8 +705,82 @@ class AIChatBot:
             kwargs.pop('think', None)
             return client.chat(**kwargs)
 
+    def _encode_messages_openai(self, messages):
+        """Convert internal/Ollama-style messages (including image file paths) to OpenAI format."""
+        oai_messages = []
+        for msg in messages:
+            role = msg.get('role', 'user')
+            content = msg.get('content', '')
+            images = msg.get('images')
+            if images:
+                parts = []
+                for img_path in images:
+                    with open(img_path, 'rb') as f:
+                        b64 = base64.b64encode(f.read()).decode('ascii')
+                    parts.append({
+                        'type': 'image_url',
+                        'image_url': {'url': f'data:image/jpeg;base64,{b64}'},
+                    })
+                if content:
+                    parts.append({'type': 'text', 'text': content})
+                oai_messages.append({'role': role, 'content': parts})
+            else:
+                oai_messages.append({'role': role, 'content': content})
+        return oai_messages
+
+    def _llamacpp_chat(self, messages, tools=None, temperature=None, num_predict=None):
+        """Call local llama-server OpenAI-compatible /v1/chat/completions endpoint."""
+        temp = float(self.config['llm'].get('temperature', 0.7)) if temperature is None else temperature
+        payload = {
+            'model': self.llamacpp_model,
+            'messages': self._encode_messages_openai(messages),
+            'temperature': temp,
+        }
+        if num_predict is not None:
+            payload['max_tokens'] = int(num_predict)
+        if tools is not None:
+            payload['tools'] = tools
+
+        url = f"{self.llamacpp_url}/v1/chat/completions"
+        if self._http_session is not None:
+            resp = self._http_session.post(url, json=payload, timeout=self.llamacpp_timeout)
+            resp.raise_for_status()
+            data = resp.json()
+        else:
+            import urllib.request
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode('utf-8'),
+                headers={'Content-Type': 'application/json'},
+            )
+            with urllib.request.urlopen(req, timeout=self.llamacpp_timeout) as r:
+                data = json.loads(r.read().decode('utf-8'))
+
+        choice_msg = data['choices'][0]['message']
+        norm_msg = {'content': choice_msg.get('content') or ''}
+        raw_calls = choice_msg.get('tool_calls') or []
+        if raw_calls:
+            parsed_calls = []
+            for tc in raw_calls:
+                fn = tc.get('function', {})
+                raw_args = fn.get('arguments', {})
+                if isinstance(raw_args, str):
+                    try:
+                        parsed_args = json.loads(raw_args) if raw_args.strip() else {}
+                    except json.JSONDecodeError:
+                        parsed_args = {}
+                elif isinstance(raw_args, dict):
+                    parsed_args = raw_args
+                else:
+                    parsed_args = {}
+                parsed_calls.append(
+                    SimpleNamespace(function=SimpleNamespace(name=fn.get('name', ''), arguments=parsed_args))
+                )
+            norm_msg['tool_calls'] = parsed_calls
+        return {'message': norm_msg, 'timings': data.get('timings', {})}
+
     def ollama_chat(self, messages, model_type='text', tools=None, temperature=None, num_predict=None):
-        """Unified Ollama chat helper: supports offline-local and optional network -> local fallback"""
+        """Unified LLM/VLM chat helper supporting llama.cpp (default) and Ollama (+ optional LAN fallback)."""
         options = {
             'num_ctx': self.llm_num_ctx,
             'temperature': float(self.config['llm'].get('temperature', 0.7)) if temperature is None else temperature,
@@ -695,7 +792,7 @@ class AIChatBot:
         net_key = 'network_vision_model' if model_type == 'vision' else 'network_text_model'
         local_model = self.config['llm'][local_key]
         
-        if self.use_network_ollama:
+        if self.use_network_ollama and self.ollama_client is not None:
             net_model = self.config['ollama'][net_key]
             self.log(f"Using network Ollama ({model_type}): {net_model}")
             try:
@@ -703,8 +800,14 @@ class AIChatBot:
                 self.log("Network Ollama success")
                 return resp
             except Exception as e:
-                self.log(f"Network Ollama failed: {e}, falling back to local ({local_model})", "WARN")
+                self.log(f"Network Ollama failed: {e}, falling back to local backend ({self.llm_backend})", "WARN")
         
+        if self.llm_backend == 'llamacpp':
+            self.log(f"Using local llama-server ({model_type}): {self.llamacpp_url}")
+            return self._llamacpp_chat(messages, tools=tools, temperature=options['temperature'], num_predict=num_predict)
+        
+        if not OLLAMA_AVAILABLE:
+            raise RuntimeError("Ollama backend selected but ollama Python package is not installed")
         self.log(f"Using local Ollama ({model_type}): {local_model}")
         return self._call_ollama(ollama, local_model, messages, options, tools=tools)
 
@@ -1581,10 +1684,36 @@ class AIChatBot:
             os.remove(SOCKET_PATH)
     
     def preload_local_model(self):
-        """Preload the local Ollama model into RAM in the background after boot/start"""
+        """Ensure local inference backend is warm and ready in RAM after boot/start."""
+        deadline = time.time() + 60.0
+        if self.llm_backend == 'llamacpp':
+            health_url = f"{self.llamacpp_url}/health"
+            self.log(f"Waiting for local llama-server health: {health_url}")
+            t0 = time.monotonic()
+            while time.time() < deadline and not self.shutdown_event.is_set():
+                try:
+                    if self._http_session is not None:
+                        r = self._http_session.get(health_url, timeout=2)
+                        ok = r.status_code == 200
+                    else:
+                        import urllib.request
+                        with urllib.request.urlopen(health_url, timeout=2) as r:
+                            ok = r.status == 200
+                    if ok:
+                        dt = time.monotonic() - t0
+                        self.log(f"Local llama-server ready in RAM ({dt:.2f}s)")
+                        return
+                except Exception:
+                    pass
+                if self.shutdown_event.wait(1.0):
+                    return
+            self.log("llama-server health wait timed out", "WARN")
+            return
+
+        if not OLLAMA_AVAILABLE:
+            return
         model = self.config['llm']['text_model']
         self.log(f"Preloading local Ollama model in background: {model}")
-        deadline = time.time() + 60.0
         while time.time() < deadline and not self.shutdown_event.is_set():
             try:
                 t0 = time.monotonic()
@@ -1604,14 +1733,14 @@ class AIChatBot:
         self.log("="*50)
         self.log("AI Chatbot Service Started")
         self.log(f"ASR: VOSK (model: {VOSK_MODEL_PATH})")
-        self.log(f"Text LLM: {self.config['llm']['text_model']} (local)")
-        if self.use_network_ollama:
-            self.log(f"Network Text LLM: {self.config['ollama']['network_text_model']} @ {self.config['ollama']['ollama_host']} (with fallback to local)")
-            self.log(f"Network Vision LLM: {self.config['ollama']['network_vision_model']} @ {self.config['ollama']['ollama_host']} (with fallback to {self.config['llm']['vision_model']})")
+        self.log(f"LLM Backend: {self.llm_backend}")
+        if self.llm_backend == 'llamacpp':
+            self.log(f"Local llama-server: {self.llamacpp_url} (model={self.llamacpp_model})")
         else:
-            self.log(f"Vision LLM: {self.config['llm']['vision_model']} (local only)")
-            # Log network Ollama host even if not using network LLMs, for info
-            self.log(f"Network Ollama Host: {self.config['ollama']['ollama_host']}")
+            self.log(f"Text LLM: {self.config['llm']['text_model']} (local Ollama)")
+            self.log(f"Vision LLM: {self.config['llm']['vision_model']} (local Ollama)")
+        if self.use_network_ollama:
+            self.log(f"Network Ollama Override: {self.config['ollama']['ollama_host']} (with local fallback)")
         
         # Preload local model into RAM so first voice request after boot has no cold-load delay
         if not self.use_network_ollama:

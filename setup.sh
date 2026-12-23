@@ -60,7 +60,7 @@ Options:
 Examples:
   sudo ./setup.sh                    # Smart mode
   sudo ./setup.sh --force            # Re-run everything
-  sudo ./setup.sh --step 04          # Run only Ollama setup
+  sudo ./setup.sh --step 04          # Run only LLM backend setup (llama.cpp / Ollama)
   sudo ./setup.sh --from-step 06     # Resume from Piper setup
   sudo ./setup.sh --reconfigure      # Re-prompt for configurations
 
@@ -275,21 +275,31 @@ echo "╚═══════════════════════�
 echo ""
 log "All installation steps completed successfully!"
 echo ""
+LLM_BACKEND=$(awk -F'=' '/^\[llm\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*backend[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print tolower($2); exit}' /etc/ai-chatbot/config.ini 2>/dev/null || echo "llamacpp")
+if [ "$LLM_BACKEND" = "ollama" ]; then
+    LLM_SVC="ollama"
+    LLM_DESC="Ollama (LLM server)"
+else
+    LLM_SVC="llama-server"
+    LLM_DESC="llama-server (local llama.cpp LLM/VLM server)"
+fi
+
 echo "Next steps:"
 echo "  1. Reboot the system:"
 echo "     sudo reboot"
 echo ""
 echo "  2. After reboot, services will start automatically:"
-echo "     - Ollama (LLM server)"
+echo "     - $LLM_DESC"
 echo "     - AI Chatbot (orchestration)"
 echo "     - Button Service (GPIO monitoring)"
 echo "     - Display App (QML robot face)"
+echo "     - Motor Controller (PCA9685 + ultrasonic avoidance)"
 echo ""
-echo " 3. Check service status:"
-echo "     sudo systemctl status ollama ai-chatbot shatrox-buttons shatrox-display"
+echo "  3. Check service status:"
+echo "     sudo systemctl status $LLM_SVC ai-chatbot shatrox-buttons shatrox-display shatrox-motor-control"
 echo ""
 echo "  4. View logs:"
-echo "     sudo journalctl -u ai-chatbot -f"
+echo "     sudo journalctl -u $LLM_SVC -u ai-chatbot -f"
 echo ""
 echo "Enjoy your AI robot!"
 echo ""

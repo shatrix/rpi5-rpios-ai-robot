@@ -1,62 +1,50 @@
 #!/bin/bash
 ################################################################################
-# 04: Ollama Setup
-# Install Ollama LLM runtime
+# 04: LLM Backend Setup (native llama.cpp default, or optional Ollama)
+# Builds native Cortex-A76 llama-server with KleidiAI + LTO, or installs Ollama
 ################################################################################
 
 set -e
 
-# Parse arguments
 RECONFIGURE=false
 if [ "$1" = "--reconfigure" ]; then
     RECONFIGURE=true
 fi
 
-echo "=== Ollama Configuration ==="
+echo "=== LLM Backend Configuration ==="
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEFAULT_CONFIG="$SCRIPT_DIR/config/ai-chatbot.ini"
 CONFIG_FILE="/etc/ai-chatbot/config.ini"
 CONFIG_DIR="/etc/ai-chatbot"
 
-# Ensure config directory exists
 mkdir -p "$CONFIG_DIR"
 
-# Check if configuration already exists
 if [ -f "$CONFIG_FILE" ] && [ "$RECONFIGURE" = false ]; then
-    echo ""
-    echo "✓ Configuration file already exists: $CONFIG_FILE"
-    echo ""
-    echo "Current Ollama configuration:"
-    grep "ollama_host" "$CONFIG_FILE" || echo "  (unable to read config)"
-    grep "network_vision_model" "$CONFIG_FILE" || echo ""
-    echo ""
-    echo "To reconfigure, run: sudo ./setup.sh --reconfigure"
-    echo "Skipping configuration prompts..."
-    echo ""
-    
-    # Continue to Ollama installation check
-    SKIP_CONFIG=true
+    echo "Configuration file already exists: $CONFIG_FILE"
+    BACKEND=$(awk -F'=' '/^[[:space:]]*backend[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}' "$CONFIG_FILE")
+    BACKEND=${BACKEND:-llamacpp}
+    echo "  Detected backend: $BACKEND"
+    echo "  (Use 'sudo ./setup.sh --reconfigure --step 04' to change backend)"
 else
-    SKIP_CONFIG=false
-fi
+    echo ""
+    echo "Choose local LLM/VLM backend:"
+    echo "  1) Native llama.cpp (llama-server, Cortex-A76 + KleidiAI) [Recommended, fastest on RPi 5]"
+    echo "  2) Local Ollama (qwen3.5:0.8b-q8_0)"
+    echo "  3) Optional Network Ollama GPU server (with local llama.cpp fallback)"
+    echo ""
+    read -p "Enter choice [1/2/3] (default: 1): " CHOICE
+    CHOICE=${CHOICE:-1}
 
-if [ "$SKIP_CONFIG" = false ]; then
-    # Prompt for Ollama configuration
-    echo ""
-    echo "Choose Ollama setup:"
-    echo "  1) Local Ollama on RPi 5 (fully offline, unified qwen3.5:0.8b-q8_0) [Recommended]"
-    echo "  2) Optional Network Ollama GPU server (with automatic local fallback)"
-    echo ""
-    read -p "Enter choice [1/2] (default: 1): " OLLAMA_CHOICE
-    OLLAMA_CHOICE=${OLLAMA_CHOICE:-1}
-    
+    BACKEND="llamacpp"
     OLLAMA_HOST="local"
     NETWORK_MODEL="qwen3.5:0.8b-q8_0"
     NETWORK_TEXT_MODEL="qwen3.5:0.8b-q8_0"
-    
-    if [ "$OLLAMA_CHOICE" = "2" ]; then
-        echo ""
+
+    if [ "$CHOICE" = "2" ]; then
+        BACKEND="ollama"
+    elif [ "$CHOICE" = "3" ]; then
+        BACKEND="llamacpp"
         read -p "Enter network Ollama server IP address: " OLLAMA_IP
         read -p "Enter network Ollama server port (default: 11434): " OLLAMA_PORT
         OLLAMA_PORT=${OLLAMA_PORT:-11434}
@@ -64,64 +52,79 @@ if [ "$SKIP_CONFIG" = false ]; then
         NETWORK_MODEL=${NETWORK_MODEL_INPUT:-qwen3.5:0.8b-q8_0}
         read -p "Enter text model name on network server (default: qwen3.5:0.8b-q8_0): " NETWORK_TEXT_MODEL_INPUT
         NETWORK_TEXT_MODEL=${NETWORK_TEXT_MODEL_INPUT:-qwen3.5:0.8b-q8_0}
-        
         OLLAMA_HOST="${OLLAMA_IP}:${OLLAMA_PORT}"
-        
-        echo ""
-        echo "✓ Network Ollama configured (with local fallback):"
-        echo "  Host: $OLLAMA_HOST"
-        echo "  Text Model: $NETWORK_TEXT_MODEL"
-        echo "  Vision Model: $NETWORK_MODEL"
-    else
-        echo "✓ Using local offline Ollama (qwen3.5:0.8b-q8_0)"
     fi
-    
-    # Generate configuration from repo template so all sections ([llm], [wake_word], etc.) stay in sync
-    echo ""
-    echo "→ Writing configuration file: $CONFIG_FILE"
+
+    echo "-> Writing configuration file: $CONFIG_FILE"
     cp "$DEFAULT_CONFIG" "$CONFIG_FILE"
+    sed -i "s|^backend = .*|backend = ${BACKEND}|" "$CONFIG_FILE"
     sed -i "s|^ollama_host = .*|ollama_host = ${OLLAMA_HOST}|" "$CONFIG_FILE"
     sed -i "s|^network_vision_model = .*|network_vision_model = ${NETWORK_MODEL}|" "$CONFIG_FILE"
     sed -i "s|^network_text_model = .*|network_text_model = ${NETWORK_TEXT_MODEL}|" "$CONFIG_FILE"
-    
     chmod 644 "$CONFIG_FILE"
-    echo "✓ Configuration saved to $CONFIG_FILE"
+    echo "Configuration saved to $CONFIG_FILE (backend=${BACKEND})"
+fi
+
+if [ "$BACKEND" = "llamacpp" ]; then
+    echo ""
+    echo "=== Building Native llama.cpp (Cortex-A76 + KleidiAI + LTO) ==="
+
+    if [ -x /usr/local/bin/llama-server ] && [ "$RECONFIGURE" = false ]; then
+        echo "llama-server already installed: $(/usr/local/bin/llama-server --version 2>&1 | head -n 1)"
+        exit 0
+    fi
+
+    apt-get install -y cmake ninja-build libcurl4-openssl-dev ccache
+
+    if [ -d /opt/llama.cpp/.git ]; then
+        git -C /opt/llama.cpp pull --ff-only
+    else
+        rm -rf /opt/llama.cpp
+        git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /opt/llama.cpp
+    fi
+
+    cmake -B /opt/llama.cpp/build -S /opt/llama.cpp -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DGGML_NATIVE=ON \
+        -DGGML_CPU_KLEIDIAI=ON \
+        -DGGML_LTO=ON \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DLLAMA_BUILD_TESTS=OFF \
+        -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_BUILD_SERVER=ON \
+        -DLLAMA_BUILD_TOOLS=ON
+
+    cmake --build /opt/llama.cpp/build --target llama-server llama-bench -j"$(nproc)"
+    install -m 0755 /opt/llama.cpp/build/bin/llama-server /usr/local/bin/llama-server
+    install -m 0755 /opt/llama.cpp/build/bin/llama-bench /usr/local/bin/llama-bench
+
+    echo "llama-server installed: $(/usr/local/bin/llama-server --version 2>&1 | head -n 1)"
+    exit 0
 fi
 
 echo ""
-echo "=== Installing Local Ollama (primary offline runtime / fallback) ==="
+echo "=== Installing Local Ollama ==="
 
-# Check if Ollama is already installed
 if command -v ollama &> /dev/null; then
     echo "Ollama already installed: $(ollama --version)"
 else
     echo "-> Downloading and installing Ollama..."
     curl -fsSL https://ollama.com/install.sh | sh
-
-    # Verify installation
     if ! command -v ollama &> /dev/null; then
         echo "ERROR: Ollama installation failed!"
         exit 1
     fi
-
     echo "Ollama installed: $(ollama --version)"
 fi
 
-# Configure Ollama systemd drop-in for offline RPi 5 (keep single model pinned in RAM)
 if [ -f "$SCRIPT_DIR/services/ollama-override.conf" ]; then
     mkdir -p /etc/systemd/system/ollama.service.d
     install -m 0644 "$SCRIPT_DIR/services/ollama-override.conf" /etc/systemd/system/ollama.service.d/override.conf
     systemctl daemon-reload
 fi
 
-# Enable and start service
-echo "→ Enabling Ollama service..."
 systemctl enable ollama
 systemctl restart ollama
-
-# Wait for service to be ready
-echo "→ Waiting for Ollama service to start..."
-sleep 5
 
 MAX_WAIT=30
 WAITED=0
@@ -134,17 +137,10 @@ while [ $WAITED -lt $MAX_WAIT ]; do
 done
 
 if [ $WAITED -ge $MAX_WAIT ]; then
-    echo "❌ ERROR: Ollama service not ready after ${MAX_WAIT}s"
+    echo "ERROR: Ollama service not ready after ${MAX_WAIT}s"
     systemctl status ollama
     exit 1
 fi
 
-echo "✓ Ollama service running"
-
-echo ""
-echo "  Ollama installed and running"
-echo "  Service: ollama.service"
-echo "  Status: systemctl status ollama"
-echo ""
-
+echo "Ollama service running"
 exit 0

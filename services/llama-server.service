@@ -1,0 +1,35 @@
+[Unit]
+Description=SHATROX llama.cpp Local Multimodal Server (Qwen3.5)
+Documentation=https://github.com/shatrix/rpi5-rpios-ai-robot
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/bin/llama-server \
+    -m /usr/share/llama-models/model.gguf \
+    --mmproj /usr/share/llama-models/mmproj.gguf \
+    --host 127.0.0.1 \
+    --port 8080 \
+    -c 2048 \
+    -np 1 \
+    -t 4 \
+    -tb 4 \
+    -b 512 \
+    -ub 512 \
+    -fa on \
+    -ctk q8_0 \
+    -ctv q8_0 \
+    --cache-reuse 256 \
+    --jinja \
+    --reasoning-budget 0 \
+    --chat-template-kwargs '{"enable_thinking": false}' \
+    --no-webui
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=llama-server
+
+[Install]
+WantedBy=multi-user.target
