@@ -8,6 +8,10 @@
 ![Platform](https://img.shields.io/badge/Platform-Raspberry%20Pi%205-C51A4A?logo=raspberrypi&logoColor=white)
 ![Inference](https://img.shields.io/badge/Inference-llama.cpp%20%2B%20Qwen3.5--0.8B-111111)
 
+<p align="center">
+  <img src="images/hardware/shatrox-robot-hero.jpg" alt="SHATROX AI Robot" width="460">
+</p>
+
 SHATROX turns a Raspberry Pi 5 into a self-contained robot with natural voice interaction, on-device multimodal vision, an expressive touch display, and autonomous mobility. Everything - speech recognition, LLM reasoning, vision, text-to-speech, display UI, and motor control - runs locally without cloud services.
 
 The repository includes a stateful installer, systemd services, hardware wiring references, automated tests, CI checks, and an on-device verification suite so the robot can be reproduced and maintained reliably.
@@ -522,57 +526,67 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 <tr>
 <td width="50%">
 
-![Assembled Robot Head](images/hardware/rpi5-assembled-robot-head.jpg)
-*Assembled robot head with 3.5" display and camera*
+![Idle robot face](images/hardware/shatrox-face-idle.jpg)
+*Tactile Amber face in idle expression*
 
 </td>
 <td width="50%">
 
-![Robot Front View](images/hardware/rpi5-front-robot-head.jpg)
-*Front view showing animated robot face*
-
-</td>
-</tr>
-<tr>
-<td width="50%">
-
-![Camera and Microphone Setup](images/hardware/rpi5-camera-mic.jpg)
-*RPi Camera Module 3 and USB microphone*
-
-</td>
-<td width="50%">
-
-![GPIO Button Testing](images/hardware/rpi5-test-buttons.jpg)
-*GPIO button layout for robot controls*
+![Listening robot face](images/hardware/shatrox-face-listening.jpg)
+*Voice listening state with live audio bars*
 
 </td>
 </tr>
 <tr>
 <td width="50%">
 
-![Complete Robot](images/hardware/complete_robot.jpg)
-*Fully assembled robot with head and body*
+![Greeting response](images/hardware/shatrox-face-greeting.jpg)
+*Button-triggered greeting and Q&A drawer*
 
 </td>
 <td width="50%">
 
-![Robot Open Body](images/hardware/robot_open_body.jpg)
-*Internal components: Motor HAT, battery, and wiring*
+![Voice conversation](images/hardware/shatrox-face-conversation.jpg)
+*Voice Q&A response on the robot face*
 
 </td>
 </tr>
 <tr>
 <td width="50%">
 
-![Robot Wheels](images/hardware/robot_wheels.jpg)
-*48 mm Mecanum wheels with ultrasonic sensor mounting*
+![On-device vision](images/hardware/shatrox-face-vision.jpg)
+*Camera capture and on-device vision description*
 
 </td>
 <td width="50%">
 
-![SHATROX AI Robot](images/hardware/rpi5-robot-full.jpg)
-*Complete SHATROX platform*
+![Obstacle reflex](images/hardware/shatrox-face-obstacle.jpg)
+*Ultrasonic obstacle alert and face reflex*
 
+</td>
+</tr>
+<tr>
+<td width="50%">
+
+![Internal layout](images/hardware/shatrox-internals-overview.jpg)
+*Internal layout: display ribbon, Motor HAT, and wiring*
+
+</td>
+<td width="50%">
+
+![Raspberry Pi and HAT stack](images/hardware/shatrox-internals-pi-hat.jpg)
+*Raspberry Pi 5 Active Cooler and Motor HAT stack*
+
+</td>
+</tr>
+<tr>
+<td width="50%">
+
+![Rear power connections](images/hardware/shatrox-rear-battery-powerbank.jpg)
+*Rear power bay: motor battery and power bank connected*
+
+</td>
+<td width="50%">
 </td>
 </tr>
 </table>
