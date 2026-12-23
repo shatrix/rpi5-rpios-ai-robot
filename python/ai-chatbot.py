@@ -227,7 +227,7 @@ class AIChatBot:
         raw_stop_phrases = stop_cfg.get('stop_phrases', '')
         self.stop_phrases = parse_stop_phrases(raw_stop_phrases) if parse_stop_phrases else []
         self.stop_listener_cooldown = float(stop_cfg.get('stop_listener_cooldown', 1.5))
-        self.clap_stop_enabled = self.config['stop_control'].getboolean('clap_stop_enabled', fallback=False)
+        self.clap_stop_enabled = self.config['stop_control'].getboolean('clap_stop_enabled', fallback=True)
         self.clap_detector = None
         if ClapDetector is not None:
             try:
@@ -384,7 +384,7 @@ class AIChatBot:
             'voice_stop_enabled': 'true',
             'stop_phrases': 'stop | stop now | stop moving | halt | cancel | cancel search | cancel exploring',
             'stop_listener_cooldown': '1.5',
-            'clap_stop_enabled': 'false',
+            'clap_stop_enabled': 'true',
             'clap_min_rms': '800',
             'clap_noise_factor': '6.0',
             'clap_rise_factor': '2.0',

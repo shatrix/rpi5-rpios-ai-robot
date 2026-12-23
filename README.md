@@ -362,7 +362,7 @@ Configured under `[stop_control]` (active only while motors are moving, explorin
 | `voice_stop_enabled` | `true` | Listen for stop phrases without requiring the wake word |
 | `stop_phrases` | `stop \| stop now \| stop moving \| halt \| cancel \| ...` | Pipe/comma-delimited phrases |
 | `stop_listener_cooldown` | `1.5` | Minimum seconds between stop triggers |
-| `clap_stop_enabled` | `false` | Optional double-clap emergency stop (enable after tuning on hardware) |
+| `clap_stop_enabled` | `true` | Double-clap emergency stop (verified on RPi 5; disable if false triggers occur) |
 | `clap_min_rms` / `clap_noise_factor` / `clap_rise_factor` / `clap_high_ratio_min` | `800` / `6.0` / `2.0` / `0.45` | Clap onset detection thresholds |
 | `clap_min_gap_ms` / `clap_max_gap_ms` / `clap_cooldown_ms` | `120` / `700` / `1500` | Clap pairing/timing and cooldown |
 
