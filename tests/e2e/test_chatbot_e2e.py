@@ -219,9 +219,19 @@ def test_chatbot_e2e_text_filler_tool_vision_error_and_socket(
     # 5. Real Unix socket STATUS and RESET commands
     srv_thread = threading.Thread(target=bot.start_socket_server, daemon=True)
     srv_thread.start()
+    sock_path = isolated_runtime / "ai-chatbot.sock"
     deadline = time.time() + 2.0
-    while time.time() < deadline and not (isolated_runtime / "ai-chatbot.sock").exists():
+    while time.time() < deadline:
+        if sock_path.exists():
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                    probe.settimeout(0.2)
+                    probe.connect(str(sock_path))
+                break
+            except OSError:
+                pass
         time.sleep(0.01)
+    assert sock_path.exists(), "chatbot socket did not appear"
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.connect(chatbot_module.SOCKET_PATH)

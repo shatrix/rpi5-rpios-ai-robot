@@ -1,5 +1,6 @@
 """Mocked E2E tests: real MotorController Unix socket + system_tools + obstacle avoidance."""
 
+import socket
 import threading
 import time
 
@@ -63,15 +64,25 @@ def test_motor_socket_e2e_explore_obstacle_avoidance_and_motion_json(
     sensor_thread.start()
     socket_thread.start()
 
-    # Wait for socket to bind
+    # Wait for socket to bind AND accept connections before exercising it
+    sock_path = isolated_runtime / "shatrox-motor-control.sock"
     deadline = time.time() + 2.0
-    while time.time() < deadline and not (isolated_runtime / "shatrox-motor-control.sock").exists():
+    while time.time() < deadline:
+        if sock_path.exists():
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                    probe.settimeout(0.2)
+                    probe.connect(str(sock_path))
+                break
+            except OSError:
+                pass
         real_sleep(0.01)
+    assert sock_path.exists(), "motor socket did not appear"
 
     try:
         # 1. Start explore mode via real system_tools socket client
         res_explore = system_tools.motor_explore()
-        assert "explor" in res_explore.lower() or "roam" in res_explore.lower() or "start" in res_explore.lower()
+        assert res_explore.startswith("Exploring."), f"Unexpected explore response: {res_explore}"
 
         # Wait for exploring state
         real_sleep(0.03)
