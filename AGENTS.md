@@ -5,7 +5,7 @@ Guide for AI agents working on this repo: automated setup and runtime stack for 
 ## 1. Repo Shape & Docs To Read
 - **Source of truth is the repo**, not installed copies on the Pi. Edit repo files, deploy, and reinstall via step `08`.
 - `setup.sh` / `deploy-to-rpi.sh`: Stateful root installer (`scripts/00-..` through `11-..`, state lib `scripts/lib/setup-state.sh`) and rsync deploy helper.
-- `python/`: Runtime daemons (`ai-chatbot.py`, `system_tools.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`) and `requirements.txt`.
+- `python/`: Runtime daemons (`ai-chatbot.py`, `system_tools.py`, `filler_audio.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`) and `requirements.txt`.
 - `qml/`: QtQuick 2.15 robot face (`shatrox-display.qml`, `shatrox-display-start`, `shatrox-touch-monitor`, `shatrox-volume-monitor`).
 - `services/`: 7 systemd unit files installed to `/etc/systemd/system/`.
 - `scripts-helpers/`: `speak`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, and deprecated `import-ollama-models.sh`.
@@ -42,7 +42,7 @@ Target: **RPi 5 (4GB+ RAM, `aarch64`)** + official Active Cooler. GPIO uses **`/
 - **`/tmp/ai-chatbot.sock`** (`0666`, plain text, buttons -> chatbot): `START_RECORDING`, `STOP_RECORDING`, `CAMERA_CAPTURE`, `STATUS`, `RESET`.
 - **`/tmp/shatrox-motor-control.sock`** (`0666`, JSON, `system_tools.py` / `test-motors.sh` -> motor): `move_forward`, `move_backward`, `turn_left`, `turn_right`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior` (`stop_only`|`backup`|`backup_and_turn`), `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`.
 - **QML File-Polled IPC** (`XMLHttpRequest` `file://`): `/tmp/ai-qa-display.txt` (500ms, empty resets banner), `/tmp/shatrox-photo-trigger` + `/tmp/shatrox-latest-photo.jpg` (200ms, 5s overlay), `/tmp/shatrox-touch-trigger` (100ms, laugh), `/tmp/shatrox-volume-status` (500ms), `/sys/class/thermal/thermal_zone0/temp` (500ms), `/tmp/shatrox-display.log`.
-- **System Paths:** `/boot/firmware/config.txt`, `/etc/asound.conf`, `/etc/ai-chatbot/config.ini`, `/etc/logrotate.d/ai-robot`, `/usr/share/vosk-models/default`, `/usr/share/piper-voices/default.onnx`, `/usr/share/openwakeword-models/`, `/var/lib/rpi5-ai-robot/setup-state.json`.
+- **System Paths:** `/boot/firmware/config.txt`, `/etc/asound.conf`, `/etc/ai-chatbot/config.ini`, `/etc/logrotate.d/ai-robot`, `/etc/systemd/system/ollama.service.d/override.conf`, `/var/cache/ai-chatbot/fillers/`, `/usr/share/vosk-models/default`, `/usr/share/piper-voices/default.onnx`, `/usr/share/openwakeword-models/`, `/var/lib/rpi5-ai-robot/setup-state.json`.
 
 ### Runtime Pipelines
 - **Voice & AI (`ai-chatbot.py` + `system_tools.py`):**
@@ -50,9 +50,10 @@ Target: **RPi 5 (4GB+ RAM, `aarch64`)** + official Active Cooler. GPIO uses **`/
   - Single PyAudio stream on device `0` at 48 kHz mono int16 (3840 frames/read), decimated 3x to 16 kHz for OpenWakeWord, optional `webrtc_noise_gain`, and `pysilero_vad` (512-sample chunks).
   - `recording_lock` gives K1 button priority and disables VAD; `wake_word_paused` + 1.5s `tts_cooldown_until` + `tts_lock` blocks TTS self-triggers; `recording_watchdog` (5s poll, 20s stuck limit) clears stale recording/display state.
   - 2-stage router: Stage 1 regex (`detect_command_category`) bypasses LLM for `CAMERA_COMMAND`, `MOTOR_STOP` (checked before `SHUTDOWN_COMMAND`), `MOTOR_EXPLORE`, `VISION_SEARCH`, `VISION_COME_HERE` (vision navigation runs in a daemon worker thread with per-run `threading.Event` cancel handle so voice `"stop"` / `K1` can interrupt mid-run). Stage 2 uses Ollama tool-calling (`temperature=0.3`) for volume/time/date/shutdown/motor/distance. Non-commands run multi-turn chat (`conversation_history[-6:]`, `temperature=0.7`).
-  - Unified `ollama_chat()` helper defaults to offline local `qwen3.5:0.8b` (text + tool calling + vision) with `think=false`, `keep_alive=-1`, `num_ctx=2048`, `vision_resolution=448x336`, and optional network -> local fallback.
+  - Unified `ollama_chat()` helper defaults to offline local `qwen3.5:0.8b` (text + tool calling + vision) with `think=false`, `keep_alive=-1`, `num_ctx=2048`, `vision_resolution=448x336`, background startup preload, and optional network -> local fallback.
+  - Pre-cached filler audio (`filler_audio.py`, `[fillers]` config) synthesizes WAVs once on startup to `/var/cache/ai-chatbot/fillers/` and plays non-blocking `aplay` clips during LLM/VLM waits, terminating active playback before final TTS.
 - **Motor Control (`motor_controller.py`):**
-  - 10 Hz dual-sensor loop (`OBSTACLE_DISTANCE_CM=20`) protected by `_sensor_lock` (socket `get_status`/`get_distance`/`get_sensors` return cached readings to avoid GPIO contention); triggers avoidance **only when `is_moving_forward` is True**. `backup_and_turn` (default) reverses 1.0s at 50% and turns away from the blocked side (alternates if both blocked; auto-resumes forward in `explore_mode`).
+  - 10 Hz dual-sensor loop (`OBSTACLE_DISTANCE_CM=20`, `gpiod` `Edge.BOTH` kernel timestamps, `50ms` inter-sensor acoustic gap, `2`-hit confirmation) protected by `_sensor_lock` (socket `get_status`/`get_distance`/`get_sensors` return cached readings); triggers avoidance **only when `is_moving_forward` is True**. `backup_and_turn` (default) reverses 1.0s at 50% and turns away from the blocked side (alternates if both blocked; auto-resumes forward in `explore_mode`).
   - Hardcoded calibration: `MIN_MOTOR_THRESHOLD=60`, `LEFT_SPEED_COMPENSATION=1.2`, `MECANUM_TURN_DURATION_90DEG=0.65`.
   - **Polarity:** `turn_left()` drives Left fwd + Right rev; `turn_right()` drives Left rev + Right fwd. Matches physical wiring; do not invert without testing on hardware.
 

@@ -62,6 +62,7 @@ fi
 echo "→ Installing Python service scripts..."
 smart_install 0755 "$SCRIPT_DIR/python/ai-chatbot.py" /usr/local/bin/ai-chatbot.py
 smart_install 0644 "$SCRIPT_DIR/python/system_tools.py" /usr/local/bin/system_tools.py
+smart_install 0644 "$SCRIPT_DIR/python/filler_audio.py" /usr/local/bin/filler_audio.py
 smart_install 0755 "$SCRIPT_DIR/python/shatrox-buttons.py" /usr/local/bin/shatrox-buttons.py
 smart_install 0755 "$SCRIPT_DIR/python/motor_controller.py" /usr/local/bin/motor_controller.py
 
@@ -142,7 +143,9 @@ echo "✓ Services enabled"
 echo "→ Creating runtime directories..."
 mkdir -p /tmp/ai-recordings
 mkdir -p /tmp/ai-camera
+mkdir -p /var/cache/ai-chatbot/fillers
 chmod 777 /tmp/ai-recordings /tmp/ai-camera
+chmod 755 /var/cache/ai-chatbot/fillers
 
 touch /tmp/shatrox-display.log
 chmod 666 /tmp/shatrox-display.log

@@ -426,6 +426,18 @@ network_timeout = 5
 
 Then restart: `sudo systemctl restart ai-chatbot` (network mode automatically falls back to local Ollama if unreachable).
 
+### Waiting Filler Audio (`[fillers]`)
+
+While waiting for slower local LLM or vision responses, `ai-chatbot.py` can play pre-cached short filler clips without running Piper during active inference. Clips are synthesized once on startup to `/var/cache/ai-chatbot/fillers` (keyed by resolved Piper voice path and phrase text) and reused across restarts.
+
+Configure under `[fillers]` in `/etc/ai-chatbot/config.ini`:
+- `enabled`: `true` or `false` to enable/disable waiting fillers.
+- `initial_delay`: seconds before the first clip plays (default `1.5`, so fast responses stay immediate).
+- `repeat_min` / `repeat_max`: random repeat interval bounds in seconds while still waiting (default `4.0` to `6.0`).
+- `max_count`: maximum number of filler clips per request (default `3`).
+- `cache_dir`: persistent WAV cache directory (default `/var/cache/ai-chatbot/fillers`).
+- `phrases`: pipe-delimited (`|`) list of ASCII phrases; played randomly without repeating the previous clip.
+
 ## Storage Requirements
 
 | Component | Size |

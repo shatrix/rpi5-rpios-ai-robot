@@ -88,6 +88,13 @@ except ImportError:
     get_current_date = None
     get_distance = None
 
+# Pre-cached filler audio player for long LLM/VLM waits
+try:
+    from filler_audio import FillerAudioPlayer, DEFAULT_FILLER_PHRASES
+except ImportError:
+    FillerAudioPlayer = None
+    DEFAULT_FILLER_PHRASES = []
+
 
 # Configuration
 CONFIG_FILE = "/etc/ai-chatbot/config.ini"
@@ -179,6 +186,9 @@ class AIChatBot:
         # Background thread for interruptible vision navigation (search / come-here)
         self.vision_nav_thread = None
         self.vision_nav_lock = threading.Lock()
+        
+        # Pre-cached filler audio player (non-blocking audio while waiting on LLM/VLM)
+        self.filler_player = self._init_filler_player()
         
         # Create directories
         Path(RECORDINGS_DIR).mkdir(parents=True, exist_ok=True)
@@ -286,6 +296,15 @@ class AIChatBot:
             'audio_auto_gain': '15',
             'audio_noise_suppression': '2'
         }
+        config['fillers'] = {
+            'enabled': 'true',
+            'initial_delay': '1.5',
+            'repeat_min': '4.0',
+            'repeat_max': '6.0',
+            'max_count': '3',
+            'cache_dir': '/var/cache/ai-chatbot/fillers',
+            'phrases': ' | '.join(DEFAULT_FILLER_PHRASES) if DEFAULT_FILLER_PHRASES else 'Hmm... | Uh, let me think... | Hold on, warming up my neurons. | Still thinking, please hold.'
+        }
         
         # Load from file if exists
         if os.path.exists(CONFIG_FILE):
@@ -361,6 +380,54 @@ class AIChatBot:
         except Exception as e:
             self.log(f"Failed to update Q&A display: {e}", "ERROR")
     
+    def _return_to_idle_state(self):
+        """Return to WAKE_LISTENING when wake word is enabled, otherwise IDLE."""
+        if self.wake_word_enabled:
+            self.set_state(State.WAKE_LISTENING)
+        else:
+            self.set_state(State.IDLE)
+
+    def _init_filler_player(self):
+        """Initialize pre-cached filler audio player from [fillers] config."""
+        if FillerAudioPlayer is None:
+            return None
+        section = self.config['fillers'] if self.config.has_section('fillers') else {}
+        speaker_dev = self.config['audio'].get('speaker_device', 'auto')
+        return FillerAudioPlayer(
+            enabled=self.config['fillers'].getboolean('enabled', fallback=True),
+            phrases=section.get('phrases', ''),
+            initial_delay=float(section.get('initial_delay', 1.5)),
+            repeat_min=float(section.get('repeat_min', 4.0)),
+            repeat_max=float(section.get('repeat_max', 6.0)),
+            max_count=int(section.get('max_count', 3)),
+            cache_dir=section.get('cache_dir', '/var/cache/ai-chatbot/fillers'),
+            audio_device=speaker_dev,
+            tts_lock=self.tts_lock,
+            on_play_start=self._on_filler_play_start,
+            on_play_end=self._on_filler_play_end,
+            logger=self.log,
+        )
+
+    def _on_filler_play_start(self, phrase):
+        """Pause wake word detection while a cached filler clip plays."""
+        self.wake_word_paused = True
+        self.log(f"Playing filler: {phrase}", "DEBUG")
+        self.update_display("thinking_filler", phrase)
+
+    def _on_filler_play_end(self, phrase):
+        """Apply post-playback cooldown and restore thinking status if still waiting."""
+        self.tts_cooldown_until = time.time() + 1.5
+        self.wake_word_paused = False
+        if self.state == State.ANSWERING:
+            self.update_display("answering", "Thinking...")
+
+    def _filler_wait(self):
+        """Return a filler wait context manager (or a no-op context if unavailable)."""
+        if self.filler_player is not None:
+            return self.filler_player.wait_session()
+        from contextlib import nullcontext
+        return nullcontext()
+
     def set_state(self, new_state):
         """Change state and update display"""
         old_state = self.state
@@ -745,13 +812,14 @@ class AIChatBot:
                         'content': question
                     }
                 ]
-                response = self.ollama_chat(
-                    tool_messages,
-                    model_type='text',
-                    tools=scoped_tools,
-                    temperature=0.3,
-                    num_predict=80,
-                )
+                with self._filler_wait():
+                    response = self.ollama_chat(
+                        tool_messages,
+                        model_type='text',
+                        tools=scoped_tools,
+                        temperature=0.3,
+                        num_predict=80,
+                    )
                 
                 # Check if AI returned tool calls
                 if 'tool_calls' in response.get('message', {}) and execute_tool:
@@ -764,7 +832,7 @@ class AIChatBot:
                         func_args = tool_call.function.arguments
                         
                         self.log(f"Executing: {func_name}({func_args})")
-                        self.update_display("answering", f"⚙️ {func_name}...")
+                        self.update_display("answering", f"Running {func_name}...")
                         
                         # Special handling for camera
                         if func_name == 'take_picture':
@@ -784,7 +852,7 @@ class AIChatBot:
                         self.update_qa_display(question=self.current_question, answer=combined_result)
                         self.speak_answer(combined_result)
                     else:
-                        self.set_state(State.IDLE)
+                        self._return_to_idle_state()
                 else:
                     # AI couldn't parse the command - fallback to best guess
                     self.log("AI couldn't parse command, asking for clarification", "WARN")
@@ -803,11 +871,12 @@ class AIChatBot:
                 )
                 max_tokens = int(self.config['llm'].get('max_tokens', 60))
                 chat_messages = [{'role': 'system', 'content': system_prompt}] + self.conversation_history[-6:]
-                response = self.ollama_chat(
-                    chat_messages,
-                    model_type='text',
-                    num_predict=max_tokens,
-                )
+                with self._filler_wait():
+                    response = self.ollama_chat(
+                        chat_messages,
+                        model_type='text',
+                        num_predict=max_tokens,
+                    )
                 
                 # Regular chat response
                 answer = response['message']['content']
@@ -820,13 +889,13 @@ class AIChatBot:
                     self.speak_answer(answer)
                 else:
                     self.log(f"No valid answer (got: {response['message']['content'][:100]})", "WARN")
-                    self.set_state(State.IDLE)
+                    self._return_to_idle_state()
                 
         except Exception as e:
             self.log(f"LLM failed: {e}", "ERROR")
             import traceback
             self.log(traceback.format_exc(), "ERROR")
-            self.set_state(State.IDLE)
+            self._return_to_idle_state()
 
     
     def speak_notification(self, text):
@@ -929,6 +998,10 @@ class AIChatBot:
 
     def speak_answer(self, text):
         """Convert text to speech and play"""
+        # Ensure any active filler playback has stopped before opening ALSA
+        if self.filler_player is not None:
+            self.filler_player.stop_all()
+        
         self.set_state(State.SPEAKING)
         self.update_display("speaking", text)
         
@@ -993,7 +1066,7 @@ class AIChatBot:
             camera_cmd = 'libcamera-still'
         else:
             self.log("Neither rpicam-still nor libcamera-still found!", "ERROR")
-            self.set_state(State.IDLE)
+            self._return_to_idle_state()
             return
         
         try:
@@ -1031,15 +1104,15 @@ class AIChatBot:
             
         except subprocess.TimeoutExpired:
             self.log("Camera capture timeout", "ERROR")
-            self.set_state(State.IDLE)
+            self._return_to_idle_state()
         except Exception as e:
             self.log(f"Camera capture failed: {e}", "ERROR")
-            self.set_state(State.IDLE)
+            self._return_to_idle_state()
     
     def describe_image(self, image_path):
         """Use vision model to describe image"""
         self.set_state(State.ANSWERING)
-        self.update_display("answering", "🤔 Analyzing image...")
+        self.update_display("answering", "Analyzing image...")
         
         # Use consistent prompt for length control
         prompt = "Describe this image. Keep the answer to maximum 1 or 2 sentences."
@@ -1047,11 +1120,12 @@ class AIChatBot:
         
         try:
             max_tokens = int(self.config['llm'].get('max_tokens', 60))
-            response = self.ollama_chat(
-                [{'role': 'user', 'content': prompt, 'images': [image_path]}],
-                model_type='vision',
-                num_predict=max_tokens,
-            )
+            with self._filler_wait():
+                response = self.ollama_chat(
+                    [{'role': 'user', 'content': prompt, 'images': [image_path]}],
+                    model_type='vision',
+                    num_predict=max_tokens,
+                )
             description = response['message']['content'].strip()
             
             if description:
@@ -1061,11 +1135,11 @@ class AIChatBot:
                 self.speak_answer(description)
             else:
                 self.log("No description generated", "WARN")
-                self.set_state(State.IDLE)
+                self._return_to_idle_state()
                 
         except Exception as e:
             self.log(f"Vision model failed: {e}", "ERROR")
-            self.set_state(State.IDLE)
+            self._return_to_idle_state()
     
     def wake_word_detected_handler(self):
         """Called when wake word is detected by wake word thread"""
@@ -1478,7 +1552,9 @@ class AIChatBot:
         self.log("Shutting down...")
         self.shutdown_event.set()
         
-        # Stop any active vision navigation loop
+        # Stop any active filler playback or vision navigation loop
+        if self.filler_player is not None:
+            self.filler_player.stop_all()
         self.cancel_vision_navigation(wait=True)
         
         # Stop wake word thread
@@ -1531,6 +1607,10 @@ class AIChatBot:
         # Preload local model into RAM so first voice request after boot has no cold-load delay
         if not self.use_network_ollama:
             threading.Thread(target=self.preload_local_model, daemon=True, name="OllamaPreload").start()
+        
+        # Pre-cache filler WAV clips to disk on startup (never synthesized during active inference)
+        if self.filler_player is not None:
+            self.filler_player.precache_async()
         
         # Start wake word detection if enabled
         if self.wake_word_enabled and WAKE_WORD_AVAILABLE:
