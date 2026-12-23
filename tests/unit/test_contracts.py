@@ -1,0 +1,232 @@
+"""Static architecture, IPC schema, setup-state, and public-repo privacy contracts."""
+
+import configparser
+import os
+import re
+import struct
+import subprocess
+from pathlib import Path
+
+import robot_ipc
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def test_gpio_pin_safety_and_no_conflicts(buttons_module, motor_module):
+    button_pins = set(buttons_module.BUTTON_MAP.keys())
+    sensor_pins = {
+        motor_module.SENSOR_LEFT_TRIGGER_PIN,
+        motor_module.SENSOR_LEFT_ECHO_PIN,
+        motor_module.SENSOR_RIGHT_TRIGGER_PIN,
+        motor_module.SENSOR_RIGHT_ECHO_PIN,
+    }
+    reserved_display_i2c = {2, 3, 7, 8, 9, 10, 11, 17, 18, 24, 25}
+
+    all_used = button_pins | sensor_pins
+    # GPIO 4 causes phantom ADS7846 touch events and is strictly forbidden
+    assert 4 not in all_used
+    assert button_pins.isdisjoint(sensor_pins)
+    assert all_used.isdisjoint(reserved_display_i2c)
+
+
+def test_config_ini_required_sections_and_keys():
+    cfg = configparser.ConfigParser()
+    cfg.read(REPO_ROOT / "config" / "ai-chatbot.ini")
+
+    required = {
+        "llm": {"backend", "think", "num_ctx", "keep_alive", "max_tokens"},
+        "llamacpp": {"server_url", "model_name", "timeout"},
+        "ollama": {"ollama_host", "network_timeout"},
+        "camera": {"enable", "vision_resolution", "nav_vision_resolution"},
+        "fillers": {"enabled", "initial_delay", "repeat_min", "repeat_max", "max_count", "cache_dir", "phrases"},
+        "wake_word": {"enabled", "model_path", "threshold"},
+        "audio": {"speaker_device"},
+        "behavior": {"chat_history_timeout"},
+    }
+    for section, keys in required.items():
+        assert cfg.has_section(section), f"Missing section [{section}]"
+        for key in keys:
+            assert cfg.has_option(section, key), f"Missing key {section}.{key}"
+
+
+def test_systemd_execstart_targets_installed_by_setup_scripts():
+    step08 = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    step04 = (REPO_ROOT / "scripts" / "04-ollama-setup.sh").read_text(encoding="utf-8")
+    combined = step08 + "\n" + step04
+
+    for svc_file in sorted((REPO_ROOT / "services").glob("*.service")):
+        raw = svc_file.read_text(encoding="utf-8")
+        # Unfold systemd line continuations
+        unfolded = re.sub(r"\\\n\s*", " ", raw)
+        m = re.search(r"^ExecStart=(.+)$", unfolded, re.MULTILINE)
+        assert m, f"No ExecStart in {svc_file.name}"
+        tokens = m.group(1).strip().split()
+        target = tokens[1] if tokens[0].endswith("python3") else tokens[0]
+        assert target in combined, f"ExecStart target {target} ({svc_file.name}) not installed by step 04/08"
+
+
+def test_qml_ipc_paths_match_runtime_dir_and_writers():
+    qml = (REPO_ROOT / "qml" / "shatrox-display.qml").read_text(encoding="utf-8")
+    props = re.findall(r'property string \w+File:\s*"([^"]+)"', qml)
+    assert props, "Expected QML IPC file properties"
+
+    allowed = {
+        "/run/ai-robot/state.json",
+        "/run/ai-robot/motion.json",
+        "/run/ai-robot/qa-display.txt",
+        "/run/ai-robot/touch-trigger",
+        "/run/ai-robot/photo-trigger",
+        "/run/ai-robot/latest-photo.jpg",
+        "/run/ai-robot/volume-status",
+        "/sys/class/thermal/thermal_zone0/temp",
+    }
+    for path in props:
+        assert path in allowed, f"Unexpected QML file path: {path}"
+        assert not path.startswith("/tmp/"), f"Legacy /tmp path left in QML: {path}"
+
+
+def test_unified_state_schema_across_all_writers(isolated_runtime, buttons_module, chatbot_module, monkeypatch):
+    state_file = str(isolated_runtime / "state.json")
+    required_keys = {"version", "state", "text", "question", "answer", "event", "event_ts", "owner", "ts"}
+
+    monkeypatch.setattr(chatbot_module.AIChatBot, "load_vosk_model", lambda self: None)
+    monkeypatch.setattr(chatbot_module.AIChatBot, "_init_filler_player", lambda self: None)
+    bot = chatbot_module.AIChatBot()
+    bot.update_display("answering", "Working...")
+    assert required_keys.issubset(robot_ipc.read_display_state(state_file).keys())
+
+    buttons_module.write_display_state("happy_speaking", text="Fun", answer="Fun")
+    assert required_keys.issubset(robot_ipc.read_display_state(state_file).keys())
+
+
+def test_setup_state_shell_library(tmp_path):
+    state_json = tmp_path / "setup-state.json"
+    lib_path = REPO_ROOT / "scripts" / "lib" / "setup-state.sh"
+    script = f"""
+set -euo pipefail
+source "{lib_path}"
+STATE_DIR="{tmp_path}"
+STATE_FILE="{state_json}"
+init_state
+test "$(count_completed_steps)" = "0"
+mark_step_complete "04-ollama-setup.sh"
+is_step_complete "04-ollama-setup.sh"
+test "$(count_completed_steps)" = "1"
+reset_state
+test "$(count_completed_steps)" = "0"
+"""
+    res = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert res.returncode == 0, f"setup-state.sh test failed: {res.stderr}"
+
+
+def test_no_rfc1918_private_ips_in_tracked_files():
+    # Construct RFC1918 pattern dynamically so this test file never self-matches
+    oct_192 = "192" + r"\." + "168" + r"\.\d{1,3}\.\d{1,3}"
+    oct_10 = r"\b" + "10" + r"\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"
+    oct_172 = r"\b" + "172" + r"\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b"
+    pattern = re.compile(f"({oct_192}|{oct_10}|{oct_172})")
+
+    text_exts = {".py", ".sh", ".md", ".qml", ".ini", ".txt", ".yml", ".yaml", ".service", ".conf", ""}
+    skip_dirs = {".git", "__pycache__", ".pytest_cache", ".ruff_cache"}
+    self_path = Path(__file__).resolve()
+
+    hits = []
+    for root, dirs, files in os.walk(REPO_ROOT):
+        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        for fname in files:
+            p = Path(root) / fname
+            if p.resolve() == self_path:
+                continue
+            if p.suffix.lower() not in text_exts:
+                continue
+            try:
+                content = p.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            for lineno, line in enumerate(content.splitlines(), 1):
+                if pattern.search(line):
+                    hits.append(f"{p.relative_to(REPO_ROOT)}:{lineno}: {line.strip()}")
+
+    assert hits == [], "Found private RFC1918 IPs:\n" + "\n".join(hits)
+
+
+def test_no_legacy_tmp_runtime_paths_in_active_files():
+    forbidden = (
+        "/tmp/ai-chatbot.sock",
+        "/tmp/shatrox-motor-control.sock",
+        "/tmp/ai-camera",
+        "/tmp/ai-recordings",
+        "/tmp/ai-qa-display.txt",
+        "/tmp/shatrox-state.json",
+        "/tmp/shatrox-motion.json",
+        "/tmp/shatrox-display.log",
+        "/tmp/shatrox-latest-photo.jpg",
+        "/tmp/shatrox-photo-trigger",
+        "/tmp/shatrox-touch-trigger",
+        "/tmp/shatrox-volume-status",
+    )
+    skip_dirs = {".git", "__pycache__", ".pytest_cache", ".ruff_cache", "tests", "images"}
+    self_path = Path(__file__).resolve()
+    hits = []
+    for root, dirs, files in os.walk(REPO_ROOT):
+        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        for fname in files:
+            p = Path(root) / fname
+            if p.resolve() == self_path:
+                continue
+            if p.suffix.lower() not in {".py", ".sh", ".md", ".qml", ".ini", ".txt", ".yml", ".yaml", ".service", ".conf", ""}:
+                continue
+            try:
+                content = p.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            for lineno, line in enumerate(content.splitlines(), 1):
+                for bad in forbidden:
+                    if bad in line:
+                        hits.append(f"{p.relative_to(REPO_ROOT)}:{lineno}: {bad}")
+    assert hits == [], "Legacy /tmp runtime paths found:\n" + "\n".join(hits)
+
+
+def _jpeg_has_exif_gps(data: bytes) -> bool:
+    """Pure-Python JPEG APP1 Exif/GPS IFD (tag 0x8825) scanner."""
+    if not data.startswith(b"\xff\xd8"):
+        return False
+    pos = 2
+    n = len(data)
+    while pos + 4 <= n:
+        if data[pos] != 0xFF:
+            break
+        marker = data[pos + 1]
+        pos += 2
+        if marker in (0xD9, 0xDA):  # EOI or SOS
+            break
+        if marker == 0x01 or (0xD0 <= marker <= 0xD7):
+            continue
+        seg_len = struct.unpack(">H", data[pos : pos + 2])[0]
+        seg = data[pos + 2 : pos + seg_len]
+        pos += seg_len
+        if marker == 0xE1 and seg.startswith(b"Exif\x00\x00"):
+            tiff = seg[6:]
+            if len(tiff) < 8:
+                continue
+            endian = "<" if tiff[:2] == b"II" else ">"
+            ifd0_off = struct.unpack(endian + "I", tiff[4:8])[0]
+            if ifd0_off + 2 > len(tiff):
+                continue
+            count = struct.unpack(endian + "H", tiff[ifd0_off : ifd0_off + 2])[0]
+            for i in range(count):
+                entry_off = ifd0_off + 2 + i * 12
+                if entry_off + 12 > len(tiff):
+                    break
+                tag = struct.unpack(endian + "H", tiff[entry_off : entry_off + 2])[0]
+                if tag == 0x8825:  # GPSInfo IFD pointer
+                    return True
+    return False
+
+
+def test_no_exif_gps_in_repo_images():
+    gps_images = []
+    for img_path in sorted((REPO_ROOT / "images").rglob("*.jpg")):
+        if _jpeg_has_exif_gps(img_path.read_bytes()):
+            gps_images.append(str(img_path.relative_to(REPO_ROOT)))
+    assert gps_images == [], f"Images still contain EXIF GPS metadata: {gps_images}"

@@ -1,0 +1,106 @@
+"""Unit tests for python/system_tools.py (routing, scoping, clamping, vision parsers)."""
+
+import threading
+from unittest.mock import MagicMock
+
+import pytest
+import system_tools
+
+
+@pytest.mark.parametrize(
+    "phrase,expected",
+    [
+        ("take a picture", "CAMERA_COMMAND"),
+        ("what do you see", "CAMERA_COMMAND"),
+        ("stop", "MOTOR_STOP"),
+        ("stop moving", "MOTOR_STOP"),
+        ("halt", "MOTOR_STOP"),
+        ("shut down", "SHUTDOWN_COMMAND"),
+        ("power off", "SHUTDOWN_COMMAND"),
+        ("explore the room", "MOTOR_EXPLORE"),
+        ("wander around", "MOTOR_EXPLORE"),
+        ("find my cup", "VISION_SEARCH"),
+        ("look for the red ball", "VISION_SEARCH"),
+        ("come here", "VISION_COME_HERE"),
+        ("what time is it", "TIME_COMMAND"),
+        ("what's the date today", "DATE_COMMAND"),
+        ("how far is the wall", "DISTANCE_QUERY"),
+        ("set volume to fifty", "VOLUME_COMMAND"),
+        ("turn volume up", "VOLUME_COMMAND"),
+        ("move forward 2 seconds", "MOTOR_FORWARD"),
+        ("go back", "MOTOR_BACKWARD"),
+        ("turn left", "MOTOR_LEFT"),
+        ("rotate right", "MOTOR_RIGHT"),
+        ("what is the capital of Egypt", None),
+        ("tell me a joke about robots", None),
+    ],
+)
+def test_detect_command_category(phrase, expected):
+    assert system_tools.detect_command_category(phrase) == expected
+
+
+def test_motor_stop_beats_shutdown_precedence():
+    assert system_tools.detect_command_category("stop") == "MOTOR_STOP"
+    assert system_tools.detect_command_category("stop moving") == "MOTOR_STOP"
+    assert system_tools.detect_command_category("shut down now") == "SHUTDOWN_COMMAND"
+
+
+def test_get_tools_for_category_scoping_and_fallback():
+    vol_tools = system_tools.get_tools_for_category("VOLUME_COMMAND")
+    assert [t["function"]["name"] for t in vol_tools] == ["set_volume"]
+
+    fwd_tools = system_tools.get_tools_for_category("MOTOR_FORWARD")
+    assert [t["function"]["name"] for t in fwd_tools] == ["motor_forward"]
+
+    # Unmapped categories fall back to all TOOL_DEFINITIONS
+    all_tools = system_tools.get_tools_for_category("VISION_SEARCH")
+    assert len(all_tools) == len(system_tools.TOOL_DEFINITIONS)
+
+
+def test_set_volume_clamps_bounds(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        m = MagicMock()
+        m.returncode = 0
+        return m
+
+    monkeypatch.setattr(system_tools.subprocess, "run", fake_run)
+
+    assert "100%" in system_tools.set_volume(150)
+    assert "100%" in calls[-1]
+    assert "0%" in system_tools.set_volume(-20)
+    assert "0%" in calls[-1]
+    assert "50%" in system_tools.set_volume("50")
+    assert "50%" in calls[-1]
+
+
+def test_extract_object_and_vision_response_parsers():
+    assert system_tools._extract_object_from_command("find my blue mug") == "blue mug"
+    assert system_tools._extract_object_from_command("look for the keys") == "keys"
+
+    assert system_tools._parse_search_response("YES, I see a mug on the desk.") == (True, "ahead")
+    assert system_tools._parse_search_response("YES, mug on the LEFT") == (True, "to my left")
+    assert system_tools._parse_search_response("NO, nothing here.") == (False, "")
+
+    assert system_tools._parse_come_here_response("YES, LEFT side of frame") == "LEFT"
+    assert system_tools._parse_come_here_response("YES, RIGHT corner") == "RIGHT"
+    assert system_tools._parse_come_here_response("YES, CENTER ahead") == "CENTER"
+    assert system_tools._parse_come_here_response("YES, CLOSE right in front") == "CLOSE"
+    assert system_tools._parse_come_here_response("NO person visible") == "NO"
+
+
+def test_vision_cancel_event_lifecycle():
+    ev = threading.Event()
+    system_tools._register_vision_cancel_event(ev)
+    assert system_tools.is_vision_interrupted(ev) is False
+
+    system_tools.vision_stop()
+    assert ev.is_set() is True
+    assert system_tools.is_vision_interrupted(ev) is True
+
+
+def test_execute_tool_unknown_returns_message():
+    res = system_tools.execute_tool("nonexistent_tool", {})
+    assert "Unknown function" in res

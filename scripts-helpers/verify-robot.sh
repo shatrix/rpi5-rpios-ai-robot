@@ -1,0 +1,341 @@
+#!/bin/bash
+################################################################################
+# SHATROX AI Robot On-Device Live Verification Suite
+# Run on the Raspberry Pi 5 after deploy or reboot:
+#   sudo bash scripts-helpers/verify-robot.sh [--with-motion]
+################################################################################
+
+set -uo pipefail
+
+WITH_MOTION=false
+for arg in "$@"; do
+    case "$arg" in
+        --with-motion) WITH_MOTION=true ;;
+        -h|--help)
+            echo "Usage: sudo bash scripts-helpers/verify-robot.sh [--with-motion]"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $arg" >&2
+            exit 2
+            ;;
+    esac
+done
+
+PASS_COUNT=0
+FAIL_COUNT=0
+WARN_COUNT=0
+
+pass() { PASS_COUNT=$((PASS_COUNT + 1)); echo "[PASS] $1"; }
+fail() { FAIL_COUNT=$((FAIL_COUNT + 1)); echo "[FAIL] $1"; }
+warn() { WARN_COUNT=$((WARN_COUNT + 1)); echo "[WARN] $1"; }
+
+RUNTIME_DIR="/run/ai-robot"
+CONFIG_FILE="/etc/ai-chatbot/config.ini"
+MOTOR_SOCK="${RUNTIME_DIR}/shatrox-motor-control.sock"
+CHATBOT_SOCK="${RUNTIME_DIR}/ai-chatbot.sock"
+TMP_CAM=""
+
+cleanup() {
+    if [ -n "$TMP_CAM" ] && [ -f "$TMP_CAM" ]; then
+        rm -f "$TMP_CAM"
+    fi
+    if [ "$WITH_MOTION" = true ] && [ -S "$MOTOR_SOCK" ]; then
+        python3 - "$MOTOR_SOCK" << 'PYEOF' 2>/dev/null || true
+import socket, sys
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+    s.settimeout(2)
+    s.connect(sys.argv[1])
+    s.sendall(b'{"action":"stop"}')
+    s.recv(512)
+PYEOF
+    fi
+}
+trap cleanup EXIT INT TERM
+
+echo "=== SHATROX RPi 5 Live Verification ==="
+
+# 1. Read backend config
+LLM_BACKEND=$(awk -F'=' '/^\[llm\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*backend[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}' "$CONFIG_FILE" 2>/dev/null || true)
+LLM_BACKEND=${LLM_BACKEND:-llamacpp}
+LLAMACPP_URL=$(awk -F'=' '/^\[llamacpp\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*server_url[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print $2; exit}' "$CONFIG_FILE" 2>/dev/null || true)
+LLAMACPP_URL=${LLAMACPP_URL:-http://127.0.0.1:8080}
+LLAMACPP_URL=${LLAMACPP_URL%/}
+LLAMACPP_MODEL=$(awk -F'=' '/^\[llamacpp\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*model_name[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print $2; exit}' "$CONFIG_FILE" 2>/dev/null || true)
+LLAMACPP_MODEL=${LLAMACPP_MODEL:-qwen3.5}
+echo "Configured backend: ${LLM_BACKEND} (llamacpp=${LLAMACPP_URL}, model=${LLAMACPP_MODEL})"
+
+# 2. Systemd services
+SERVICES=(
+    ai-chatbot
+    shatrox-buttons
+    shatrox-display
+    shatrox-touch-monitor
+    shatrox-volume-monitor
+    shatrox-motor-control
+    startup-sound
+)
+if [ "$LLM_BACKEND" = "llamacpp" ]; then
+    SERVICES=(llama-server "${SERVICES[@]}")
+else
+    SERVICES=(ollama "${SERVICES[@]}")
+fi
+
+for svc in "${SERVICES[@]}"; do
+    if systemctl is-active --quiet "$svc"; then
+        pass "Service active: $svc"
+    else
+        fail "Service not active: $svc ($(systemctl is-active "$svc" 2>/dev/null || echo unknown))"
+    fi
+done
+
+if [ "$LLM_BACKEND" = "llamacpp" ]; then
+    if systemctl is-active --quiet ollama; then
+        warn "ollama.service is still active while backend=llamacpp (extra RAM usage)"
+    else
+        pass "ollama.service inactive while backend=llamacpp"
+    fi
+fi
+
+# 3. Available RAM headroom (>= 1500 MiB)
+AVAIL_MB=$(awk '/MemAvailable:/ {printf "%d", $2 / 1024}' /proc/meminfo)
+if [ "${AVAIL_MB:-0}" -ge 1500 ]; then
+    pass "Available RAM: ${AVAIL_MB} MiB (>= 1500 MiB)"
+else
+    warn "Available RAM low: ${AVAIL_MB} MiB (< 1500 MiB)"
+fi
+
+# 4. Contextual boot error check for robot units
+JOURNAL_UNITS=(-u ai-chatbot -u shatrox-buttons -u shatrox-display -u shatrox-touch-monitor -u shatrox-volume-monitor -u shatrox-motor-control -u startup-sound)
+if [ "$LLM_BACKEND" = "llamacpp" ]; then
+    JOURNAL_UNITS+=(-u llama-server)
+else
+    JOURNAL_UNITS+=(-u ollama)
+fi
+ERR_LINES=$(journalctl -b -p err "${JOURNAL_UNITS[@]}" --no-pager --output=short 2>/dev/null | grep -v "^-- No entries --$" || true)
+if [ -z "$ERR_LINES" ]; then
+    pass "Zero err-level journal entries for robot services since boot"
+else
+    warn "Non-empty robot journal err entries since boot (inspect manually):"
+    echo "$ERR_LINES" | head -n 5
+fi
+
+# 5. Runtime IPC directory, sockets, and JSON state
+if [ -d "$RUNTIME_DIR" ] && [ -S "$CHATBOT_SOCK" ] && [ -S "$MOTOR_SOCK" ]; then
+    pass "Runtime IPC dir & sockets present under $RUNTIME_DIR"
+else
+    fail "Missing runtime dir or sockets under $RUNTIME_DIR"
+fi
+
+if python3 - "$RUNTIME_DIR" "$CHATBOT_SOCK" "$MOTOR_SOCK" << 'PYEOF'
+import json, os, socket, sys
+rdir, csock, msock = sys.argv[1], sys.argv[2], sys.argv[3]
+for fname, key in [("state.json", "state"), ("motion.json", "action")]:
+    with open(os.path.join(rdir, fname), "r", encoding="utf-8") as f:
+        d = json.load(f)
+    assert key in d, f"Missing {key} in {fname}"
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+    s.settimeout(3)
+    s.connect(csock)
+    s.sendall(b"STATUS")
+    st = json.loads(s.recv(4096).decode("utf-8"))
+    assert "state" in st
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+    s.settimeout(3)
+    s.connect(msock)
+    s.sendall(b'{"action":"get_status"}')
+    mst = json.loads(s.recv(4096).decode("utf-8"))
+    assert mst.get("status") == "ok"
+    assert mst.get("distance_left_cm", 0) > 0 and mst.get("distance_right_cm", 0) > 0
+print(f"chatbot={st['state']} L={mst['distance_left_cm']:.1f}cm R={mst['distance_right_cm']:.1f}cm")
+PYEOF
+then
+    pass "IPC JSON schemas, chatbot STATUS, and ultrasonic distances valid"
+else
+    fail "IPC JSON or socket status verification failed"
+fi
+
+# 6. Hardware buses: I2C 0x40 and GPIO consumers
+if command -v i2cdetect >/dev/null 2>&1 && i2cdetect -y 1 2>/dev/null | awk '$1 == "40:" { found = ($2 == "40" || $2 == "UU") } END { exit !found }'; then
+    pass "I2C bus 1: PCA9685 detected at 0x40"
+else
+    fail "I2C bus 1: PCA9685 not detected at 0x40"
+fi
+
+if command -v gpioinfo >/dev/null 2>&1; then
+    GPIO_OUT=$(gpioinfo -c gpiochip4 2>/dev/null || gpioinfo gpiochip4 2>/dev/null || true)
+    if echo "$GPIO_OUT" | grep -q "shatrox-buttons" && echo "$GPIO_OUT" | grep -q "motor-sensor"; then
+        pass "gpiochip4 consumers active: shatrox-buttons & motor-sensor"
+    else
+        warn "Expected gpiochip4 consumers (shatrox-buttons, motor-sensor) not all found"
+    fi
+fi
+
+# 7. Camera capture check (upside-down 180 rotation, valid JPEG, cleaned up)
+CAM_CMD=$(command -v rpicam-still || command -v libcamera-still || true)
+if [ -n "$CAM_CMD" ]; then
+    TMP_CAM=$(mktemp /tmp/verify-robot-cam-XXXXXX.jpg)
+    if timeout 12 "$CAM_CMD" -o "$TMP_CAM" -t 350 --width 336 --height 252 --rotation 180 --nopreview >/dev/null 2>&1; then
+        if python3 - "$TMP_CAM" << 'PYEOF'
+import os, sys
+p = sys.argv[1]
+data = open(p, "rb").read()
+assert len(data) > 2000 and data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9")
+PYEOF
+        then
+            pass "Camera capture valid 336x252 JPEG ($CAM_CMD)"
+        else
+            fail "Camera output is not a valid JPEG"
+        fi
+    else
+        fail "Camera capture command failed ($CAM_CMD)"
+    fi
+else
+    warn "No rpicam-still or libcamera-still binary found"
+fi
+
+# 8. Live LLM / Tool-JSON (read-only, no volume side effect) / Vision SLA check
+if [ "$LLM_BACKEND" = "llamacpp" ]; then
+    if python3 - "$LLAMACPP_URL" "$TMP_CAM" "$LLAMACPP_MODEL" << 'PYEOF'
+import base64, json, os, sys, time
+import requests
+
+url, cam_path, model = sys.argv[1], sys.argv[2], sys.argv[3]
+r = requests.get(f"{url}/health", timeout=5)
+assert r.status_code == 200, f"/health HTTP {r.status_code}"
+health = r.json()
+assert health.get("status") == "ok", f"Unexpected health: {health}"
+
+# Text SLA (< 6s)
+t0 = time.time()
+r = requests.post(
+    f"{url}/v1/chat/completions",
+    json={"model": model, "messages": [{"role": "user", "content": "Reply with one word: hello"}], "max_tokens": 12, "temperature": 0.1},
+    timeout=15,
+)
+r.raise_for_status()
+dt_text = time.time() - t0
+txt = r.json()["choices"][0]["message"]["content"].strip()
+assert txt and dt_text < 6.0, f"Text failed: dt={dt_text:.2f}s txt={txt!r}"
+
+# Side-effect-free tool-call JSON check (< 9s, does NOT mutate speaker volume)
+t0 = time.time()
+r = requests.post(
+    f"{url}/v1/chat/completions",
+    json={
+        "model": model,
+        "messages": [
+            {"role": "system", "content": "Use the available tool for the command."},
+            {"role": "user", "content": "set volume too fifty"},
+        ],
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "set_volume",
+                "description": "Set speaker volume percentage",
+                "parameters": {"type": "object", "properties": {"percent": {"type": "integer"}}, "required": ["percent"]},
+            },
+        }],
+        "max_tokens": 60,
+        "temperature": 0.2,
+    },
+    timeout=20,
+)
+r.raise_for_status()
+dt_tool = time.time() - t0
+tcs = r.json()["choices"][0]["message"].get("tool_calls") or []
+assert tcs and tcs[0]["function"]["name"] == "set_volume", f"Unexpected tool_calls: {tcs}"
+args = tcs[0]["function"]["arguments"]
+if isinstance(args, str):
+    args = json.loads(args)
+assert int(args.get("percent", -1)) == 50 and dt_tool < 9.0, f"Tool args/SLA failed: {args} dt={dt_tool:.2f}s"
+
+# Live Vision SLA (< 12s)
+dt_vis = 0.0
+if cam_path and os.path.isfile(cam_path):
+    b64 = base64.b64encode(open(cam_path, "rb").read()).decode("ascii")
+    t0 = time.time()
+    r = requests.post(
+        f"{url}/v1/chat/completions",
+        json={
+            "model": model,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                    {"type": "text", "text": "Describe what you see in 1 short sentence."},
+                ],
+            }],
+            "max_tokens": 40,
+            "temperature": 0.3,
+        },
+        timeout=25,
+    )
+    r.raise_for_status()
+    dt_vis = time.time() - t0
+    vtxt = r.json()["choices"][0]["message"]["content"].strip()
+    assert vtxt and dt_vis < 12.0, f"Vision failed: dt={dt_vis:.2f}s vtxt={vtxt!r}"
+
+print(f"text={dt_text:.2f}s tool={dt_tool:.2f}s vision={dt_vis:.2f}s")
+PYEOF
+    then
+        pass "Live llama-server health, text, tool-call JSON, and vision SLA passed"
+    else
+        fail "Live llama-server inference check failed"
+    fi
+else
+    warn "Skipping llama-server HTTP SLA checks (backend=${LLM_BACKEND})"
+fi
+
+# 9. Optional motion pulse check (--with-motion, guarded by trap)
+if [ "$WITH_MOTION" = true ]; then
+    if python3 - "$MOTOR_SOCK" "$RUNTIME_DIR/motion.json" << 'PYEOF'
+import json, socket, sys, threading, time
+sock_path, motion_path = sys.argv[1], sys.argv[2]
+def send(cmd):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(5)
+        s.connect(sock_path)
+        s.sendall(json.dumps(cmd).encode())
+        return json.loads(s.recv(1024).decode())
+seen = []
+stop_poll = threading.Event()
+def poll_motion():
+    while not stop_poll.is_set():
+        try:
+            with open(motion_path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            item = (d.get("action"), d.get("obstacle"))
+            if not seen or seen[-1] != item:
+                seen.append(item)
+        except Exception:
+            pass
+        time.sleep(0.01)
+t = threading.Thread(target=poll_motion, daemon=True)
+t.start()
+try:
+    r_fwd = send({"action": "move_forward", "speed": 60, "duration": 0.25})
+    assert r_fwd.get("status") in ("ok", "blocked"), f"Unexpected forward response: {r_fwd}"
+    r_stop = send({"action": "stop"})
+    assert r_stop.get("status") == "ok"
+finally:
+    stop_poll.set()
+    t.join(timeout=1.0)
+with open(motion_path, "r", encoding="utf-8") as f:
+    final_motion = json.load(f)
+assert final_motion.get("version") == 1, f"Unexpected motion schema: {final_motion}"
+assert final_motion.get("action") == "stopped", f"Final motion not stopped: {final_motion}"
+if r_fwd.get("status") == "ok":
+    assert any(a in ("moving_forward", "exploring") for a, _ in seen), f"No motion update observed: {seen}"
+print(f"motion={r_fwd.get('status')} transitions={len(seen)} final={final_motion.get('action')}")
+PYEOF
+    then
+        pass "Optional motion pulse + motion.json update + stop passed"
+    else
+        fail "Optional motion pulse failed"
+    fi
+fi
+
+echo ""
+echo "=== Summary: PASS=${PASS_COUNT} WARN=${WARN_COUNT} FAIL=${FAIL_COUNT} ==="
+[ "$FAIL_COUNT" -eq 0 ]

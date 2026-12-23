@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  static-checks:
+    name: Lint & Syntax Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install static tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck jq
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Python compile check
+        run: python -m py_compile python/*.py
+
+      - name: Ruff lint
+        run: ruff check python/ tests/
+
+      - name: Shell syntax (bash -n)
+        run: |
+          bash -n setup.sh deploy-to-rpi.sh \
+            scripts/*.sh scripts/lib/*.sh \
+            scripts-helpers/*.sh scripts-helpers/speak \
+            qml/shatrox-display-start qml/shatrox-touch-monitor qml/shatrox-volume-monitor
+
+      - name: ShellCheck (warning severity)
+        run: |
+          shellcheck -S warning -e SC1090,SC1091,SC2034,SC2162 \
+            setup.sh deploy-to-rpi.sh \
+            scripts/*.sh scripts/lib/*.sh \
+            scripts-helpers/*.sh scripts-helpers/speak \
+            qml/shatrox-display-start qml/shatrox-touch-monitor qml/shatrox-volume-monitor
+
+  tests:
+    name: Unit, Contract & Mocked E2E Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Run pytest suite
+        run: pytest -v
