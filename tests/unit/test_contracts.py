@@ -42,6 +42,19 @@ def test_config_ini_required_sections_and_keys():
         "wake_word": {"enabled", "model_path", "threshold"},
         "audio": {"speaker_device"},
         "behavior": {"chat_history_timeout"},
+        "stop_control": {
+            "voice_stop_enabled",
+            "stop_phrases",
+            "stop_listener_cooldown",
+            "clap_stop_enabled",
+            "clap_min_rms",
+            "clap_noise_factor",
+            "clap_rise_factor",
+            "clap_high_ratio_min",
+            "clap_min_gap_ms",
+            "clap_max_gap_ms",
+            "clap_cooldown_ms",
+        },
     }
     for section, keys in required.items():
         assert cfg.has_section(section), f"Missing section [{section}]"
@@ -63,6 +76,12 @@ def test_systemd_execstart_targets_installed_by_setup_scripts():
         tokens = m.group(1).strip().split()
         target = tokens[1] if tokens[0].endswith("python3") else tokens[0]
         assert target in combined, f"ExecStart target {target} ({svc_file.name}) not installed by step 04/08"
+
+
+def test_stop_control_module_installed_by_step_08():
+    step08 = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    assert "python/stop_control.py" in step08
+    assert "/usr/local/bin/stop_control.py" in step08
 
 
 def test_qml_ipc_paths_match_runtime_dir_and_writers():

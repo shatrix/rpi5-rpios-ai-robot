@@ -163,6 +163,7 @@ def chatbot_module(isolated_runtime, tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "DISPLAY_LOG", str(isolated_runtime / "display.log"))
     monkeypatch.setattr(mod, "LATEST_PHOTO_LINK", str(isolated_runtime / "latest-photo.jpg"))
     monkeypatch.setattr(mod, "PHOTO_TRIGGER_FILE", str(isolated_runtime / "photo-trigger"))
+    monkeypatch.setattr(mod, "MOTION_STATE_FILE", str(isolated_runtime / "motion.json"))
     return mod
 
 

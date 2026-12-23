@@ -112,7 +112,7 @@ camera_auto_detect=1
 
 | Button | GPIO Pin | Physical Pin | Function |
 |--------|----------|--------------|----------|
-| **K1** | GPIO 5 | Pin 29 | Voice Chat (Hold to Speak) |
+| **K1** | GPIO 5 | Pin 29 | Voice Chat (Hold to Speak); Emergency Stop while moving |
 | **K2** | GPIO 6 | Pin 31 | Play Greeting |
 | **K3** | GPIO 13 | Pin 33 | Camera Vision Capture |
 | **K4** | GPIO 19 | Pin 35 | Fun Sound |

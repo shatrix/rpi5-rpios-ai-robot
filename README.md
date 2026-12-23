@@ -132,6 +132,7 @@ See [docs/HARDWARE_CONNECTIONS.md](docs/HARDWARE_CONNECTIONS.md) for the complet
 
 - **Hands-free conversation:** "Hey Jarvis" wake word followed by natural speech; VAD detects the end of the utterance automatically.
 - **Push-to-talk fallback:** Hold K1 to speak; press K1 again to stop if release detection is missed.
+- **Emergency stop while moving:** When exploring or vision-navigating, K1 immediately stops the robot and cancels the motion task; the next K1 press talks normally. While moving, always-listening stop phrases (`stop`, `halt`, `cancel`, ...) also work without the wake word, with an optional double-clap trigger.
 - **Offline ASR:** VOSK `vosk-model-small-en-us-0.15` at `/usr/share/vosk-models/default`.
 - **Offline TTS:** Piper neural voice at `/usr/share/piper-voices/default.onnx` via `/usr/local/bin/speak`.
 - **Unified multimodal model:** `llama-server` serves text, tool calling, and vision from one pinned model, avoiding model swaps on 4 GB RAM.
@@ -240,7 +241,7 @@ Logs use `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/run/ai-robot/d
 
 | Button | GPIO | Action |
 |--------|------|--------|
-| **K1** | 5 | Hold-to-talk voice chat; press again to stop (toggle fallback) |
+| **K1** | 5 | Hold-to-talk voice chat; press again to stop (toggle fallback). While robot is moving: immediate emergency stop |
 | **K2** | 6 | Play greeting message |
 | **K3** | 13 | Capture and describe camera vision |
 | **K4** | 19 | Play fun sound |
@@ -351,6 +352,21 @@ Key runtime defaults:
 - `[llm] think = false`, `keep_alive = -1`, `num_ctx = 2048`, `max_tokens = 60`
 - `[camera] vision_resolution = 336x252`, `nav_vision_resolution = 280x210`
 - `[wake_word] model_path = /usr/share/openwakeword-models/hey_jarvis_v0.1.onnx`
+
+### Stop Controls While Moving
+
+Configured under `[stop_control]` (active only while motors are moving, exploring, or vision-navigating):
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `voice_stop_enabled` | `true` | Listen for stop phrases without requiring the wake word |
+| `stop_phrases` | `stop \| stop now \| stop moving \| halt \| cancel \| ...` | Pipe/comma-delimited phrases |
+| `stop_listener_cooldown` | `1.5` | Minimum seconds between stop triggers |
+| `clap_stop_enabled` | `false` | Optional double-clap emergency stop (enable after tuning on hardware) |
+| `clap_min_rms` / `clap_noise_factor` / `clap_rise_factor` / `clap_high_ratio_min` | `800` / `6.0` / `2.0` / `0.45` | Clap onset detection thresholds |
+| `clap_min_gap_ms` / `clap_max_gap_ms` / `clap_cooldown_ms` | `120` / `700` / `1500` | Clap pairing/timing and cooldown |
+
+K1 always acts as an immediate emergency stop when motion is active; `STOP_MOTION` is also available on the chatbot socket.
 
 ### Waiting Filler Audio
 
@@ -559,7 +575,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 
 | Path | Contents |
 |------|----------|
-| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `system_tools.py`, `filler_audio.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py` |
+| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `system_tools.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py` |
 | `qml/` | Tactile Amber robot face and display/touch/volume helpers |
 | `services/` | systemd units, `llama-server.service`, Ollama override drop-in |
 | `scripts/` | Setup steps `00`-`11` and state helper library |

@@ -48,6 +48,27 @@ def test_k1_press_release_toggle_and_timeout(buttons_module, monkeypatch):
     assert sent == ["STOP_RECORDING", "START_RECORDING"]
 
 
+def test_k1_emergency_stop_response_does_not_start_recording(buttons_module, monkeypatch):
+    sent = []
+    monkeypatch.setattr(
+        buttons_module,
+        "send_ai_command",
+        lambda cmd: (sent.append(cmd) or "STOPPED"),
+    )
+    fall = buttons_module.EdgeEvent.Type.FALLING_EDGE
+    rise = buttons_module.EdgeEvent.Type.RISING_EDGE
+
+    buttons_module._handle_button_press_impl("K1", fall)
+    assert sent == ["START_RECORDING"]
+    assert buttons_module.k1_is_recording is False
+    assert buttons_module.k1_recording_start_time is None
+
+    # Release after an emergency stop must not send STOP_RECORDING
+    buttons_module._handle_button_press_impl("K1", rise)
+    assert sent == ["START_RECORDING"]
+    assert buttons_module.k1_is_recording is False
+
+
 def test_k2_k4_k8_states_and_chatbot_arbitration(buttons_module, isolated_runtime, monkeypatch):
     state_file = str(isolated_runtime / "state.json")
     seen_states = []

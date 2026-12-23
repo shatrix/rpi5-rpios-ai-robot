@@ -5,7 +5,7 @@ Guide for AI agents working on this repo: automated setup and runtime stack for 
 ## 1. Repo Shape & Docs To Read
 - **Source of truth is the repo**, not installed copies on the Pi. Edit repo files, deploy, and reinstall via step `08`.
 - `setup.sh` / `deploy-to-rpi.sh`: Stateful root installer (`scripts/00-..` through `11-..`, state lib `scripts/lib/setup-state.sh`) and rsync deploy helper.
-- `python/`: Runtime daemons (`robot_ipc.py`, `ai-chatbot.py`, `system_tools.py`, `filler_audio.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`) and `requirements.txt`.
+- `python/`: Runtime daemons (`robot_ipc.py`, `ai-chatbot.py`, `system_tools.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`) and `requirements.txt`.
 - `qml/`: QtQuick 2.15 robot face (`shatrox-display.qml`, `shatrox-display-start`, `shatrox-touch-monitor`, `shatrox-volume-monitor`).
 - `services/`: 8 systemd unit files + `ollama-override.conf` installed to `/etc/systemd/system/`.
 - `scripts-helpers/`: `speak`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, and deprecated `import-ollama-models.sh`.
@@ -17,7 +17,7 @@ Target: **RPi 5 (4GB+ RAM, `aarch64`)** + official Active Cooler. GPIO uses **`/
 - **3.5" SPI Touch Display (`piscreen`):** SPI0 (GPIO 8, 9, 10, 11), DC=24, RST=25, Backlight PWM=18, Touch CS=7 (`SPI0_CE1`), Touch IRQ=17. Overlay in `/boot/firmware/config.txt`: `dtoverlay=piscreen,speed=18000000,drm,rotate=0,penirq_recheck_delay_usecs=100`.
 - **Camera Module 3 (IMX708):** CSI-2 (`camera_auto_detect=1`). Mounted **upside-down**; captures must pass `--rotation 180` (`rpicam-still`, fallback `libcamera-still`).
 - **Audio:** USB mic + speakers (ALSA card 0, `/etc/asound.conf`, mixer control `Speaker`).
-- **Buttons (`shatrox-buttons.py`, internal pull-up, active-low, 50ms debounce):** `K1`=GPIO 5 (hold-to-talk + toggle fallback + 15s timeout), `K2`=GPIO 6 (greeting), `K3`=GPIO 13 (camera vision), `K4`=GPIO 19 (fun sound), `K8`=GPIO 26 (countdown + `shutdown -h now`).
+- **Buttons (`shatrox-buttons.py`, internal pull-up, active-low, 50ms debounce):** `K1`=GPIO 5 (hold-to-talk + toggle fallback + 15s timeout; immediate emergency stop while robot is moving), `K2`=GPIO 6 (greeting), `K3`=GPIO 13 (camera vision), `K4`=GPIO 19 (fun sound), `K8`=GPIO 26 (countdown + `shutdown -h now`). No physical K5/K6/K7 buttons are mapped.
 - **Waveshare Motor HAT:** I2C1 GPIO 2 (SDA) / 3 (SCL), PCA9685 at **`0x40`** (50 Hz) -> TB6612FNG: Ch A Left (2 motors parallel) `PWMA=0, AIN1=1, AIN2=2`; Ch B Right (2 motors parallel) `PWMB=5, BIN1=3, BIN2=4`. Separate 7.2V NiMH/2S LiPo battery for motors only.
 - **Dual Ultrasonic Sensors (3.3V HC-SR04-P ONLY; 5V echo damages RPi5 GPIO):** Left-front Trig=GPIO 22 / Echo=GPIO 23; Right-front Trig=GPIO 16 / Echo=GPIO 12.
 - **Pin Conflict Rules (DO NOT VIOLATE):**
@@ -53,6 +53,7 @@ Target: **RPi 5 (4GB+ RAM, `aarch64`)** + official Active Cooler. GPIO uses **`/
   - Single PyAudio stream on device `0` at 48 kHz mono int16 (3840 frames/read), decimated 3x to 16 kHz for OpenWakeWord, optional `webrtc_noise_gain`, and `pysilero_vad` (512-sample chunks).
   - `recording_lock` gives K1 button priority and disables VAD; `wake_word_paused` + 1.5s `tts_cooldown_until` + `tts_lock` blocks TTS self-triggers; `recording_watchdog` (5s poll, 20s stuck limit) clears stale recording/display state.
   - 2-stage router: Stage 1 regex (`detect_command_category`) bypasses LLM for `CAMERA_COMMAND`, `MOTOR_STOP` (checked before `SHUTDOWN_COMMAND`), `MOTOR_EXPLORE`, `VISION_SEARCH`, `VISION_COME_HERE` (vision navigation runs in a daemon worker thread with per-run `threading.Event` cancel handle so voice `"stop"` / `K1` can interrupt mid-run). Stage 2 uses Ollama tool-calling (`temperature=0.3`) for volume/time/date/shutdown/motor/distance. Non-commands run multi-turn chat (`conversation_history[-6:]`, `temperature=0.7`).
+  - Stop controls while moving: K1 becomes an immediate emergency stop (no recording) whenever `motion.json` is non-idle, explore mode is active, or vision navigation is running; `STOP_MOTION` socket command triggers the same path. While moving, `stop_control.py` runs a VOSK grammar listener (`voice_stop_enabled`) for stop phrases without requiring the wake word plus an optional adaptive double-clap detector (`clap_stop_enabled`, off by default until tuned). Emergency stop cancels vision/explore, calls `motor_stop()`, and clears motion state.
   - Unified `ollama_chat()` helper defaults to native local `llama-server` (`[llm] backend = llamacpp`, `Qwen3.5-0.8B-UD-Q4_K_XL.gguf` + `mmproj-F16.gguf`, `127.0.0.1:8080`, OpenAI `/v1/chat/completions`, `vision_resolution=336x252`, `nav_vision_resolution=280x210`), with optional `ollama` local/LAN fallback.
   - Pre-cached filler audio (`filler_audio.py`, `[fillers]` config) synthesizes WAVs once on startup to `/var/cache/ai-chatbot/fillers/` and plays non-blocking `aplay` clips during LLM/VLM waits, terminating active playback before final TTS.
 - **Motor Control (`motor_controller.py`):**

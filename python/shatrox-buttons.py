@@ -155,11 +155,16 @@ def _handle_button_press_impl(button_name, event_type):
                         k1_recording_start_time = None
                 
                 if not k1_is_recording:
-                    # Start recording
+                    # Start recording, unless chatbot reports immediate emergency stop
                     display_print("[K1] Starting voice recording (hold to speak)...")
-                    send_ai_command("START_RECORDING")
-                    k1_is_recording = True
-                    k1_recording_start_time = time.time()  # Track start time
+                    response = send_ai_command("START_RECORDING")
+                    if str(response or "").strip() == "STOPPED":
+                        display_print("[K1] Emergency stop triggered while moving")
+                        k1_is_recording = False
+                        k1_recording_start_time = None
+                    else:
+                        k1_is_recording = True
+                        k1_recording_start_time = time.time()  # Track start time
                 else:
                     # TOGGLE FALLBACK: If already recording, stop it
                     # This handles cases where release event wasn't detected

@@ -1,11 +1,13 @@
 """Unit tests for AIChatBot LLM/VLM client, payload encoding, and display state."""
 
 import base64
+import json
 import threading
 from unittest.mock import MagicMock
 
 import pytest
 import robot_ipc
+import system_tools
 
 
 def _make_bot(chatbot_module, monkeypatch, backend="llamacpp"):
@@ -184,3 +186,90 @@ def test_stop_recording_handoff_uses_captured_audio_file(chatbot_module, tmp_pat
     assert done.wait(2.0), "post-recording worker did not run"
     assert seen["save_args"] == ([b"dummy-audio"], str(old_file))
     assert seen["transcribe_arg"] == str(old_file)
+
+
+def test_k1_start_recording_emergency_stops_when_motion_active(
+    chatbot_module, isolated_runtime, monkeypatch
+):
+    bot = _make_bot(chatbot_module, monkeypatch)
+    motion_file = str(isolated_runtime / "motion.json")
+    stopped = []
+    monkeypatch.setattr(system_tools, "motor_stop", lambda: (stopped.append(True) or "Motors stopped"))
+
+    # Moving via motion.json: K1 press must stop instead of recording
+    robot_ipc.update_motion_state("exploring", "none", force=True, motion_file=motion_file)
+    assert bot.handle_command("START_RECORDING") == "STOPPED"
+    assert stopped == [True]
+    assert bot.is_recording is False
+    assert bot.explore_active is False
+    assert robot_ipc.read_motion_state(motion_file)["action"] == "stopped"
+
+    # Once motion is stopped, K1 starts normal recording
+    bot.handle_command("START_RECORDING")
+    assert bot.is_recording is True
+
+
+def test_stop_motion_socket_command_stops_and_cancels(
+    chatbot_module, isolated_runtime, monkeypatch
+):
+    bot = _make_bot(chatbot_module, monkeypatch)
+    bot.explore_active = True
+    stopped = []
+    monkeypatch.setattr(system_tools, "motor_stop", lambda: (stopped.append(True) or "Motors stopped"))
+
+    assert bot.handle_command("STOP_MOTION") == "OK"
+    assert stopped == [True]
+    assert bot.explore_active is False
+
+
+def test_process_stop_controls_voice_phrase_triggers_emergency_stop(
+    chatbot_module, monkeypatch
+):
+    bot = _make_bot(chatbot_module, monkeypatch)
+    bot.explore_active = True
+    bot.voice_stop_enabled = True
+    bot.clap_stop_enabled = False
+    stopped = []
+    monkeypatch.setattr(system_tools, "motor_stop", lambda: (stopped.append(True) or "Motors stopped"))
+
+    class FakeRecognizer:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def AcceptWaveform(self, data):
+            return False
+
+        def PartialResult(self):
+            return json.dumps({"partial": "stop"})
+
+        def Result(self):
+            return json.dumps({"text": "stop"})
+
+    class FakeAudio:
+        def tobytes(self):
+            return b"\x00\x00" * 1280
+
+    monkeypatch.setattr(chatbot_module, "KaldiRecognizer", FakeRecognizer)
+
+    assert bot.process_stop_controls(FakeAudio()) is True
+    assert stopped == [True]
+    assert bot.explore_active is False
+
+
+def test_process_stop_controls_clap_triggers_emergency_stop(chatbot_module, monkeypatch):
+    bot = _make_bot(chatbot_module, monkeypatch)
+    bot.explore_active = True
+    bot.voice_stop_enabled = False
+    bot.clap_stop_enabled = True
+    bot.clap_detector = MagicMock()
+    bot.clap_detector.process.return_value = True
+    stopped = []
+    monkeypatch.setattr(system_tools, "motor_stop", lambda: (stopped.append(True) or "Motors stopped"))
+
+    class FakeAudio:
+        def tobytes(self):
+            return b"\x00\x00" * 1280
+
+    assert bot.process_stop_controls(FakeAudio()) is True
+    assert stopped == [True]
+    assert bot.explore_active is False

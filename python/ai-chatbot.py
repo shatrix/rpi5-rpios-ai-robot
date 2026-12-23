@@ -104,6 +104,14 @@ except ImportError:
     FillerAudioPlayer = None
     DEFAULT_FILLER_PHRASES = []
 
+# Always-listening stop controls (voice keywords + optional double clap)
+try:
+    from stop_control import ClapDetector, contains_stop_phrase, parse_stop_phrases
+except ImportError:
+    ClapDetector = None
+    contains_stop_phrase = None
+    parse_stop_phrases = None
+
 
 import robot_ipc
 
@@ -119,6 +127,7 @@ DISPLAY_STATE_FILE = robot_ipc.STATE_FILE    # Atomic structured state for QML f
 DISPLAY_LOG = robot_ipc.DISPLAY_LOG
 LATEST_PHOTO_LINK = robot_ipc.LATEST_PHOTO_LINK
 PHOTO_TRIGGER_FILE = robot_ipc.PHOTO_TRIGGER_FILE
+MOTION_STATE_FILE = robot_ipc.MOTION_FILE
 
 class State(Enum):
     WAKE_LISTENING = "wake_listening"  # NEW: Listening for wake word
@@ -210,6 +219,34 @@ class AIChatBot:
         self.vision_nav_lock = threading.Lock()
         self._processing_lock = threading.Lock()
         self._processing_thread = None
+        self.explore_active = False
+
+        # Always-listening stop controls for moving/exploring robot
+        stop_cfg = self.config['stop_control'] if self.config.has_section('stop_control') else {}
+        self.voice_stop_enabled = self.config['stop_control'].getboolean('voice_stop_enabled', fallback=True)
+        raw_stop_phrases = stop_cfg.get('stop_phrases', '')
+        self.stop_phrases = parse_stop_phrases(raw_stop_phrases) if parse_stop_phrases else []
+        self.stop_listener_cooldown = float(stop_cfg.get('stop_listener_cooldown', 1.5))
+        self.clap_stop_enabled = self.config['stop_control'].getboolean('clap_stop_enabled', fallback=False)
+        self.clap_detector = None
+        if ClapDetector is not None:
+            try:
+                self.clap_detector = ClapDetector(
+                    enabled=self.clap_stop_enabled,
+                    min_rms=float(stop_cfg.get('clap_min_rms', 800)),
+                    noise_factor=float(stop_cfg.get('clap_noise_factor', 6.0)),
+                    rise_factor=float(stop_cfg.get('clap_rise_factor', 2.0)),
+                    high_ratio_min=float(stop_cfg.get('clap_high_ratio_min', 0.45)),
+                    min_gap_ms=int(stop_cfg.get('clap_min_gap_ms', 120)),
+                    max_gap_ms=int(stop_cfg.get('clap_max_gap_ms', 700)),
+                    cooldown_ms=int(stop_cfg.get('clap_cooldown_ms', 1500)),
+                )
+            except Exception as e:
+                self.log(f"Failed to initialize clap detector: {e}", "WARN")
+                self.clap_detector = None
+        self._stop_voice_recognizer = None
+        self._stop_listener_active = False
+        self._stop_listener_cooldown_until = 0.0
         
         # Pre-cached filler audio player (non-blocking audio while waiting on LLM/VLM)
         self.filler_player = self._init_filler_player()
@@ -342,6 +379,19 @@ class AIChatBot:
             'max_recording_time': '10',
             'audio_auto_gain': '15',
             'audio_noise_suppression': '2'
+        }
+        config['stop_control'] = {
+            'voice_stop_enabled': 'true',
+            'stop_phrases': 'stop | stop now | stop moving | halt | cancel | cancel search | cancel exploring',
+            'stop_listener_cooldown': '1.5',
+            'clap_stop_enabled': 'false',
+            'clap_min_rms': '800',
+            'clap_noise_factor': '6.0',
+            'clap_rise_factor': '2.0',
+            'clap_high_ratio_min': '0.45',
+            'clap_min_gap_ms': '120',
+            'clap_max_gap_ms': '700',
+            'clap_cooldown_ms': '1500'
         }
         config['fillers'] = {
             'enabled': 'true',
@@ -944,6 +994,7 @@ class AIChatBot:
                 # OPTIMIZATION: Motor stop/explore bypass LLM (no parameters, prevents AI confusion)
                 if command_category == 'MOTOR_STOP':
                     self.log("Motor STOP command - executing directly (no LLM needed)")
+                    self.explore_active = False
                     from system_tools import motor_stop
                     result = motor_stop()
                     self.conversation_history.append({"role": "assistant", "content": result})
@@ -955,6 +1006,7 @@ class AIChatBot:
                     self.log("Motor EXPLORE command - executing directly (no LLM needed)")
                     from system_tools import motor_explore
                     result = motor_explore()
+                    self.explore_active = result.lower().startswith("exploration mode started")
                     self.conversation_history.append({"role": "assistant", "content": result})
                     self.update_qa_display(question=self.current_question, answer=result)
                     self.speak_answer(result)
@@ -1128,6 +1180,127 @@ class AIChatBot:
                 thread = self.vision_nav_thread
             if thread and thread.is_alive() and thread is not threading.current_thread():
                 thread.join(timeout=6.0)
+
+    def is_motion_active(self):
+        """Return True while motors are moving, exploring, or vision navigation is active."""
+        try:
+            motion = robot_ipc.read_motion_state(MOTION_STATE_FILE)
+            if motion.get("action", "stopped") != "stopped":
+                return True
+        except Exception:
+            pass
+        if getattr(self, "explore_active", False):
+            return True
+        with self.vision_nav_lock:
+            thread = self.vision_nav_thread
+        return bool(thread and thread.is_alive())
+
+    def _reset_stop_listener(self):
+        """Reset always-listening stop recognizer/detector when motion stops or pauses."""
+        self._stop_voice_recognizer = None
+        self._stop_listener_active = False
+        if self.clap_detector is not None:
+            self.clap_detector.reset()
+
+    def _create_stop_recognizer(self):
+        if not self.stop_phrases:
+            return None
+        grammar = list(self.stop_phrases) + ["[unk]"]
+        try:
+            return KaldiRecognizer(self.vosk_model, 16000, json.dumps(grammar))
+        except Exception as e:
+            self.log(f"Failed to create stop listener recognizer: {e}", "WARN")
+            return None
+
+    def _trigger_stop_control(self, reason):
+        """Trigger emergency stop from a voice phrase or double clap."""
+        now = time.time()
+        if now < self._stop_listener_cooldown_until:
+            return False
+        self._stop_listener_cooldown_until = now + self.stop_listener_cooldown
+        self.log(f"STOP CONTROL triggered: {reason}")
+        self._emergency_stop(reason)
+        return True
+
+    def _emergency_stop(self, reason=""):
+        """Stop motors immediately, cancel explore/vision mode, and clear motion state."""
+        self.log(f"Emergency stop: {reason}" if reason else "Emergency stop")
+        self.explore_active = False
+        try:
+            self.cancel_vision_navigation(wait=False)
+        except Exception:
+            pass
+        try:
+            from system_tools import motor_stop
+            result = motor_stop()
+            self.log(f"Emergency stop motor result: {result}")
+            if str(result).startswith("Motors stopped"):
+                # Ensure IPC state is stopped even if motor_controller was already stopped.
+                robot_ipc.update_motion_state("stopped", force=True, motion_file=MOTION_STATE_FILE)
+        except Exception as e:
+            self.log(f"Emergency stop motor error: {e}", "ERROR")
+        if self.is_recording:
+            try:
+                self._cleanup_recording("Emergency stop")
+            except Exception:
+                pass
+        try:
+            self.update_qa_display(clear=True)
+            if self.state in (State.IDLE, State.WAKE_LISTENING):
+                self.update_display("wake_listening", "")
+        except Exception:
+            pass
+        self._reset_stop_listener()
+        return "STOPPED"
+
+    def process_stop_controls(self, audio_16k):
+        """Listen for stop phrases/claps while the robot is moving (no wake word needed)."""
+        if not (self.voice_stop_enabled or self.clap_stop_enabled):
+            return False
+        now = time.time()
+        should_run = (
+            self.is_motion_active()
+            and not self.wake_word_paused
+            and not self.is_recording
+            and now >= self._stop_listener_cooldown_until
+        )
+        if not should_run:
+            if self._stop_listener_active:
+                self._reset_stop_listener()
+            return False
+
+        if not self._stop_listener_active:
+            self._stop_listener_active = True
+            self._stop_voice_recognizer = None
+            if self.clap_detector is not None:
+                self.clap_detector.reset()
+
+        if self.voice_stop_enabled and contains_stop_phrase and self.stop_phrases:
+            if self._stop_voice_recognizer is None:
+                self._stop_voice_recognizer = self._create_stop_recognizer()
+            recognizer = self._stop_voice_recognizer
+            if recognizer is not None:
+                try:
+                    audio_bytes = audio_16k.tobytes() if hasattr(audio_16k, "tobytes") else bytes(audio_16k)
+                    if recognizer.AcceptWaveform(audio_bytes):
+                        text = json.loads(recognizer.Result()).get("text", "")
+                    else:
+                        text = json.loads(recognizer.PartialResult()).get("partial", "")
+                    if contains_stop_phrase(text, self.stop_phrases):
+                        if self._trigger_stop_control(f"voice phrase '{text.strip()}'"):
+                            return True
+                except Exception as e:
+                    self.log(f"Stop listener error: {e}", "WARN")
+                    self._stop_voice_recognizer = None
+
+        if self.clap_stop_enabled and self.clap_detector is not None:
+            try:
+                if self.clap_detector.process(audio_16k):
+                    if self._trigger_stop_control("double clap"):
+                        return True
+            except Exception as e:
+                self.log(f"Clap detector error: {e}", "WARN")
+        return False
 
     def start_vision_navigation(self, mode, question):
         """Run vision search / come-here in a daemon thread so voice 'stop' and K1 stay active"""
@@ -1526,7 +1699,11 @@ class AIChatBot:
                             audio_16k = np.frombuffer(enhanced, dtype=np.int16)
                         except Exception:
                             pass  # Use original if processing fails
-                    
+
+                    # Always-listening stop controls while moving/exploring
+                    if self.process_stop_controls(audio_16k):
+                        continue
+
                     # If NOT recording, add to ring buffer (for pre-speech audio capture)
                     if not self.is_recording:
                         self.ring_buffer.append(audio_data)
@@ -1642,6 +1819,11 @@ class AIChatBot:
         self.log(f"Received command: {command}")
         
         if command == "START_RECORDING":
+            # K1 doubles as an immediate emergency stop while the robot is moving.
+            if self.is_motion_active():
+                self.log("K1 pressed while moving - emergency stop instead of recording")
+                self._emergency_stop("K1 while moving")
+                return "STOPPED"
             # Manual trigger from K1 button (bypass wake word)
             if self.state == State.IDLE or self.state == State.WAKE_LISTENING:
                 self.start_recording()
@@ -1649,6 +1831,10 @@ class AIChatBot:
         elif command == "STOP_RECORDING":
             if self.state == State.LISTENING:
                 self.stop_recording()
+
+        elif command == "STOP_MOTION":
+            self._emergency_stop("STOP_MOTION command")
+            return "OK"
         
         elif command == "CAMERA_CAPTURE":
             if self.state == State.IDLE or self.state == State.WAKE_LISTENING:
