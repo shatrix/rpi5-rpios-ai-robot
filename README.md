@@ -36,29 +36,23 @@ Automated setup to replicate a Yocto-based AI robot system on Raspberry Pi OS (D
   - **Motor control:** "go forward", "move backward", "turn left", "turn right", "stop"
   - **Explore mode:** "explore" - autonomous roaming with obstacle avoidance (say "stop" to end)
   - **Distance query:** "how far is the obstacle?"
+  - **Vision navigation (interruptible with "stop" or K1):** "find my phone", "look for the cat", "come here", "follow me"
 - **Camera Vision:** Press K3 to capture and describe what the camera sees
   - **Photo Overlay:** Captured images display on-screen for 5 seconds with fade animations
 - **Motor Control:** Autonomous movement with obstacle detection
   - **4 DC Motors:** Tank-style differential drive (left/right channels)
-  - **Ultrasonic Sensor:** HC-SR04-P for obstacle detection (20cm safety distance)
-- **Dual Sensors:** Left + Right HC-SR04-P for improved detection
-  - **Smart Avoidance:** Turns away from obstacle side (left obstacle → turn right)
+  - **Dual Ultrasonic Sensors:** Left + Right 3.3V HC-SR04-P (20cm safety distance)
+  - **Smart Avoidance:** Turns away from obstacle side (left obstacle -> turn right)
   - **Explore Mode:** Continuous movement with automatic obstacle avoidance
   - **Voice Control:** Natural language motor commands via AI chatbot
   - **Movement Commands:** Forward, backward, turn left, turn right via socket API
 - **Text-to-Speech:** Natural-sounding Piper neural TTS
 - **Speech Recognition:** Offline VOSK ASR (no internet required after setup)
-- **LLM:** Ollama with Llama 3.2 (text) and Moondream/qwen3-vl (vision) models
-  - **Local Mode:** All processing on RPi5 (fully offline)
-    - Text: Llama 3.2:1b (~3-5s responses)
-    - Vision: Moondream (~60s per image)
-  - **Network Mode:** Optional network GPU server for faster responses
-    - Text: Llama 3.2:3b on network server (~1-2s responses, 2-3x faster)
-    - Vision: qwen3-vl on network server (~2s per image, 30x faster)
-  - **Auto-Fallback:** Automatic fallback to local models on network failure
-  - **Smart Command Optimization:** Camera commands execute instantly (no LLM delay)
-- **Robot Face GUI:** QML-based display with animated eyes, touch interaction, camera photo overlay
-- **Flexible Deployment:** Choose between fully offline or network-accelerated vision
+- **LLM (Offline-First):** Local Ollama on RPi 5 using unified **`qwen3.5:0.8b`** (~809 MB RAM, native text + tool calling + vision, `think=false`, `keep_alive=-1`)
+  - **Fully Offline Default:** Single pinned multimodal model handles chat (~2-7s), tool calling, camera description (~22s at 448x336), and vision search (~14s/frame) with ~1 GiB free RAM on a 4 GB RPi 5
+  - **Optional Network Mode:** Can point `ollama_host` to a LAN GPU server with automatic fallback to local Ollama
+  - **Smart Command Optimization:** Zero-parameter commands (camera, stop, explore, time, date, distance) execute instantly without LLM delay; parameterized commands scope tool schemas to the matched category
+- **Robot Face GUI:** QML-based display with animated eyes, CPU temp, volume badge, touch interaction, camera photo overlay
 
 ## Hardware Photos
 
@@ -370,8 +364,8 @@ send_motor_command({"action": "stop"})
 # Check I2C devices (Motor HAT should appear at 0x40)
 sudo i2cdetect -y 1
 
-# Verify sensor GPIO pins
-gpioinfo gpiochip4 | grep -E "line +17|line +27"
+# Verify ultrasonic sensor GPIO pins (Left: 22/23, Right: 16/12)
+gpioinfo gpiochip4 | grep -E "line +(12|16|22|23):"
 
 # Check motor service status
 sudo systemctl status shatrox-motor-control
@@ -406,67 +400,44 @@ send_motor_command({"action": "get_status"})
 
 
 
-### Network Ollama Setup (Optional)
+### Local Offline Performance & Optional Network Ollama
 
-For faster AI responses, configure a network GPU server for both text chat and vision:
+By default, the robot runs **100% offline on the RPi 5** using `qwen3.5:0.8b` (unified text + tool calling + vision, pinned in RAM with `keep_alive = -1` and `think = false`).
 
-**1. Edit configuration:**
-```bash
-sudo nano /etc/ai-chatbot/config.ini
-```
+**Measured Local Performance on RPi 5 (4 GB RAM, Ollama 0.40.25, `qwen3.5:0.8b`):**
+| Task | Resolution / Context | Measured Time |
+|------|----------------------|---------------|
+| Short text Q&A (warm) | `num_ctx=2048` | ~2-7s (5-9 t/s) |
+| Zero-arg commands (time/date/distance/stop/camera) | Direct Stage 1 | <0.1s |
+| Camera description | `448x336` | ~22s (vs ~60s on `moondream`) |
+| Vision object check | `448x336` / `336x252` | ~8-14s |
+| Resident model RAM | Pinned (`keep_alive=-1`) | ~809 MB (~1.0 GiB free on 4 GB Pi) |
 
-**2. Update the `[ollama]` section:**
+To optionally offload inference to a LAN GPU Ollama server, edit `/etc/ai-chatbot/config.ini`:
+
 ```ini
 [ollama]
-# Use 'local' for local Ollama, or 'IP:PORT' for network server
-ollama_host = 192.168.2.170:11434
-# Text model on network server (e.g., llama3.2:3b, qwen2.5:7b)
-network_text_model = llama3.2:3b
-# Vision model on network server (e.g., qwen3-vl, llava)
-network_vision_model = qwen3-vl
-# Connection timeout (seconds)
+# Use 'local' for fully offline RPi 5, or '<OLLAMA_HOST>:11434' for optional GPU server
+ollama_host = local
+network_text_model = qwen3.5:0.8b
+network_vision_model = qwen3.5:0.8b
 network_timeout = 5
 ```
 
-**3. Restart service:**
-```bash
-sudo systemctl restart ai-chatbot
-```
-
-**Performance Comparison:**
-| Mode | Model | Task | Processing Time |
-|------|-------|------|----------------|
-| Local | llama3.2:1b | Text chat | ~3-5s |
-| Network | llama3.2:3b | Text chat | ~1-2s (2-3x faster) |
-| Local | moondream | Vision | ~60s |
-| Network | qwen3-vl | Vision | ~2s (30x faster) |
-| Network (GPU) | qwen3-vl | ~2 seconds |
-| Local (RPi5) | moondream | ~60 seconds |
-| Fallback | moondream | ~60 seconds |
-
-**Note:** Network mode automatically falls back to local moondream if the network server is unreachable.
+Then restart: `sudo systemctl restart ai-chatbot` (network mode automatically falls back to local Ollama if unreachable).
 
 ## Storage Requirements
 
 | Component | Size |
 |-----------|------|
-| System + Dependencies | ~2GB |
-| Ollama | ~500MB |
-| Llama 3.2:1b (text model) | ~1GB |
-| Moondream (vision model) | ~1.7GB |
-| VOSK English model | 40MB |
-| Piper TTS voices | 200MB |
-| **Total** | **~5.5GB** |
+| System + Dependencies | ~2 GB |
+| Ollama | ~500 MB |
+| `qwen3.5:0.8b` (unified text + vision) | ~1.0 GB |
+| VOSK English model | 40 MB |
+| Piper TTS voices | 200 MB |
+| **Total** | **~3.8 GB** |
 
-**Recommended:** 16GB+ storage for comfortable operation and future model updates.
-
-### Network Server Requirements
-
-On your network server, ensure models are pulled:
-```bash
-ollama pull llama3.2:3b
-ollama pull qwen3-vl
-```
+**Recommended:** 16GB+ storage (NVMe SSD recommended for faster boot and model loads).
 
 ## Known Issues
 

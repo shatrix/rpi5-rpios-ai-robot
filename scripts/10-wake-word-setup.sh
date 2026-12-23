@@ -35,9 +35,11 @@ fi
 log "✓ PortAudio installed"
 echo ""
 
-# Step 2: Install Python dependencies
-log "Installing OpenWakeWord and VAD Python packages..."
-pip3 install --break-system-packages openwakeword>=0.6.0 pyaudio numpy pysilero-vad==1.0.0 webrtc-noise-gain==1.2.3 2>&1 | tee -a /var/log/rpi5-ai-robot-setup.log
+# Step 2: Install Python dependencies (quoted to avoid shell '>' redirection; --no-deps for openwakeword on Python 3.13/aarch64)
+log "Installing OpenWakeWord, ONNX Runtime, and VAD Python packages..."
+pip3 install --break-system-packages "onnxruntime>=1.23.0" pyaudio numpy scipy "pysilero-vad>=3.0.0" "webrtc-noise-gain>=1.2.3" 2>&1 | tee -a /var/log/rpi5-ai-robot-setup.log
+pip3 install --break-system-packages --no-deps "openwakeword>=0.6.0" 2>&1 | tee -a /var/log/rpi5-ai-robot-setup.log
+python3 -c "import openwakeword; openwakeword.utils.download_models()" 2>&1 | tee -a /var/log/rpi5-ai-robot-setup.log
 
 if [ $? -ne 0 ]; then
     error "Failed to install OpenWakeWord Python packages"

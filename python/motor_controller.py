@@ -23,15 +23,12 @@ except ImportError:
     print("ERROR: gpiod not available. Install with: pip3 install gpiod")
     GPIOD_AVAILABLE = False
 
-# Motor driver (PCA9685 + TB6612FNG via Adafruit libraries)
+# Motor driver (Waveshare PCA9685 over I2C smbus + TB6612FNG)
 try:
-    import busio
-    from adafruit_pca9685 import PCA9685
-    from adafruit_motor import motor
+    from WavesharePCA9685 import PCA9685 as WavesharePCA9685
     MOTOR_LIBS_AVAILABLE = True
 except ImportError:
-    print("ERROR: Adafruit motor libraries not available.")
-    print("Install with: pip3 install adafruit-circuitpython-pca9685 adafruit-circuitpython-motor adafruit-blinka")
+    print("ERROR: WavesharePCA9685 or smbus not available. Install python3-smbus and WavesharePCA9685.py.")
     MOTOR_LIBS_AVAILABLE = False
 
 
@@ -120,6 +117,7 @@ class MotorController:
         # Last sensor readings (for status reporting)
         self.last_distance_left = MAX_SENSOR_DISTANCE
         self.last_distance_right = MAX_SENSOR_DISTANCE
+        self._sensor_lock = threading.Lock()
         
         # Initialize logging
         self.log("Motor Controller initializing...")
@@ -130,8 +128,7 @@ class MotorController:
         
         try:
             # Use Waveshare's PCA9685 class directly (uses smbus)
-            from WavesharePCA9685 import PCA9685
-            self.pca = PCA9685(0x40, debug=False)
+            self.pca = WavesharePCA9685(0x40, debug=False)
             self.pca.setPWMFreq(50)  # 50Hz  
             self.log("PCA9685 initialized at 50Hz (Waveshare implementation)")
         except Exception as e:
@@ -212,51 +209,62 @@ class MotorController:
     
     def _read_sensor(self, trigger_pin: int, echo_pin: int) -> float:
         """
-        Read distance from a single HC-SR04-P ultrasonic sensor
-        Returns distance in centimeters, or MAX_SENSOR_DISTANCE if out of range
+        Read distance from a single HC-SR04-P ultrasonic sensor (thread-safe).
+        Returns distance in centimeters, or MAX_SENSOR_DISTANCE if out of range.
         """
-        try:
-            # Send 10us trigger pulse with proper settle time
-            self.gpio_request.set_value(trigger_pin, Value.INACTIVE)
-            time.sleep(0.002)  # 2ms settle time (important!)
-            self.gpio_request.set_value(trigger_pin, Value.ACTIVE)
-            time.sleep(0.00001)   # 10us trigger
-            self.gpio_request.set_value(trigger_pin, Value.INACTIVE)
-            
-            # Wait for echo to go high (timeout 100ms)
-            timeout = time.time() + 0.1
-            pulse_start = time.time()
-            while self.gpio_request.get_value(echo_pin) == Value.INACTIVE:
+        with self._sensor_lock:
+            try:
+                # Send 10us trigger pulse with proper settle time
+                self.gpio_request.set_value(trigger_pin, Value.INACTIVE)
+                time.sleep(0.002)  # 2ms settle time (important!)
+                self.gpio_request.set_value(trigger_pin, Value.ACTIVE)
+                time.sleep(0.00001)   # 10us trigger
+                self.gpio_request.set_value(trigger_pin, Value.INACTIVE)
+                
+                # Wait for echo to go high (timeout 100ms)
+                timeout = time.time() + 0.1
                 pulse_start = time.time()
-                if pulse_start > timeout:
+                while self.gpio_request.get_value(echo_pin) == Value.INACTIVE:
+                    pulse_start = time.time()
+                    if pulse_start > timeout:
+                        return MAX_SENSOR_DISTANCE
+                
+                # Measure echo pulse duration
+                pulse_start = time.time()
+                
+                # Wait for echo to go low (timeout 30ms for max range)
+                timeout = time.time() + 0.03
+                while self.gpio_request.get_value(echo_pin) == Value.ACTIVE:
+                    if time.time() > timeout:
+                        return MAX_SENSOR_DISTANCE
+                
+                pulse_end = time.time()
+                
+                # Calculate distance (speed of sound = 34300 cm/s)
+                pulse_duration = pulse_end - pulse_start
+                distance = (pulse_duration * 34300) / 2
+                
+                # Clamp to sensor range (2cm - 400cm)
+                if distance < 2:
+                    return 2
+                elif distance > MAX_SENSOR_DISTANCE:
                     return MAX_SENSOR_DISTANCE
-            
-            # Measure echo pulse duration
-            pulse_start = time.time()
-            
-            # Wait for echo to go low (timeout 30ms for max range)
-            timeout = time.time() + 0.03
-            while self.gpio_request.get_value(echo_pin) == Value.ACTIVE:
-                if time.time() > timeout:
-                    return MAX_SENSOR_DISTANCE
-            
-            pulse_end = time.time()
-            
-            # Calculate distance (speed of sound = 34300 cm/s)
-            pulse_duration = pulse_end - pulse_start
-            distance = (pulse_duration * 34300) / 2
-            
-            # Clamp to sensor range (2cm - 400cm)
-            if distance < 2:
-                return 2
-            elif distance > MAX_SENSOR_DISTANCE:
+                
+                return distance
+                
+            except Exception as e:
+                self.log(f"Sensor read error: {e}", "WARNING")
                 return MAX_SENSOR_DISTANCE
-            
-            return distance
-            
-        except Exception as e:
-            self.log(f"Sensor read error: {e}", "WARNING")
-            return MAX_SENSOR_DISTANCE
+
+    def get_latest_distances(self):
+        """Return latest sensor readings without contending with the 10Hz monitor thread"""
+        if self.running and self.sensor_thread and self.sensor_thread.is_alive():
+            return self.last_distance_left, self.last_distance_right
+        left = self.read_distance_left()
+        right = self.read_distance_right()
+        self.last_distance_left = left
+        self.last_distance_right = right
+        return left, right
     
     
     def read_distance_left(self) -> float:
@@ -679,9 +687,8 @@ class MotorController:
                 return {"status": "ok", "action": "stop"}
             
             elif action == "get_distance":
-                # Return both sensor distances (backward compat: min is in distance_cm)
-                left = self.read_distance_left()
-                right = self.read_distance_right()
+                # Return latest cached dual sensor distances (avoids GPIO race with monitor loop)
+                left, right = self.get_latest_distances()
                 return {
                     "status": "ok",
                     "distance_cm": min(left, right),
@@ -691,8 +698,7 @@ class MotorController:
             
             elif action == "get_sensors":
                 # Dedicated command for dual sensor readings
-                left = self.read_distance_left()
-                right = self.read_distance_right()
+                left, right = self.get_latest_distances()
                 return {
                     "status": "ok",
                     "left_cm": left,
@@ -738,9 +744,8 @@ class MotorController:
                 return {"status": "ok", "action": "explore_stop", "message": "Exploration stopped"}
             
             elif action == "get_status":
-                # Get full motor controller status with dual sensor readings
-                left = self.read_distance_left()
-                right = self.read_distance_right()
+                # Get full motor controller status with latest cached dual sensor readings
+                left, right = self.get_latest_distances()
                 return {
                     "status": "ok",
                     "distance_cm": min(left, right),
@@ -861,10 +866,10 @@ class MotorController:
         except Exception:
             pass
         
-        # Release PCA9685
+        # Release PCA9685 I2C bus
         try:
-            if hasattr(self, 'pca'):
-                self.pca.deinit()
+            if hasattr(self, 'pca') and hasattr(self.pca, 'bus'):
+                self.pca.bus.close()
         except Exception:
             pass
         

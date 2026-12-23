@@ -1,33 +1,27 @@
-# Python dependencies for AI Chatbot and Button Service
+# Python dependencies for RPi 5 AI Robot services
 # Install with: pip3 install --break-system-packages -r requirements.txt
 
-# AI Chatbot Dependencies
-configparser
-ollama>=0.1.0
+# AI Chatbot & Offline Speech Recognition
+ollama>=0.6.0
 vosk>=0.3.45
-soundfile
 requests
 Pillow
+soundfile
 
-# Wake Word Detection
+# Wake Word Detection & Audio Processing
+# Note: On Python 3.13 / aarch64, install openwakeword with --no-deps (uses onnxruntime)
 openwakeword>=0.6.0
+onnxruntime>=1.23.0
 pyaudio
 numpy
 scipy
 
-# Voice Activity Detection (for silence detection)
-webrtcvad>=2.0.10
+# Voice Activity Detection & Audio Enhancement
+pysilero-vad>=3.0.0
+webrtc-noise-gain>=1.2.3
 
-# GPIO and System
-gpiod>=2.0.0
+# GPIO (RPi 5 /dev/gpiochip4)
+gpiod>=2.2.0
 
-# Motor Control (Waveshare Motor Driver HAT)
-adafruit-circuitpython-pca9685>=3.4.0
-adafruit-circuitpython-motor>=3.4.0
-adafruit-blinka>=8.0.0
-
-# Note: System dependencies installed via apt in 01-system-dependencies.sh
-#   - libgpiod-dev (required for gpiod Python package)
-#   - portaudio19-dev (required for pyaudio package)
-#   - i2c-tools (required for I2C motor HAT)
-#   - python3-smbus (required for I2C communication)
+# System apt dependencies installed by scripts/01-system-dependencies.sh:
+#   - libgpiod-dev, portaudio19-dev, i2c-tools, python3-smbus, libi2c-dev, jq, sox

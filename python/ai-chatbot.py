@@ -69,12 +69,24 @@ RING_BUFFER_FRAMES = int(48000 * RING_BUFFER_SECONDS / (1280 * 3))  # frames
 
 # System tools for function calling
 try:
-    from system_tools import TOOL_DEFINITIONS, execute_tool, detect_command_category, get_current_time, get_current_date
+    from system_tools import (
+        TOOL_DEFINITIONS,
+        execute_tool,
+        detect_command_category,
+        get_tools_for_category,
+        get_current_time,
+        get_current_date,
+        get_distance,
+    )
 except ImportError:
     print("ERROR: system_tools.py not found. Function calling will not work.")
     TOOL_DEFINITIONS = []
     execute_tool = None
     detect_command_category = None
+    get_tools_for_category = None
+    get_current_time = None
+    get_current_date = None
+    get_distance = None
 
 
 # Configuration
@@ -162,6 +174,11 @@ class AIChatBot:
         
         # Cooldown after TTS to prevent false wake word triggers
         self.tts_cooldown_until = 0  # timestamp when cooldown ends
+        self.tts_lock = threading.Lock()
+        
+        # Background thread for interruptible vision navigation (search / come-here)
+        self.vision_nav_thread = None
+        self.vision_nav_lock = threading.Lock()
         
         # Create directories
         Path(RECORDINGS_DIR).mkdir(parents=True, exist_ok=True)
@@ -179,9 +196,16 @@ class AIChatBot:
         # Load VOSK model
         self.load_vosk_model()
         
-        # Initialize Ollama client (network or local)
+        # Initialize Ollama client (network or local) and LLM runtime options
         self.ollama_client = self.init_ollama_client()
         self.use_network_ollama = self.config['ollama']['ollama_host'] != 'local'
+        self.llm_think = self.config['llm'].getboolean('think', fallback=False)
+        self.llm_num_ctx = int(self.config['llm'].get('num_ctx', 2048))
+        raw_keep_alive = self.config['llm'].get('keep_alive', '-1').strip()
+        try:
+            self.llm_keep_alive = int(raw_keep_alive)
+        except ValueError:
+            self.llm_keep_alive = raw_keep_alive
         
     def load_vosk_model(self):
         """Load VOSK speech recognition model"""
@@ -217,15 +241,18 @@ class AIChatBot:
         # Defaults
         config['ollama'] = {
             'ollama_host': 'local',
-            'network_vision_model': 'moondream',
-            'network_text_model': 'llama3.2:3b',
+            'network_vision_model': 'qwen3.5:0.8b',
+            'network_text_model': 'qwen3.5:0.8b',
             'network_timeout': '5'
         }
         config['llm'] = {
             'system_prompt': 'You are a helpful robot. Answer in 1 sentence maximum. Be direct and concise.',
-            'text_model': 'llama3.2:1b',
-            'vision_model': 'moondream',
-            'max_tokens': '50',
+            'text_model': 'qwen3.5:0.8b',
+            'vision_model': 'qwen3.5:0.8b',
+            'keep_alive': '-1',
+            'think': 'false',
+            'num_ctx': '2048',
+            'max_tokens': '60',
             'temperature': '0.7'
         }
         config['vosk'] = {
@@ -233,13 +260,14 @@ class AIChatBot:
             'sample_rate': '16000'
         }
         config['audio'] = {
-            'microphone_device': 'plughw:2,0',
+            'microphone_device': 'plughw:0,0',
             'speaker_device': 'auto',
             'sample_rate': '16000'
         }
         config['camera'] = {
             'enable': 'true',
-            'resolution': '640x480'
+            'resolution': '640x480',
+            'vision_resolution': '448x336'
         }
         config['behavior'] = {
             'chat_history_timeout': '300',
@@ -247,15 +275,16 @@ class AIChatBot:
         }
         config['wake_word'] = {
             'enabled': 'false',  # Will be true after setup
-            'model_path': '/usr/share/openwakeword-models/hey_jarvis_v0.1.tflite',
+            'model_path': '/usr/share/openwakeword-models/hey_jarvis_v0.1.onnx',
             'threshold': '0.5',
             'feedback_sound': '/usr/share/sounds/wake.wav',
-            'command_timeout': '5',
-            # VAD settings for end-of-speech detection
-            'vad_enabled': 'true',           # Use VAD for silence detection
-            'vad_aggressiveness': '2',        # 0-3 (higher = more aggressive)
-            'silence_threshold': '0.8',       # Seconds of silence to stop recording
-            'max_recording_time': '10'        # Maximum recording time (safety)
+            'wake_command_timeout': '5',
+            'refractory_seconds': '2.0',
+            'vad_trigger_level': '2',
+            'silence_threshold': '1.5',
+            'max_recording_time': '10',
+            'audio_auto_gain': '15',
+            'audio_noise_suppression': '2'
         }
         
         # Load from file if exists
@@ -552,6 +581,58 @@ class AIChatBot:
             if self.current_audio_file and os.path.exists(self.current_audio_file):
                 os.remove(self.current_audio_file)
     
+    def get_vision_resolution(self):
+        """Parse [camera] vision_resolution (e.g. '448x336') into (width, height) strings"""
+        res = self.config['camera'].get('vision_resolution', '448x336').lower()
+        try:
+            w, h = res.split('x', 1)
+            return str(int(w)), str(int(h))
+        except Exception:
+            return '448', '336'
+
+    def _call_ollama(self, client, model, messages, options, tools=None):
+        """Invoke Ollama chat with keep_alive and think flags (with safe fallback for older SDKs)"""
+        kwargs = {
+            'model': model,
+            'messages': messages,
+            'options': options,
+            'keep_alive': self.llm_keep_alive,
+            'think': self.llm_think,
+        }
+        if tools is not None:
+            kwargs['tools'] = tools
+        try:
+            return client.chat(**kwargs)
+        except TypeError:
+            kwargs.pop('think', None)
+            return client.chat(**kwargs)
+
+    def ollama_chat(self, messages, model_type='text', tools=None, temperature=None, num_predict=None):
+        """Unified Ollama chat helper: supports offline-local and optional network -> local fallback"""
+        options = {
+            'num_ctx': self.llm_num_ctx,
+            'temperature': float(self.config['llm'].get('temperature', 0.7)) if temperature is None else temperature,
+        }
+        if num_predict is not None:
+            options['num_predict'] = num_predict
+        
+        local_key = 'vision_model' if model_type == 'vision' else 'text_model'
+        net_key = 'network_vision_model' if model_type == 'vision' else 'network_text_model'
+        local_model = self.config['llm'][local_key]
+        
+        if self.use_network_ollama:
+            net_model = self.config['ollama'][net_key]
+            self.log(f"Using network Ollama ({model_type}): {net_model}")
+            try:
+                resp = self._call_ollama(self.ollama_client, net_model, messages, options, tools=tools)
+                self.log("Network Ollama success")
+                return resp
+            except Exception as e:
+                self.log(f"Network Ollama failed: {e}, falling back to local ({local_model})", "WARN")
+        
+        self.log(f"Using local Ollama ({model_type}): {local_model}")
+        return self._call_ollama(ollama, local_model, messages, options, tools=tools)
+
     def answer_question(self, question):
         """Get answer from LLM with tool calling support"""
         self.set_state(State.ANSWERING)
@@ -610,84 +691,67 @@ class AIChatBot:
                     self.speak_answer(result)
                     return
                 
-                # STAGE 2: For all other commands, use AI WITH tools to parse details
-                # (TIME, DATE, VOLUME, SHUTDOWN all need LLM for typo handling)
-                self.log(f"Command category detected: {command_category} (needs LLM parsing)")
+                # OPTIMIZATION: Zero-parameter queries bypass LLM for instant offline response
+                if command_category == 'TIME_COMMAND' and get_current_time:
+                    self.log("TIME command - executing directly (no LLM needed)")
+                    result = get_current_time()
+                    self.conversation_history.append({"role": "assistant", "content": result})
+                    self.update_qa_display(question=self.current_question, answer=result)
+                    self.speak_answer(result)
+                    return
                 
-                # Try network Ollama first if configured
-                if self.use_network_ollama:
-                    text_model = self.config['ollama']['network_text_model']
-                    self.log(f"Using network Ollama for command: {text_model}")
-                    
-                    try:
-                        response = self.ollama_client.chat(
-                            model=text_model,
-                            messages=[
-                                {
-                                    'role': 'system',
-                                    'content': 'You are a robot assistant. The user is giving you a system command. Use the available tools to execute it. Handle variations and typos intelligently (e.g., "too" → "to", "fifty" → 50).'
-                                },
-                                {
-                                    'role': 'user',
-                                    'content': question
-                                }
-                            ],
-                            tools=TOOL_DEFINITIONS,
-                            options={
-                                'num_ctx': 2048,
-                                'temperature': 0.3,
-                                'num_predict': 80
-                            }
-                        )
-                        self.log("Network Ollama success")
-                    
-                    except (ConnectionError, TimeoutError, Exception) as e:
-                        # Network failed - fall back to local
-                        self.log(f"Network Ollama failed: {e}, falling back to local", "WARN")
-                        text_model = self.config['llm']['text_model']
-                        
-                        response = ollama.chat(
-                            model=text_model,
-                            messages=[
-                                {
-                                    'role': 'system',
-                                    'content': 'You are a robot assistant. The user is giving you a system command. Use the available tools to execute it. Handle variations and typos intelligently (e.g., "too" → "to", "fifty" → 50).'
-                                },
-                                {
-                                    'role': 'user',
-                                    'content': question
-                                }
-                            ],
-                            tools=TOOL_DEFINITIONS,
-                            options={
-                                'num_ctx': 2048,
-                                'temperature': 0.3,
-                                'num_predict': 80
-                            }
-                        )
-                        self.log(f"Local Ollama fallback success: {text_model}")
-                else:
-                    # Use local Ollama directly
-                    text_model = self.config['llm']['text_model']
-                    response = ollama.chat(
-                        model=text_model,
-                        messages=[
-                            {
-                                'role': 'system',
-                                'content': 'You are a robot assistant. The user is giving you a system command. Use the available tools to execute it. Handle variations and typos intelligently (e.g., "too" → "to", "fifty" → 50).'
-                            },
-                            {
-                                'role': 'user',
-                                'content': question
-                            }
-                        ],
-                        tools=TOOL_DEFINITIONS,
-                        options={
-                            'num_ctx': 2048,
-                            'temperature': 0.3,
-                            'num_predict': 80
-                        }
-                    )
+                if command_category == 'DATE_COMMAND' and get_current_date:
+                    self.log("DATE command - executing directly (no LLM needed)")
+                    result = get_current_date()
+                    self.conversation_history.append({"role": "assistant", "content": result})
+                    self.update_qa_display(question=self.current_question, answer=result)
+                    self.speak_answer(result)
+                    return
+                
+                if command_category == 'DISTANCE_QUERY' and get_distance:
+                    self.log("DISTANCE query - executing directly (no LLM needed)")
+                    result = get_distance()
+                    self.conversation_history.append({"role": "assistant", "content": result})
+                    self.update_qa_display(question=self.current_question, answer=result)
+                    self.speak_answer(result)
+                    return
+                
+                # =================================================================
+                # VISION-BASED COMMANDS (use camera + vision model, interruptible)
+                # =================================================================
+                
+                if command_category == 'VISION_SEARCH':
+                    self.log("Vision SEARCH command - launching background worker")
+                    self.start_vision_navigation('search', question)
+                    return
+                
+                if command_category == 'VISION_COME_HERE':
+                    self.log("Vision COME HERE command - launching background worker")
+                    self.start_vision_navigation('come_here', question)
+                    return
+                
+                # STAGE 2: For parameterized/confirmation commands, pass only the matching tool schema
+                # to cut CPU prompt-eval tokens from ~1150 down to ~150 on RPi 5
+                self.log(f"Command category detected: {command_category} (needs LLM parsing)")
+                scoped_tools = get_tools_for_category(command_category) if get_tools_for_category else TOOL_DEFINITIONS
+                
+                tool_messages = [
+                    {
+                        'role': 'system',
+                        'content': 'You are a robot assistant. The user is giving you a system command. Use the available tool to execute it. Handle variations and typos intelligently (e.g., "too" -> "to", "fifty" -> 50).'
+                    },
+                    {
+                        'role': 'user',
+                        'content': question
+                    }
+                ]
+                response = self.ollama_chat(
+                    tool_messages,
+                    model_type='text',
+                    tools=scoped_tools,
+                    temperature=0.3,
+                    num_predict=80,
+                )
                 
                 # Check if AI returned tool calls
                 if 'tool_calls' in response.get('message', {}) and execute_tool:
@@ -730,86 +794,26 @@ class AIChatBot:
                     self.speak_answer(fallback_msg)
             
             else:
-                # NOT a command - regular question, use AI WITHOUT tools
+                # NOT a command - regular question, use AI WITHOUT tools (with recent conversation history)
                 self.log("Regular question detected (no command category)")
                 
-                # Try network Ollama first if configured
-                if self.use_network_ollama:
-                    text_model = self.config['ollama']['network_text_model']
-                    self.log(f"Using network Ollama for chat: {text_model}")
-                    
-                    try:
-                        response = self.ollama_client.chat(
-                            model=text_model,
-                            messages=[
-                                {
-                                    'role': 'system',
-                                    'content': 'You are a helpful robot. Give direct, concise answers. Maximum 2 sentences. No extra formatting or explanations.'
-                                },
-                                {
-                                    'role': 'user',
-                                    'content': question
-                                }
-                            ],
-                            options={
-                                'num_ctx': 2048,
-                                'temperature': 0.7,
-                                'num_predict': 50
-                            }
-                        )
-                        self.log("Network Ollama success")
-                    
-                    except (ConnectionError, TimeoutError, Exception) as e:
-                        # Network failed - fall back to local
-                        self.log(f"Network Ollama failed: {e}, falling back to local", "WARN")
-                        text_model = self.config['llm']['text_model']
-                        
-                        response = ollama.chat(
-                            model=text_model,
-                            messages=[
-                                {
-                                    'role': 'system',
-                                    'content': 'You are a helpful robot. Give direct, concise answers. Maximum 2 sentences. No extra formatting or explanations.'
-                                },
-                                {
-                                    'role': 'user',
-                                    'content': question
-                                }
-                            ],
-                            options={
-                                'num_ctx': 2048,
-                                'temperature': 0.7,
-                                'num_predict': 50
-                            }
-                        )
-                        self.log(f"Local Ollama fallback success: {text_model}")
-                else:
-                    # Use local Ollama directly
-                    text_model = self.config['llm']['text_model']
-                    response = ollama.chat(
-                        model=text_model,
-                        messages=[
-                            {
-                                'role': 'system',
-                                'content': 'You are a helpful robot. Give direct, concise answers. Maximum 2 sentences. No extra formatting or explanations.'
-                            },
-                            {
-                                'role': 'user',
-                                'content': question
-                            }
-                        ],
-                        options={
-                            'num_ctx': 2048,
-                            'temperature': 0.7,
-                            'num_predict': 50
-                        }
-                    )
+                system_prompt = self.config['llm'].get(
+                    'system_prompt',
+                    'You are a helpful robot. Give direct, concise answers. Maximum 2 sentences. No extra formatting or explanations.'
+                )
+                max_tokens = int(self.config['llm'].get('max_tokens', 60))
+                chat_messages = [{'role': 'system', 'content': system_prompt}] + self.conversation_history[-6:]
+                response = self.ollama_chat(
+                    chat_messages,
+                    model_type='text',
+                    num_predict=max_tokens,
+                )
                 
                 # Regular chat response
                 answer = response['message']['content']
                 answer = answer.strip()
                 
-                if answer and len(answer) > 10:
+                if answer:
                     self.log(f"Answer: {answer}")
                     self.conversation_history.append({"role": "assistant", "content": answer})
                     self.update_qa_display(question=self.current_question, answer=answer)
@@ -825,50 +829,152 @@ class AIChatBot:
             self.set_state(State.IDLE)
 
     
+    def speak_notification(self, text):
+        """Speak a short status message without changing chatbot listening state"""
+        with self.tts_lock:
+            try:
+                self.wake_word_paused = True
+                subprocess.run(['speak', text], timeout=30)
+                self.tts_cooldown_until = time.time() + 1.5
+            except Exception as e:
+                self.log(f"Status TTS failed: {e}", "WARN")
+            finally:
+                self.wake_word_paused = False
+
+    def cancel_vision_navigation(self, wait=False):
+        """Cancel any active background vision navigation task"""
+        try:
+            from system_tools import vision_stop
+            vision_stop()
+        except Exception:
+            pass
+        
+        if wait:
+            with self.vision_nav_lock:
+                thread = self.vision_nav_thread
+            if thread and thread.is_alive() and thread is not threading.current_thread():
+                thread.join(timeout=6.0)
+
+    def start_vision_navigation(self, mode, question):
+        """Run vision search / come-here in a daemon thread so voice 'stop' and K1 stay active"""
+        from system_tools import (
+            _extract_object_from_command,
+            _register_vision_cancel_event,
+            vision_search_object,
+            vision_come_here,
+        )
+        
+        # Validate search target before launching background worker
+        status_text = "Coming to you..."
+        if mode == 'search':
+            target = _extract_object_from_command(question)
+            if not target:
+                msg = "I'm not sure what you want me to find. Please say 'find my' followed by the object name."
+                self.conversation_history.append({"role": "assistant", "content": msg})
+                self.update_qa_display(question=self.current_question, answer=msg)
+                self.speak_answer(msg)
+                return
+            status_text = f"Searching for {target}..."
+        
+        # Stop any previous vision navigation loop before starting a new one
+        self.cancel_vision_navigation(wait=True)
+        
+        # Register per-run cancel event before starting worker so immediate 'stop' cannot race
+        cancel_event = _register_vision_cancel_event()
+        
+        # Immediately return to listening state so wake word ("stop") and K1 remain responsive
+        if self.wake_word_enabled:
+            self.set_state(State.WAKE_LISTENING)
+        else:
+            self.set_state(State.IDLE)
+        
+        display_state = "searching" if mode == 'search' else "approaching"
+        self.update_display(display_state, status_text)
+        self.update_qa_display(question=question, answer=status_text)
+        
+        def _worker():
+            try:
+                if mode == 'search':
+                    result = vision_search_object(question, self, cancel_event=cancel_event)
+                else:
+                    result = vision_come_here(self, cancel_event=cancel_event)
+                
+                # Wait briefly if user is actively speaking (e.g. saying "stop")
+                wait_deadline = time.time() + 5.0
+                while (
+                    not cancel_event.is_set()
+                    and time.time() < wait_deadline
+                    and (self.is_recording or self.state in (State.LISTENING, State.WAKE_DETECTED, State.TRANSCRIBING, State.ANSWERING))
+                ):
+                    cancel_event.wait(0.1)
+                
+                if cancel_event.is_set():
+                    self.log(f"Vision {mode} cancelled; suppressing completion TTS")
+                    return
+                
+                self.conversation_history.append({"role": "assistant", "content": result})
+                self.update_qa_display(question=question, answer=result)
+                self.speak_answer(result)
+            except Exception as e:
+                self.log(f"Vision {mode} worker failed: {e}", "ERROR")
+            finally:
+                with self.vision_nav_lock:
+                    if self.vision_nav_thread is threading.current_thread():
+                        self.vision_nav_thread = None
+        
+        worker = threading.Thread(target=_worker, daemon=True, name=f"VisionNav-{mode}")
+        with self.vision_nav_lock:
+            self.vision_nav_thread = worker
+        worker.start()
+
     def speak_answer(self, text):
         """Convert text to speech and play"""
         self.set_state(State.SPEAKING)
         self.update_display("speaking", text)
         
-        try:
-            # ⚠️ CRITICAL: Mute wake word detection during TTS to prevent audio feedback loop
-            self.wake_word_paused = True
-            self.log("Wake word detection PAUSED (speaking)")
-            
-            # Use 'speak' command (Piper TTS wrapper)
-            subprocess.run(['speak', text], timeout=30)
-            
-            self.log("Finished speaking")
-            
-            # ⚠️ CRITICAL: Add cooldown to prevent TTS audio from triggering wake word
-            cooldown_seconds = 1.5  # Wait 1.5 seconds before accepting wake words
-            self.tts_cooldown_until = time.time() + cooldown_seconds
-            self.log(f"Wake word cooldown for {cooldown_seconds}s")
-            
-            # ⚠️ CRITICAL: Unmute wake word detection after TTS
-            self.wake_word_paused = False
-            self.log("Wake word detection RESUMED")
-            
-            # Return to wake listening if wake word enabled, otherwise IDLE
-            if self.wake_word_enabled:
-                self.set_state(State.WAKE_LISTENING)
-            else:
-                self.set_state(State.IDLE)
-            
-        except subprocess.TimeoutExpired:
-            self.log("TTS timeout", "ERROR")
-            self.wake_word_paused = False  # Unmute on error
-            self.set_state(State.WAKE_LISTENING if self.wake_word_enabled else State.IDLE)
-        except Exception as e:
-            self.log(f"TTS failed: {e}", "ERROR")
-            self.wake_word_paused = False  # Unmute on error
-            self.set_state(State.WAKE_LISTENING if self.wake_word_enabled else State.IDLE)
+        with self.tts_lock:
+            try:
+                # ⚠️ CRITICAL: Mute wake word detection during TTS to prevent audio feedback loop
+                self.wake_word_paused = True
+                self.log("Wake word detection PAUSED (speaking)")
+                
+                # Use 'speak' command (Piper TTS wrapper)
+                subprocess.run(['speak', text], timeout=30)
+                
+                self.log("Finished speaking")
+                
+                # ⚠️ CRITICAL: Add cooldown to prevent TTS audio from triggering wake word
+                cooldown_seconds = 1.5  # Wait 1.5 seconds before accepting wake words
+                self.tts_cooldown_until = time.time() + cooldown_seconds
+                self.log(f"Wake word cooldown for {cooldown_seconds}s")
+                
+                # ⚠️ CRITICAL: Unmute wake word detection after TTS
+                self.wake_word_paused = False
+                self.log("Wake word detection RESUMED")
+                
+                # Return to wake listening if wake word enabled, otherwise IDLE
+                if self.wake_word_enabled:
+                    self.set_state(State.WAKE_LISTENING)
+                else:
+                    self.set_state(State.IDLE)
+                
+            except subprocess.TimeoutExpired:
+                self.log("TTS timeout", "ERROR")
+                self.wake_word_paused = False  # Unmute on error
+                self.set_state(State.WAKE_LISTENING if self.wake_word_enabled else State.IDLE)
+            except Exception as e:
+                self.log(f"TTS failed: {e}", "ERROR")
+                self.wake_word_paused = False  # Unmute on error
+                self.set_state(State.WAKE_LISTENING if self.wake_word_enabled else State.IDLE)
     
     def capture_camera(self):
         """Capture image and describe it"""
         if self.config['camera']['enable'].lower() != 'true':
             self.log("Camera disabled in config", "WARN")
             return
+        
+        # Ensure any active vision navigation releases the camera first
+        self.cancel_vision_navigation(wait=True)
         
         self.set_state(State.CAMERA)
         self.update_display("camera", "📷 Capturing...")
@@ -891,13 +997,14 @@ class AIChatBot:
             return
         
         try:
-            # Capture image with detected camera command
+            # Capture image at vision_resolution (fits 400x300 display & reduces local VLM tokens)
+            cam_w, cam_h = self.get_vision_resolution()
             subprocess.run([
                 camera_cmd,
                 '-o', image_path,
-                '-t', '1000',  # 1 second delay
-                '--width', '640',
-                '--height', '480',
+                '-t', '700',
+                '--width', cam_w,
+                '--height', cam_h,
                 '--rotation', '180',  # Rotate 180° for upside-down camera
                 '--nopreview'
             ], timeout=10, check=True)
@@ -939,75 +1046,13 @@ class AIChatBot:
         description = None
         
         try:
-            # Try network Ollama first if configured
-            if self.use_network_ollama:
-                vision_model = self.config['ollama']['network_vision_model']
-                timeout = int(self.config['ollama']['network_timeout'])
-                
-                self.log(f"Trying network Ollama with model: {vision_model}")
-                
-                try:
-                    response = self.ollama_client.chat(
-                        model=vision_model,
-                        messages=[
-                            {
-                                'role': 'user',
-                                'content': prompt,
-                                'images': [image_path]
-                            }
-                        ],
-                        options={
-                            'num_ctx': 2048,
-                            'temperature': 0.7
-                        }
-                    )
-                    description = response['message']['content'].strip()
-                    self.log(f"Network Ollama success: {description[:50]}...")
-                    
-                except (ConnectionError, TimeoutError, Exception) as network_error:
-                    # Network failed, fall back to local
-                    self.log(f"Network Ollama failed: {network_error}", "WARN")
-                    self.log("Falling back to local Ollama...", "WARN")
-                    
-                    # Use local moondream as fallback
-                    vision_model = self.config['llm']['vision_model']
-                    response = ollama.chat(
-                        model=vision_model,
-                        messages=[
-                            {
-                                'role': 'user',
-                                'content': prompt,
-                                'images': [image_path]
-                            }
-                        ],
-                        options={
-                            'num_ctx': 2048,
-                            'temperature': 0.7
-                        }
-                    )
-                    description = response['message']['content'].strip()
-                    self.log(f"Local Ollama fallback success: {description[:50]}...")
-            else:
-                # Use local Ollama directly
-                vision_model = self.config['llm']['vision_model']
-                self.log(f"Using local Ollama with model: {vision_model}")
-                
-                response = ollama.chat(
-                    model=vision_model,
-                    messages=[
-                        {
-                            'role': 'user',
-                            'content': prompt,
-                            'images': [image_path]
-                        }
-                    ],
-                    options={
-                        'num_ctx': 2048,
-                        'temperature': 0.7
-                    }
-                )
-                description = response['message']['content'].strip()
-                self.log(f"Local Ollama success: {description[:50]}...")
+            max_tokens = int(self.config['llm'].get('max_tokens', 60))
+            response = self.ollama_chat(
+                [{'role': 'user', 'content': prompt, 'images': [image_path]}],
+                model_type='vision',
+                num_predict=max_tokens,
+            )
+            description = response['message']['content'].strip()
             
             if description:
                 self.log(f"Image description: {description}")
@@ -1150,7 +1195,11 @@ class AIChatBot:
             threshold = float(self.config['wake_word'].get('threshold', 0.5))
             
             self.log(f"Loading wake word model from {model_path}")
-            oww_model = WakeWordModel(wakeword_model_paths=[model_path])
+            inference_fw = "onnx" if model_path.endswith(".onnx") else "tflite"
+            try:
+                oww_model = WakeWordModel(wakeword_models=[model_path], inference_framework=inference_fw)
+            except TypeError:
+                oww_model = WakeWordModel(wakeword_model_paths=[model_path])
             model_name = list(oww_model.models.keys())[0]
             self.log(f"Loaded wake word model: {model_name} (threshold: {threshold})")
             
@@ -1332,6 +1381,7 @@ class AIChatBot:
             })
         
         elif command == "RESET":
+            self.cancel_vision_navigation(wait=False)
             self.conversation_history = []
             self.log("Conversation history reset")
             if self.wake_word_enabled:
@@ -1426,6 +1476,9 @@ class AIChatBot:
     def cleanup(self):
         """Cleanup resources"""
         self.log("Shutting down...")
+        
+        # Stop any active vision navigation loop
+        self.cancel_vision_navigation(wait=True)
         
         # Stop wake word thread
         if self.wake_word_thread:

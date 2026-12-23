@@ -10,6 +10,8 @@ import json
 import re
 import socket
 import os
+import time
+import threading
 
 # Motor control socket path
 MOTOR_SOCKET = "/tmp/shatrox-motor-control.sock"
@@ -46,9 +48,9 @@ def detect_command_category(text):
         return 'CAMERA_COMMAND'
     
     # MOTOR STOP - check this BEFORE shutdown to prevent "stop" from matching "shut down"
-    # Examples: "stop", "halt", "freeze", "stop moving"
+    # Examples: "stop", "halt", "freeze", "stop moving", "stop searching", "cancel search"
     # Must NOT match "stop system" which could be shutdown intent
-    if re.search(r'^stop$|^halt$|^freeze$|stop\s+(?:moving|motors?|driving|it)|(?:motors?|robot)\s+stop', text_lower):
+    if re.search(r'^stop$|^halt$|^freeze$|stop\s+(?:moving|motors?|driving|it|searching|looking|following|coming|exploring)|(?:motors?|robot)\s+stop|cancel\s+(?:search|searching|navigation|following)', text_lower):
         return 'MOTOR_STOP'
     
     # Shutdown - explicit shutdown/power off commands (must include "shutdown", "power off", or "turn off")
@@ -85,6 +87,31 @@ def detect_command_category(text):
     # Distance query - "how far", "what's the distance", "check distance"
     if re.search(r'(?:how\s+far|what.*distance|check\s+distance|measure\s+distance|obstacle.*distance|distance.*obstacle)', text_lower):
         return 'DISTANCE_QUERY'
+    
+    # ==========================================================================
+    # VISION-BASED COMMANDS (uses camera + vision model)
+    # ==========================================================================
+    
+    # Search for physical object nearby (avoid hijacking general knowledge like "where is Paris")
+    # Matches:
+    #   - "find my phone", "locate my keys", "where is my cup", "where's my bottle"
+    #   - "look for the cat", "look around for a chair", "search for my keys", "scan for a cup"
+    #   - "find the red ball", "find a cup" (excluding abstract/trivia phrases like "find the capital of...")
+    #   - "where is the cat in this room" / "around here" / "nearby"
+    if (
+        re.search(r'(?:search\s+(?:the\s+room\s+)?for|look\s+(?:around\s+)?for|scan\s+for)\s+(?:my\s+|the\s+|a\s+|an\s+)?\w+', text_lower)
+        or re.search(r'(?:find|locate|where(?:\'s|\s+is|\s+are))\s+my\s+\w+', text_lower)
+        or re.search(r'where(?:\'s|\s+is|\s+are)\s+(?:the|a|an)\s+\w+(?:\s+\w+){0,2}\s+(?:here|around|nearby|in\s+(?:this|the)\s+room)\b', text_lower)
+        or (
+            re.search(r'(?:find|locate)\s+(?:the|a|an)\s+(?!way\b|out\b|answer\b|meaning\b|definition\b|capital\b|population\b|area\b|sum\b|root\b|square\b|value\b|number\b|recipe\b|joke\b|song\b|movie\b|time\b|date\b)\w+', text_lower)
+            and not re.search(r'\bof\b', text_lower)
+        )
+    ):
+        return 'VISION_SEARCH'
+    
+    # Come here / follow me - "come here", "come to me", "follow me"
+    if re.search(r'come\s+(?:here|to\s+me|over)|follow\s+me', text_lower):
+        return 'VISION_COME_HERE'
     
     return None
 
@@ -184,6 +211,7 @@ def _send_motor_command(command_dict):
 
 def motor_forward(speed=50, duration=2):
     """Move the robot forward"""
+    vision_stop()
     try:
         speed = max(0, min(100, int(speed)))
         duration = max(0, float(duration))
@@ -209,6 +237,7 @@ def motor_forward(speed=50, duration=2):
 
 def motor_backward(speed=50, duration=2):
     """Move the robot backward"""
+    vision_stop()
     try:
         speed = max(0, min(100, int(speed)))
         duration = max(0, float(duration))
@@ -232,6 +261,7 @@ def motor_backward(speed=50, duration=2):
 
 def motor_left(speed=50, angle=90):
     """Turn the robot left"""
+    vision_stop()
     try:
         speed = max(0, min(100, int(speed)))
         angle = max(0, min(360, float(angle)))
@@ -252,6 +282,7 @@ def motor_left(speed=50, angle=90):
 
 def motor_right(speed=50, angle=90):
     """Turn the robot right"""
+    vision_stop()
     try:
         speed = max(0, min(100, int(speed)))
         angle = max(0, min(360, float(angle)))
@@ -271,7 +302,10 @@ def motor_right(speed=50, angle=90):
 
 
 def motor_stop():
-    """Stop all motor movement immediately"""
+    """Stop all motor movement immediately and interrupt any vision modes"""
+    # Interrupt any running vision mode (search or come-here)
+    vision_stop()
+    
     try:
         response = _send_motor_command({"action": "stop"})
         
@@ -290,6 +324,7 @@ def motor_explore():
     by backing up and turning when obstacles are detected.
     Say 'stop' to end exploration.
     """
+    vision_stop()
     try:
         # Use the explore_start command which handles everything:
         # - Sets obstacle behavior to backup_and_turn
@@ -324,6 +359,406 @@ def get_distance():
             return f"Sensor error: {response.get('message', 'unknown')}"
     except Exception as e:
         return f"Error reading distance: {str(e)}"
+
+
+# =============================================================================
+# VISION-BASED NAVIGATION FUNCTIONS
+# =============================================================================
+
+# Per-run cancel event (prevents a new run from un-cancelling an older run)
+_vision_event_lock = threading.Lock()
+_active_vision_cancel_event = None
+_CAMERA_DIR = "/tmp/ai-camera"
+_LATEST_PHOTO_LINK = "/tmp/shatrox-latest-photo.jpg"
+_PHOTO_TRIGGER_FILE = "/tmp/shatrox-photo-trigger"
+
+
+def _register_vision_cancel_event(cancel_event=None):
+    """Cancel any prior run and register a fresh per-run cancel event"""
+    global _active_vision_cancel_event
+    ev = cancel_event if cancel_event is not None else threading.Event()
+    with _vision_event_lock:
+        if _active_vision_cancel_event is not None and _active_vision_cancel_event is not ev:
+            _active_vision_cancel_event.set()
+        _active_vision_cancel_event = ev
+    return ev
+
+
+def vision_stop():
+    """Interrupt any running vision mode (search or come-here)"""
+    with _vision_event_lock:
+        if _active_vision_cancel_event is not None:
+            _active_vision_cancel_event.set()
+    return "Vision mode interrupted."
+
+
+def is_vision_interrupted(cancel_event=None):
+    """Return True if the specified (or active) vision navigation loop was cancelled"""
+    if cancel_event is not None:
+        return cancel_event.is_set()
+    with _vision_event_lock:
+        return _active_vision_cancel_event is not None and _active_vision_cancel_event.is_set()
+
+
+def _extract_object_from_command(question):
+    """Extract the target object name from a vision search command"""
+    question_lower = question.lower().strip()
+    
+    patterns = [
+        r'(?:search\s+(?:the\s+room\s+)?for|look\s+(?:around\s+)?for|scan\s+for)\s+(?:my\s+|the\s+|a\s+|an\s+)?(.+?)(?:\?|$)',
+        r'(?:find|locate|where(?:\'s|\s+is|\s+are))\s+(?:my|the|a|an)\s+(.+?)(?:\?|$)',
+        r'(?:find|locate)\s+(.+?)(?:\?|$)',
+    ]
+    
+    for pattern in patterns:
+        match = re.search(pattern, question_lower)
+        if match:
+            obj = match.group(1).strip()
+            # Strip trailing location/politeness fillers
+            obj = re.sub(r'\s*(?:in\s+(?:this|the)\s+room|around\s+here|nearby|here|please|now|quickly|fast)+$', '', obj).strip()
+            if obj:
+                return obj
+    
+    return None
+
+
+def _detect_camera_cmd():
+    """Detect available Raspberry Pi camera capture command"""
+    for cmd in ('rpicam-still', 'libcamera-still'):
+        if subprocess.run(['which', cmd], capture_output=True).returncode == 0:
+            return cmd
+    return None
+
+
+def _capture_vision_frame(camera_cmd, prefix, chatbot):
+    """Capture an upside-down-corrected JPEG frame for fast local vision navigation"""
+    os.makedirs(_CAMERA_DIR, exist_ok=True)
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    image_path = os.path.join(_CAMERA_DIR, f"{prefix}_{timestamp}.jpg")
+    # Use compact 336x252 for multi-step vision loops (faster CPU prefill on Pi 5)
+    cam_w, cam_h = '336', '252'
+    
+    try:
+        subprocess.run([
+            camera_cmd,
+            '-o', image_path,
+            '-t', '500',
+            '--width', cam_w,
+            '--height', cam_h,
+            '--rotation', '180',
+            '--nopreview'
+        ], timeout=5, check=True)
+        return image_path
+    except Exception as e:
+        chatbot.log(f"Camera capture failed: {e}", "ERROR")
+        return None
+
+
+def _show_photo_overlay(image_path, chatbot):
+    """Display captured image on the QML overlay"""
+    try:
+        if os.path.islink(_LATEST_PHOTO_LINK) or os.path.exists(_LATEST_PHOTO_LINK):
+            os.remove(_LATEST_PHOTO_LINK)
+        os.symlink(image_path, _LATEST_PHOTO_LINK)
+        with open(_PHOTO_TRIGGER_FILE, "w") as f:
+            f.write(f"{time.time()}\n")
+    except Exception as e:
+        chatbot.log(f"Failed to update photo overlay: {e}", "WARN")
+
+
+def _query_vision_model(chatbot, image_path, prompt):
+    """
+    Query vision model via chatbot.ollama_chat (with think=False, keep_alive, and
+    automatic network -> local fallback). Returns uppercase response string, or None on failure.
+    """
+    messages = [{'role': 'user', 'content': prompt, 'images': [image_path]}]
+    
+    if hasattr(chatbot, 'ollama_chat'):
+        try:
+            response = chatbot.ollama_chat(
+                messages,
+                model_type='vision',
+                temperature=0.3,
+                num_predict=30,
+            )
+            return response['message']['content'].strip().upper()
+        except Exception as e:
+            chatbot.log(f"Vision model query failed: {e}", "ERROR")
+            return None
+    
+    options = {'num_ctx': 2048, 'temperature': 0.3, 'num_predict': 30}
+    if chatbot.use_network_ollama:
+        vision_model = chatbot.config['ollama']['network_vision_model']
+        try:
+            response = chatbot.ollama_client.chat(
+                model=vision_model,
+                messages=messages,
+                options=options
+            )
+            return response['message']['content'].strip().upper()
+        except Exception as e:
+            chatbot.log(f"Network vision model failed ({e}), falling back to local", "WARN")
+    
+    try:
+        import ollama
+        vision_model = chatbot.config['llm']['vision_model']
+        response = ollama.chat(
+            model=vision_model,
+            messages=messages,
+            options=options
+        )
+        return response['message']['content'].strip().upper()
+    except Exception as e:
+        chatbot.log(f"Local vision model failed: {e}", "ERROR")
+        return None
+
+
+def _parse_search_response(answer):
+    """
+    Parse vision search answer.
+    Returns (found: bool, location_phrase: str).
+    """
+    if not answer or re.match(r'^\s*NO\b', answer):
+        return False, ""
+    if not re.search(r'\bYES\b', answer):
+        return False, ""
+    
+    if re.search(r'\bLEFT\b', answer):
+        return True, "to my left"
+    if re.search(r'\bRIGHT\b', answer):
+        return True, "to my right"
+    if re.search(r'\bCENTER\b', answer):
+        return True, "straight ahead"
+    return True, "ahead"
+
+
+def _parse_come_here_response(answer):
+    """
+    Parse person-tracking vision answer.
+    Returns one of: 'CLOSE', 'LEFT', 'RIGHT', 'CENTER', 'YES', 'NO'.
+    """
+    if not answer or re.match(r'^\s*NO\b', answer):
+        return 'NO'
+    if re.search(r'\bYES_CLOSE\b', answer) or (re.search(r'\bYES\b', answer) and re.search(r'\bCLOSE\b', answer)):
+        return 'CLOSE'
+    if re.search(r'\bYES_LEFT\b', answer) or (re.search(r'\bYES\b', answer) and re.search(r'\bLEFT\b', answer)):
+        return 'LEFT'
+    if re.search(r'\bYES_RIGHT\b', answer) or (re.search(r'\bYES\b', answer) and re.search(r'\bRIGHT\b', answer)):
+        return 'RIGHT'
+    if re.search(r'\bYES_CENTER\b', answer) or (re.search(r'\bYES\b', answer) and re.search(r'\bCENTER\b', answer)):
+        return 'CENTER'
+    if re.search(r'\bYES\b', answer):
+        return 'YES'
+    return 'NO'
+
+
+def _speak_status(chatbot, text):
+    """Speak a brief status update while safely pausing wake word detection"""
+    if hasattr(chatbot, 'speak_notification'):
+        chatbot.speak_notification(text)
+    else:
+        subprocess.run(['speak', text], timeout=10)
+
+
+def vision_search_object(question, chatbot, cancel_event=None):
+    """
+    Search for an object by rotating 360 degrees and querying the vision model.
+    Interruptible via vision_stop() / motor_stop() or the passed cancel_event.
+    """
+    cancel_ev = _register_vision_cancel_event(cancel_event)
+    
+    target_object = _extract_object_from_command(question)
+    if not target_object:
+        return "I'm not sure what you want me to find. Please say 'find my' followed by the object name."
+    
+    camera_cmd = _detect_camera_cmd()
+    if not camera_cmd:
+        return "Camera not available for search."
+    
+    chatbot.log(f"Vision search started for: {target_object}")
+    _speak_status(chatbot, f"Searching for {target_object}")
+    
+    SEARCH_POSITIONS = 8
+    TURN_ANGLE = 45
+    TURN_SPEED = 100  # Calibrated for 48mm Mecanum in-place turn
+    SETTLE_SECONDS = 0.25
+    
+    consecutive_vision_errors = 0
+    
+    for position in range(SEARCH_POSITIONS):
+        if cancel_ev.is_set():
+            chatbot.log("Vision search interrupted by stop command")
+            return "Search cancelled."
+        
+        chatbot.log(f"Searching position {position + 1}/{SEARCH_POSITIONS}")
+        image_path = _capture_vision_frame(camera_cmd, "search", chatbot)
+        if not image_path:
+            continue
+        
+        if cancel_ev.is_set():
+            if os.path.exists(image_path):
+                os.remove(image_path)
+            return "Search cancelled."
+        
+        prompt = (
+            f"Is there a {target_object} visible in this image? "
+            f"Start your answer with YES or NO. If YES, also say LEFT, CENTER, or RIGHT."
+        )
+        answer = _query_vision_model(chatbot, image_path, prompt)
+        
+        if answer is None:
+            if os.path.exists(image_path):
+                os.remove(image_path)
+            consecutive_vision_errors += 1
+            if consecutive_vision_errors >= 2:
+                return "Vision model is unavailable right now."
+            continue
+        
+        consecutive_vision_errors = 0
+        chatbot.log(f"Vision response: {answer}")
+        
+        found, location = _parse_search_response(answer)
+        if found:
+            _show_photo_overlay(image_path, chatbot)
+            result = f"Found it! The {target_object} is {location}."
+            chatbot.log(result)
+            return result
+        
+        if os.path.exists(image_path):
+            os.remove(image_path)
+        
+        if cancel_ev.is_set():
+            return "Search cancelled."
+        
+        # Turn to next position (motor_controller blocks until turn finishes)
+        if position < SEARCH_POSITIONS - 1:
+            motor_resp = _send_motor_command({
+                "action": "turn_right",
+                "speed": TURN_SPEED,
+                "angle": TURN_ANGLE
+            })
+            if motor_resp.get("status") == "error":
+                chatbot.log(f"Motor error during search: {motor_resp.get('message')}", "ERROR")
+                return "I cannot turn to keep searching because the motor controller is unavailable."
+            if cancel_ev.wait(SETTLE_SECONDS):
+                return "Search cancelled."
+    
+    result = f"I couldn't find the {target_object} nearby. It might not be visible from here."
+    chatbot.log(result)
+    return result
+
+
+def vision_come_here(chatbot, cancel_event=None):
+    """
+    Approach a visible person using camera frames + vision model + motor commands.
+    Interruptible via vision_stop() / motor_stop() or the passed cancel_event.
+    """
+    cancel_ev = _register_vision_cancel_event(cancel_event)
+    
+    camera_cmd = _detect_camera_cmd()
+    if not camera_cmd:
+        return "Camera not available."
+    
+    chatbot.log("Vision come-here mode started")
+    _speak_status(chatbot, "Looking for you")
+    
+    MAX_ATTEMPTS = 15
+    TURN_SPEED = 100
+    SETTLE_SECONDS = 0.25
+    consecutive_vision_errors = 0
+    
+    for attempt in range(MAX_ATTEMPTS):
+        if cancel_ev.is_set():
+            chatbot.log("Come-here mode interrupted")
+            _send_motor_command({"action": "stop"})
+            return "Coming to you cancelled."
+        
+        chatbot.log(f"Come-here attempt {attempt + 1}/{MAX_ATTEMPTS}")
+        image_path = _capture_vision_frame(camera_cmd, "comehere", chatbot)
+        if not image_path:
+            continue
+        
+        if cancel_ev.is_set():
+            if os.path.exists(image_path):
+                os.remove(image_path)
+            return "Coming to you cancelled."
+        
+        prompt = (
+            "Is there a person in this image? Reply with exactly one token: "
+            "YES_LEFT, YES_CENTER, YES_RIGHT, YES_CLOSE, or NO. "
+            "Use YES_CLOSE if the person takes up most of the frame."
+        )
+        answer = _query_vision_model(chatbot, image_path, prompt)
+        
+        if os.path.exists(image_path):
+            os.remove(image_path)
+        
+        if answer is None:
+            consecutive_vision_errors += 1
+            if consecutive_vision_errors >= 2:
+                _send_motor_command({"action": "stop"})
+                return "Vision model is unavailable right now."
+            continue
+        
+        consecutive_vision_errors = 0
+        chatbot.log(f"Vision response: {answer}")
+        
+        if cancel_ev.is_set():
+            _send_motor_command({"action": "stop"})
+            return "Coming to you cancelled."
+        
+        position = _parse_come_here_response(answer)
+        
+        if position == 'CLOSE':
+            _send_motor_command({"action": "stop"})
+            result = "I'm here!"
+            chatbot.log(result)
+            return result
+        
+        if position == 'LEFT':
+            chatbot.log("Person on left - turning left and moving forward")
+            resp = _send_motor_command({"action": "turn_left", "speed": TURN_SPEED, "angle": 20})
+            if resp.get("status") == "error":
+                return "Motor controller is unavailable."
+            if cancel_ev.wait(0.15):
+                return "Coming to you cancelled."
+            resp = _send_motor_command({"action": "move_forward", "speed": 60, "duration": 1.0})
+        elif position == 'RIGHT':
+            chatbot.log("Person on right - turning right and moving forward")
+            resp = _send_motor_command({"action": "turn_right", "speed": TURN_SPEED, "angle": 20})
+            if resp.get("status") == "error":
+                return "Motor controller is unavailable."
+            if cancel_ev.wait(0.15):
+                return "Coming to you cancelled."
+            resp = _send_motor_command({"action": "move_forward", "speed": 60, "duration": 1.0})
+        elif position == 'CENTER':
+            chatbot.log("Person centered - moving forward")
+            resp = _send_motor_command({"action": "move_forward", "speed": 60, "duration": 1.5})
+        elif position == 'YES':
+            chatbot.log("Person detected - moving forward cautiously")
+            resp = _send_motor_command({"action": "move_forward", "speed": 60, "duration": 1.0})
+        else:
+            chatbot.log("No person detected - rotating to search")
+            resp = _send_motor_command({"action": "turn_right", "speed": TURN_SPEED, "angle": 45})
+        
+        if resp.get("status") == "error":
+            return "Motor controller is unavailable."
+        if resp.get("status") == "blocked":
+            _send_motor_command({"action": "stop"})
+            if position in ('CENTER', 'LEFT', 'RIGHT', 'YES'):
+                result = "I'm here!"
+            else:
+                result = "There is an obstacle in my way."
+            chatbot.log(f"Come-here stopped on obstacle ({position}): {result}")
+            return result
+        
+        if cancel_ev.wait(SETTLE_SECONDS):
+            return "Coming to you cancelled."
+    
+    _send_motor_command({"action": "stop"})
+    result = "I couldn't find you. Please make sure you're visible and try again."
+    chatbot.log(result)
+    return result
 
 
 # Map of function names to actual functions
@@ -420,7 +855,7 @@ TOOL_DEFINITIONS = [
                 'properties': {
                     'speed': {
                         'type': 'integer',
-                        'description': 'Speed percentage from 0 to 100 (default: 50)',
+                        'description': 'Speed percentage 0-100. Omit unless the user explicitly specifies a speed (default: 70).',
                     },
                     'duration': {
                         'type': 'number',
@@ -524,6 +959,30 @@ TOOL_DEFINITIONS = [
         },
     },
 ]
+
+
+CATEGORY_TOOL_MAP = {
+    'VOLUME_COMMAND': ['set_volume'],
+    'TIME_COMMAND': ['get_current_time'],
+    'DATE_COMMAND': ['get_current_date'],
+    'CAMERA_COMMAND': ['take_picture'],
+    'SHUTDOWN_COMMAND': ['shutdown_system'],
+    'MOTOR_FORWARD': ['motor_forward'],
+    'MOTOR_BACKWARD': ['motor_backward'],
+    'MOTOR_LEFT': ['motor_left'],
+    'MOTOR_RIGHT': ['motor_right'],
+    'MOTOR_STOP': ['motor_stop'],
+    'MOTOR_EXPLORE': ['motor_explore'],
+    'DISTANCE_QUERY': ['get_distance'],
+}
+
+
+def get_tools_for_category(category):
+    """Return only the tool schema(s) relevant to a Stage-1 command category (cuts CPU prefill tokens ~7x)"""
+    allowed = CATEGORY_TOOL_MAP.get(category)
+    if not allowed:
+        return TOOL_DEFINITIONS
+    return [t for t in TOOL_DEFINITIONS if t['function']['name'] in allowed]
 
 
 def execute_tool(function_name, arguments):

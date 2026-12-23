@@ -9,32 +9,6 @@ ApplicationWindow {
     title: "SHATROX AI Robot"
     color: "#0a0a0a"
     
-    // Helper function to add laugh message to log
-    function addLaughToLog() {
-        var xhr = new XMLHttpRequest()
-        xhr.open("GET", "file://" + logMonitor.logFile, false)
-        var currentLog = ""
-        try {
-            xhr.send()
-            if (xhr.status === 200 || xhr.status === 0) {
-                currentLog = xhr.responseText
-            }
-        } catch(e) {}
-        
-        // Append laugh message  
-        var laughMsg = "\n😄 HA HA HA HA HA! 😄\n"
-        var newLog = currentLog + laughMsg
-        
-        // Write back to log file
-        var writeXhr = new XMLHttpRequest()
-        writeXhr.open("PUT", "file://" + logMonitor.logFile, false)
-        try {
-            writeXhr.send(newLog)
-        } catch(e) {
-            console.log("Could not write laugh to log:", e)
-        }
-    }
-    
     // Touch monitor (ADS7846 driver workaround - monitors IRQ count)
     Timer {
         id: touchMonitor
@@ -50,7 +24,6 @@ ApplicationWindow {
             if (content !== "" && content !== lastTouch) {
                 lastTouch = content
                 console.log("TOUCH DETECTED via IRQ monitor!")
-                addLaughToLog()
                 laughAnimation.start()
             }
         }
@@ -113,7 +86,6 @@ ApplicationWindow {
                     z: 10
                     onClicked: {
                         console.log("Eye tapped - laughing!")
-                        addLaughToLog()
                         laughAnimation.start()
                     }
                 }
@@ -162,7 +134,6 @@ ApplicationWindow {
                     z: 10
                     onClicked: {
                         console.log("Eye tapped - laughing!")
-                        addLaughToLog()
                         laughAnimation.start()
                     }
                 }
@@ -263,13 +234,14 @@ ApplicationWindow {
                 anchors.fill: parent
                 anchors.margins: 15
                 clip: true
+                contentWidth: availableWidth
                 
                 ScrollBar.vertical.policy: ScrollBar.AsNeeded
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                 
                 TextArea {
                     id: textDisplay
-                    width: scrollView.width - 10
+                    width: scrollView.availableWidth
                     readOnly: true
                     wrapMode: TextArea.Wrap
                     selectByMouse: false
@@ -453,20 +425,9 @@ ApplicationWindow {
         }
     }
     
-    // Laugh animation (quick repeated blinks)
+    // Laugh animation (quick repeated blinks; audio played by shatrox-touch-monitor)
     SequentialAnimation {
         id: laughAnimation
-        
-        // Play laugh sound at start
-        ScriptAction {
-            script: {
-                // Trigger laugh sound using speak command
-                var component = Qt.createQmlObject('import QtQuick 2.15; import Qt.labs.platform 1.1; Process { onFinished: destroy() }',
-                                                   root, "laughProcess")
-                // Use Piper TTS to say "ha ha ha ha" with expression
-                laughSound.playLaugh()
-            }
-        }
         
         // Three quick blinks
         ParallelAnimation {
@@ -501,24 +462,6 @@ ApplicationWindow {
             NumberAnimation { target: rightEyelid; property: "height"; to: 0; duration: 80 }
         }
     }
-    
-    // Laugh sound handler
-    QtObject {
-        id: laughSound
-        
-        function playLaugh() {
-            console.log("Triggering laugh sound...")
-            // Write trigger file - a monitor script can watch for this
-            var xhr = new XMLHttpRequest()
-            xhr.open("PUT", "file:///tmp/shatrox-laugh-trigger", false)
-            try {
-                xhr.send(new Date().toString() + "\\n")
-            } catch(e) {
-                console.log("Could not write laugh trigger:", e)
-            }
-        }
-    }
-    
     
     // Clean Q&A monitor (for mouth display)
     Timer {

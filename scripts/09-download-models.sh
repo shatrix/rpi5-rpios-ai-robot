@@ -28,37 +28,26 @@ fi
 
 echo "✓ Ollama service ready"
 
-# Pull text model (Llama 3.2:1b)
-echo "→ Pulling Llama 3.2:1b text model (~1GB)..."
-echo "   This may take 5-15 minutes depending on internet speed..."
-if ollama list | grep -q "llama3.2:1b"; then
-    echo "⚠️  Text model already downloaded, skipping..."
+# Pull unified multimodal model (Qwen3.5 0.8B: text + tool calling + vision, ~1GB)
+DEFAULT_MODEL="qwen3.5:0.8b"
+echo "→ Pulling ${DEFAULT_MODEL} unified text/vision model (~1GB)..."
+echo "   This may take a few minutes depending on internet speed..."
+if ollama list | grep -q "^${DEFAULT_MODEL}"; then
+    echo "⚠️  ${DEFAULT_MODEL} already downloaded, skipping..."
 else
-    ollama pull llama3.2:1b
-    echo "✓ Text model downloaded"
+    ollama pull "$DEFAULT_MODEL"
+    echo "✓ ${DEFAULT_MODEL} downloaded"
 fi
-
-# Pull vision model (Moondream)
-echo "→ Pulling Moondream vision model (~1.7GB)..."
-echo "   This may take 5-15 minutes depending on internet speed..."
-if ollama list | grep -q "moondream"; then
-    echo "⚠️  Vision model already downloaded, skipping..."
-else
-    ollama pull moondream
-    echo "✓ Vision model downloaded"
-fi
-
 
 # Verify models
 echo "→ Verifying installed models..."
 ollama list
 
 echo ""
-echo "✓ All models downloaded successfully!"
+echo "✓ Model setup complete!"
 echo ""
-echo "  Available models:"
-echo "    - llama3.2:1b (text chat, ~1GB)"
-echo "    - moondream (vision, ~1.7GB, uses ~2.6GB RAM)"
+echo "  Default local model:"
+echo "    - ${DEFAULT_MODEL} (unified text chat, tool calling, and vision, ~1GB)"
 echo ""
 
 exit 0

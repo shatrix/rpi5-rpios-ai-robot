@@ -47,6 +47,10 @@ apt install -y \
     wget \
     git \
     unzip \
+    jq \
+    sox \
+    libgpiod-dev \
+    netcat-openbsd \
     systemd
 
 echo "→ Installing espeak-ng data (for Piper)..."

@@ -49,21 +49,29 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Install Python dependencies
 echo "→ Installing Python dependencies..."
 
-# Install libgpiod system library first (required for gpiod Python package)
-apt install -y libgpiod-dev
+# Install libgpiod system library & Debian Python bindings (avoids pip RECORD conflict on Debian 13)
+apt install -y libgpiod-dev python3-libgpiod || apt install -y libgpiod-dev
 
 # Install Python packages
-pip3 install --break-system-packages ollama gpiod
+pip3 install --break-system-packages "ollama>=0.6.0"
+if ! python3 -c "import gpiod" 2>/dev/null; then
+    pip3 install --break-system-packages "gpiod>=2.2.0"
+fi
 
 # Install Python scripts
 echo "→ Installing Python service scripts..."
 smart_install 0755 "$SCRIPT_DIR/python/ai-chatbot.py" /usr/local/bin/ai-chatbot.py
+smart_install 0644 "$SCRIPT_DIR/python/system_tools.py" /usr/local/bin/system_tools.py
 smart_install 0755 "$SCRIPT_DIR/python/shatrox-buttons.py" /usr/local/bin/shatrox-buttons.py
 smart_install 0755 "$SCRIPT_DIR/python/motor_controller.py" /usr/local/bin/motor_controller.py
 
-# Install Waveshare PCA9685 library for motor control
+# Install Waveshare PCA9685 library alongside motor_controller.py and in system site-packages
 if [ -f "$SCRIPT_DIR/python/WavesharePCA9685.py" ]; then
-    smart_install 0644 "$SCRIPT_DIR/python/WavesharePCA9685.py" /usr/local/lib/python3.13/dist-packages/WavesharePCA9685.py
+    smart_install 0644 "$SCRIPT_DIR/python/WavesharePCA9685.py" /usr/local/bin/WavesharePCA9685.py
+    PY_PURELIB=$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))' 2>/dev/null || true)
+    if [ -n "$PY_PURELIB" ] && [ -d "$PY_PURELIB" ]; then
+        smart_install 0644 "$SCRIPT_DIR/python/WavesharePCA9685.py" "$PY_PURELIB/WavesharePCA9685.py"
+    fi
     echo "✓ Waveshare PCA9685 library installed"
 fi
 
@@ -73,7 +81,6 @@ echo "✓ Python scripts installed"
 echo "→ Installing helper scripts..."
 smart_install 0755 "$SCRIPT_DIR/scripts-helpers/speak" /usr/local/bin/speak
 smart_install 0755 "$SCRIPT_DIR/scripts-helpers/detect-audio.sh" /usr/local/bin/detect-audio.sh
-smart_install 0755 "$SCRIPT_DIR/scripts-helpers/import-ollama-models.sh" /usr/local/bin/import-ollama-models.sh
 smart_install 0755 "$SCRIPT_DIR/scripts-helpers/startup-sound.sh" /usr/local/bin/startup-sound.sh
 
 echo "✓ Helper scripts installed"

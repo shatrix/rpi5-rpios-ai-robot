@@ -6,7 +6,7 @@ After=network.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/home/shatrix/rpi5-rpios-ai-robot/python
+WorkingDirectory=/tmp
 ExecStart=/usr/bin/python3 /usr/local/bin/motor_controller.py
 Restart=on-failure
 RestartSec=5
@@ -16,11 +16,11 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=shatrox-motor
 
-# Security (relaxed for GPIO/I2C access)
+# Security (relaxed for GPIO/I2C access and shared /tmp sockets)
 PrivateTmp=false
 
 # Resource limits
-MemoryLimit=256M
+MemoryMax=256M
 
 [Install]
 WantedBy=multi-user.target

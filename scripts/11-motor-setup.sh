@@ -63,28 +63,22 @@ i2cdetect -y 1 || echo "⚠️  Note: Motor HAT may not be detected until Python
 echo ""
 
 # ============================================================================
-# Install Python motor control libraries
+# Verify Python motor control libraries (smbus + gpiod)
 # ============================================================================
 
-echo "→ Installing motor control Python libraries..."
+echo "→ Verifying motor control Python libraries..."
 
-# Install from requirements.txt (which includes motor libraries)
-cd "$SCRIPT_DIR/python"
-
-if ! command -v pip3 &> /dev/null; then
-    echo "❌ ERROR: pip3 not found"
-    exit 1
+if ! python3 -c "import smbus" 2>/dev/null; then
+    echo "→ Installing python3-smbus..."
+    apt-get install -y python3-smbus
 fi
 
-# Install motor-specific dependencies
-echo "  Installing motor control Python libraries..."
-pip3 install --break-system-packages \
-    adafruit-blinka>=8.0.0 \
-    adafruit-circuitpython-pca9685>=3.4.0 \
-    adafruit-circuitpython-motor>=3.4.0 \
-    adafruit-extended-bus>=1.0.0
+if ! python3 -c "import gpiod" 2>/dev/null; then
+    echo "→ Installing gpiod..."
+    pip3 install --break-system-packages "gpiod>=2.2.0"
+fi
 
-echo "✓ Motor control libraries installed"
+echo "✓ Motor control libraries verified (smbus + gpiod + WavesharePCA9685)"
 
 # ============================================================================
 # Verify motor controller script
@@ -105,11 +99,10 @@ echo "✓ Motor controller script ready"
 # Test ultrasonic sensor GPIO
 # ============================================================================
 
-echo "→ Verifying ultrasonic sensor GPIO pins..."
+echo "→ Verifying dual ultrasonic sensor GPIO pins..."
 
-# Check that GPIO 22 and 23 are available (not used by other services)
 if command -v gpioinfo &> /dev/null; then
-    echo "✓ Sensor GPIO pins: GPIO 22 (trigger) / GPIO 23 (echo)"
+    echo "✓ Sensor GPIO pins: Left 22/23 (Trig/Echo), Right 16/12 (Trig/Echo)"
 else
     echo "⚠️  gpioinfo not available, skipping GPIO verification"
 fi
@@ -123,17 +116,21 @@ echo "→ Creating motor control directories..."
 mkdir -p /etc/motor-control
 mkdir -p /var/log
 
-# Create simple config file
+# Reference configuration (runtime constants live in python/motor_controller.py)
 cat > /etc/motor-control/config.ini << 'EOF'
 [motor]
 # Motor speed limits (0-100%)
-default_speed = 50
+default_speed = 70
 max_speed = 100
+min_threshold = 60
+left_speed_compensation = 1.2
 
 [sensor]
-# Ultrasonic sensor GPIO pins (HC-SR04-P)
-trigger_pin = 22
-echo_pin = 23
+# Dual HC-SR04-P ultrasonic sensors (3.3V ONLY)
+left_trigger_pin = 22
+left_echo_pin = 23
+right_trigger_pin = 16
+right_echo_pin = 12
 
 # Obstacle detection distance (cm)
 obstacle_distance = 20
@@ -145,8 +142,8 @@ read_interval = 0.1
 # Enable obstacle detection
 enable_obstacle_detection = true
 
-# Auto-stop on obstacle
-auto_stop = true
+# Obstacle behavior: stop_only | backup | backup_and_turn
+obstacle_behavior = backup_and_turn
 EOF
 
 chmod 644 /etc/motor-control/config.ini
@@ -164,8 +161,8 @@ echo "╚═══════════════════════�
 echo ""
 echo "Configuration:"
 echo "  - I2C Bus: /dev/i2c-1 (PCA9685 at 0x40)"
-echo "  - Sensor Trigger: GPIO 22"
-echo "  - Sensor Echo: GPIO 23"
+echo "  - Left Ultrasonic:  GPIO 22 (Trig) / GPIO 23 (Echo)"
+echo "  - Right Ultrasonic: GPIO 16 (Trig) / GPIO 12 (Echo)"
 echo "  - Obstacle Distance: 20cm"
 echo ""
 echo "Next steps:"

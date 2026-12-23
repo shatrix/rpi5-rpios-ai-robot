@@ -48,10 +48,11 @@ Target: **RPi 5 (4GB+ RAM, `aarch64`)** + official Active Cooler. GPIO uses **`/
 - **Voice & AI (`ai-chatbot.py` + `system_tools.py`):**
   - States: `WAKE_LISTENING` -> `WAKE_DETECTED` -> `LISTENING` -> `TRANSCRIBING` -> `ANSWERING` -> `SPEAKING` -> `WAKE_LISTENING` (or `IDLE`), plus `CAMERA`.
   - Single PyAudio stream on device `0` at 48 kHz mono int16 (3840 frames/read), decimated 3x to 16 kHz for OpenWakeWord, optional `webrtc_noise_gain`, and `pysilero_vad` (512-sample chunks).
-  - `recording_lock` gives K1 button priority and disables VAD; `wake_word_paused` + 1.5s `tts_cooldown_until` blocks TTS self-triggers; `recording_watchdog` (5s poll, 20s stuck limit) clears stale recording/display state.
-  - 2-stage router: Stage 1 regex (`detect_command_category`) bypasses LLM for `CAMERA_COMMAND`, `MOTOR_STOP` (checked before `SHUTDOWN_COMMAND`), `MOTOR_EXPLORE`, `VISION_SEARCH`, `VISION_COME_HERE`. Stage 2 uses Ollama tool-calling (`temperature=0.3`) for volume/time/date/shutdown/motor/distance. Non-commands run plain chat (`temperature=0.7`, `num_predict=50`). Network Ollama (`ollama_host != 'local'`) auto-falls back to local `ollama.chat()`.
+  - `recording_lock` gives K1 button priority and disables VAD; `wake_word_paused` + 1.5s `tts_cooldown_until` + `tts_lock` blocks TTS self-triggers; `recording_watchdog` (5s poll, 20s stuck limit) clears stale recording/display state.
+  - 2-stage router: Stage 1 regex (`detect_command_category`) bypasses LLM for `CAMERA_COMMAND`, `MOTOR_STOP` (checked before `SHUTDOWN_COMMAND`), `MOTOR_EXPLORE`, `VISION_SEARCH`, `VISION_COME_HERE` (vision navigation runs in a daemon worker thread with per-run `threading.Event` cancel handle so voice `"stop"` / `K1` can interrupt mid-run). Stage 2 uses Ollama tool-calling (`temperature=0.3`) for volume/time/date/shutdown/motor/distance. Non-commands run multi-turn chat (`conversation_history[-6:]`, `temperature=0.7`).
+  - Unified `ollama_chat()` helper defaults to offline local `qwen3.5:0.8b` (text + tool calling + vision) with `think=false`, `keep_alive=-1`, `num_ctx=2048`, `vision_resolution=448x336`, and optional network -> local fallback.
 - **Motor Control (`motor_controller.py`):**
-  - 10 Hz dual-sensor loop (`OBSTACLE_DISTANCE_CM=20`) triggers avoidance **only when `is_moving_forward` is True**. `backup_and_turn` (default) reverses 1.0s at 50% and turns away from the blocked side (alternates if both blocked; auto-resumes forward in `explore_mode`).
+  - 10 Hz dual-sensor loop (`OBSTACLE_DISTANCE_CM=20`) protected by `_sensor_lock` (socket `get_status`/`get_distance`/`get_sensors` return cached readings to avoid GPIO contention); triggers avoidance **only when `is_moving_forward` is True**. `backup_and_turn` (default) reverses 1.0s at 50% and turns away from the blocked side (alternates if both blocked; auto-resumes forward in `explore_mode`).
   - Hardcoded calibration: `MIN_MOTOR_THRESHOLD=60`, `LEFT_SPEED_COMPENSATION=1.2`, `MECANUM_TURN_DURATION_90DEG=0.65`.
   - **Polarity:** `turn_left()` drives Left fwd + Right rev; `turn_right()` drives Left rev + Right fwd. Matches physical wiring; do not invert without testing on hardware.
 
@@ -61,14 +62,9 @@ Target: **RPi 5 (4GB+ RAM, `aarch64`)** + official Active Cooler. GPIO uses **`/
 - **Options (`./setup.sh --help` is authoritative):** smart mode skips steps in `setup-state.json` (needs `jq`); `--step N` / `--from-step N`; `--reconfigure`; `--reset-state`; `--force` resets step state **only** when used without `--step` or `--from-step`.
 
 ## 5. Known Code-vs-Config Traps
-1. **`python/system_tools.py` is missing from `scripts/08-install-services.sh`:** `ai-chatbot.py` imports it from `/usr/local/bin/`; keep `/usr/local/bin/system_tools.py` synced if editing it (or update step 08 when asked).
-2. **Hardcoded paths:** `08-install-services.sh` installs `WavesharePCA9685.py` to `/usr/local/lib/python3.13/dist-packages/`; `shatrox-motor-control.service` hardcodes `WorkingDirectory=/home/shatrix/rpi5-rpios-ai-robot/python`.
-3. **`motor_controller.py` ignores `/etc/motor-control/config.ini`:** `11-motor-setup.sh` writes legacy single-sensor pins (22/23) there, but `motor_controller.py` uses module constants. Startup also checks Adafruit CircuitPython imports even though runtime uses `WavesharePCA9685` (`smbus`).
-4. **Ollama config & dependency drift:** `04-ollama-setup.sh` writes `config.ini` without `[wake_word]` and skips local Ollama in network mode, yet `ai-chatbot.service` has `Requires=ollama.service` and step 09 waits for local Ollama. `ai-chatbot.py` fallback default for `wake_word.model_path` is `.tflite`, while step 10 and `config/ai-chatbot.ini` use `.onnx`.
-5. **Python/apt dependency drift:** `python/requirements.txt` lists `webrtcvad`, while step 10 and `ai-chatbot.py` use `pysilero-vad==1.0.0` and `webrtc-noise-gain==1.2.3`. State tracking needs `jq`, not explicitly listed in `01-system-dependencies.sh`.
-6. **Conversation history:** `ai-chatbot.py` tracks `self.conversation_history`, but `answer_question()` currently sends only system prompt + current question.
-7. **QML `addLaughToLog()`:** References removed `logMonitor.logFile`; fails silently in `try/catch`.
-8. **Runtime quirks:** Wake word can stall after 2-3 turns in network Ollama mode (workaround: `sudo systemctl restart ai-chatbot`); ADS7846 touch pen-down is unreliable, hence `shatrox-touch-monitor`.
+1. **`motor_controller.py` ignores `/etc/motor-control/config.ini`:** `11-motor-setup.sh` writes a reference copy there, but `motor_controller.py` uses module-level constants for pins, thresholds, and calibration.
+2. **Python 3.13 + `openwakeword`:** Install `openwakeword>=0.6.0` with `--no-deps` on Python 3.13 / `aarch64` so it uses `onnxruntime` without trying to build `tflite-runtime`.
+3. **Runtime quirks:** ADS7846 touch pen-down is unreliable, hence `shatrox-touch-monitor` polls `/proc/interrupts`; on 4GB RPi 5, keep `[llm] think = false` and `keep_alive = -1` so `qwen3.5` does not stall on thinking tokens or cold reloads.
 
 ## 6. Verification & Debugging
 No centralized test runner exists; verify locally and with targeted Pi checks (`VERIFICATION_GUIDE.md`):
