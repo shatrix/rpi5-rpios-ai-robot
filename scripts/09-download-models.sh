@@ -28,8 +28,8 @@ fi
 
 echo "✓ Ollama service ready"
 
-# Pull unified multimodal model (Qwen3.5 0.8B: text + tool calling + vision, ~1GB)
-DEFAULT_MODEL="qwen3.5:0.8b"
+# Pull unified multimodal model (Qwen3.5 0.8B Q8_0 without CPU-slowing DRAFT blob, ~1GB)
+DEFAULT_MODEL="qwen3.5:0.8b-q8_0"
 echo "→ Pulling ${DEFAULT_MODEL} unified text/vision model (~1GB)..."
 echo "   This may take a few minutes depending on internet speed..."
 if ollama list | grep -q "^${DEFAULT_MODEL}"; then

@@ -14,8 +14,8 @@ Arguments:
   RPI_USER      SSH username (default: root)
 
 Examples:
-  ./deploy-to-rpi.sh 192.168.2.134
-  ./deploy-to-rpi.sh 192.168.2.134 pi
+  ./deploy-to-rpi.sh 192.0.2.10
+  ./deploy-to-rpi.sh 192.0.2.10 pi
   ./deploy-to-rpi.sh 10.0.0.50 root
 
 EOF
@@ -64,10 +64,12 @@ echo ""
 # Deploy updated scripts
 echo "→ Deploying project files to RPi5..."
 
-# Use rsync to copy entire project structure (excluding git and tmp files)
+# Use rsync to copy entire project structure (excluding git, caches, and tmp files)
 rsync -av --delete \
     --exclude '.git' \
     --exclude '.gitignore' \
+    --exclude '__pycache__' \
+    --exclude '*.pyc' \
     --exclude '*.swp' \
     --exclude '*~' \
     --exclude 'deploy-to-rpi.sh' \

@@ -48,8 +48,8 @@ Automated setup to replicate a Yocto-based AI robot system on Raspberry Pi OS (D
   - **Movement Commands:** Forward, backward, turn left, turn right via socket API
 - **Text-to-Speech:** Natural-sounding Piper neural TTS
 - **Speech Recognition:** Offline VOSK ASR (no internet required after setup)
-- **LLM (Offline-First):** Local Ollama on RPi 5 using unified **`qwen3.5:0.8b`** (~809 MB RAM, native text + tool calling + vision, `think=false`, `keep_alive=-1`)
-  - **Fully Offline Default:** Single pinned multimodal model handles chat (~2-7s), tool calling, camera description (~22s at 448x336), and vision search (~14s/frame) with ~1 GiB free RAM on a 4 GB RPi 5
+- **LLM (Offline-First):** Local Ollama on RPi 5 using unified **`qwen3.5:0.8b-q8_0`** (~1.0 GB on disk, native text + tool calling + vision, no CPU-slowing DRAFT blob, `think=false`, `keep_alive=-1`)
+  - **Fully Offline Default:** Single pinned multimodal model handles chat (~2-4s @ ~10.5 t/s), tool calling, camera description (~9-10s at 336x252), and vision search (~6.2s/frame at 280x210) with ~1.9 GiB free RAM on a 4 GB RPi 5
   - **Optional Network Mode:** Can point `ollama_host` to a LAN GPU server with automatic fallback to local Ollama
   - **Smart Command Optimization:** Zero-parameter commands (camera, stop, explore, time, date, distance) execute instantly without LLM delay; parameterized commands scope tool schemas to the matched category
 - **Robot Face GUI:** QML-based display with animated eyes, CPU temp, volume badge, touch interaction, camera photo overlay
@@ -402,16 +402,16 @@ send_motor_command({"action": "get_status"})
 
 ### Local Offline Performance & Optional Network Ollama
 
-By default, the robot runs **100% offline on the RPi 5** using `qwen3.5:0.8b` (unified text + tool calling + vision, pinned in RAM with `keep_alive = -1` and `think = false`).
+By default, the robot runs **100% offline on the RPi 5** using `qwen3.5:0.8b-q8_0` (unified text + tool calling + vision, pinned in RAM with `keep_alive = -1`, `think = false`, Flash Attention, and `Q8_0` KV cache).
 
-**Measured Local Performance on RPi 5 (4 GB RAM, Ollama 0.40.25, `qwen3.5:0.8b`):**
+**Measured Local Performance on RPi 5 (4 GB RAM, Ollama 0.40.25, `qwen3.5:0.8b-q8_0`):**
 | Task | Resolution / Context | Measured Time |
 |------|----------------------|---------------|
-| Short text Q&A (warm) | `num_ctx=2048` | ~2-7s (5-9 t/s) |
+| Short text Q&A (warm) | `num_ctx=2048` | ~2-4s (~10.5 t/s) |
 | Zero-arg commands (time/date/distance/stop/camera) | Direct Stage 1 | <0.1s |
-| Camera description | `448x336` | ~22s (vs ~60s on `moondream`) |
-| Vision object check | `448x336` / `336x252` | ~8-14s |
-| Resident model RAM | Pinned (`keep_alive=-1`) | ~809 MB (~1.0 GiB free on 4 GB Pi) |
+| Camera description | `336x252` | ~9-10s (vs ~60s on `moondream`) |
+| Vision search / person tracking | `280x210` | ~6.2s/frame |
+| Free system RAM (model pinned) | `OLLAMA_KV_CACHE_TYPE=q8_0` | ~1.9 GiB free on 4 GB Pi |
 
 To optionally offload inference to a LAN GPU Ollama server, edit `/etc/ai-chatbot/config.ini`:
 
@@ -419,8 +419,8 @@ To optionally offload inference to a LAN GPU Ollama server, edit `/etc/ai-chatbo
 [ollama]
 # Use 'local' for fully offline RPi 5, or '<OLLAMA_HOST>:11434' for optional GPU server
 ollama_host = local
-network_text_model = qwen3.5:0.8b
-network_vision_model = qwen3.5:0.8b
+network_text_model = qwen3.5:0.8b-q8_0
+network_vision_model = qwen3.5:0.8b-q8_0
 network_timeout = 5
 ```
 
@@ -444,7 +444,7 @@ Configure under `[fillers]` in `/etc/ai-chatbot/config.ini`:
 |-----------|------|
 | System + Dependencies | ~2 GB |
 | Ollama | ~500 MB |
-| `qwen3.5:0.8b` (unified text + vision) | ~1.0 GB |
+| `qwen3.5:0.8b-q8_0` (unified text + vision) | ~1.0 GB |
 | VOSK English model | 40 MB |
 | Piper TTS voices | 200 MB |
 | **Total** | **~3.8 GB** |

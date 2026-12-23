@@ -45,25 +45,25 @@ if [ "$SKIP_CONFIG" = false ]; then
     # Prompt for Ollama configuration
     echo ""
     echo "Choose Ollama setup:"
-    echo "  1) Local Ollama on RPi 5 (fully offline, unified qwen3.5:0.8b) [Recommended]"
+    echo "  1) Local Ollama on RPi 5 (fully offline, unified qwen3.5:0.8b-q8_0) [Recommended]"
     echo "  2) Optional Network Ollama GPU server (with automatic local fallback)"
     echo ""
     read -p "Enter choice [1/2] (default: 1): " OLLAMA_CHOICE
     OLLAMA_CHOICE=${OLLAMA_CHOICE:-1}
     
     OLLAMA_HOST="local"
-    NETWORK_MODEL="qwen3.5:0.8b"
-    NETWORK_TEXT_MODEL="qwen3.5:0.8b"
+    NETWORK_MODEL="qwen3.5:0.8b-q8_0"
+    NETWORK_TEXT_MODEL="qwen3.5:0.8b-q8_0"
     
     if [ "$OLLAMA_CHOICE" = "2" ]; then
         echo ""
         read -p "Enter network Ollama server IP address: " OLLAMA_IP
         read -p "Enter network Ollama server port (default: 11434): " OLLAMA_PORT
         OLLAMA_PORT=${OLLAMA_PORT:-11434}
-        read -p "Enter vision model name on network server (default: qwen3.5:0.8b): " NETWORK_MODEL_INPUT
-        NETWORK_MODEL=${NETWORK_MODEL_INPUT:-qwen3.5:0.8b}
-        read -p "Enter text model name on network server (default: qwen3.5:0.8b): " NETWORK_TEXT_MODEL_INPUT
-        NETWORK_TEXT_MODEL=${NETWORK_TEXT_MODEL_INPUT:-qwen3.5:0.8b}
+        read -p "Enter vision model name on network server (default: qwen3.5:0.8b-q8_0): " NETWORK_MODEL_INPUT
+        NETWORK_MODEL=${NETWORK_MODEL_INPUT:-qwen3.5:0.8b-q8_0}
+        read -p "Enter text model name on network server (default: qwen3.5:0.8b-q8_0): " NETWORK_TEXT_MODEL_INPUT
+        NETWORK_TEXT_MODEL=${NETWORK_TEXT_MODEL_INPUT:-qwen3.5:0.8b-q8_0}
         
         OLLAMA_HOST="${OLLAMA_IP}:${OLLAMA_PORT}"
         
@@ -73,7 +73,7 @@ if [ "$SKIP_CONFIG" = false ]; then
         echo "  Text Model: $NETWORK_TEXT_MODEL"
         echo "  Vision Model: $NETWORK_MODEL"
     else
-        echo "✓ Using local offline Ollama (qwen3.5:0.8b)"
+        echo "✓ Using local offline Ollama (qwen3.5:0.8b-q8_0)"
     fi
     
     # Generate configuration from repo template so all sections ([llm], [wake_word], etc.) stay in sync
@@ -93,21 +93,19 @@ echo "=== Installing Local Ollama (primary offline runtime / fallback) ==="
 
 # Check if Ollama is already installed
 if command -v ollama &> /dev/null; then
-    echo "⚠️  Ollama already installed, skipping..."
-    ollama --version
-    exit 0
+    echo "Ollama already installed: $(ollama --version)"
+else
+    echo "-> Downloading and installing Ollama..."
+    curl -fsSL https://ollama.com/install.sh | sh
+
+    # Verify installation
+    if ! command -v ollama &> /dev/null; then
+        echo "ERROR: Ollama installation failed!"
+        exit 1
+    fi
+
+    echo "Ollama installed: $(ollama --version)"
 fi
-
-echo "→ Downloading and installing Ollama..."
-curl -fsSL https://ollama.com/install.sh | sh
-
-# Verify installation
-if ! command -v ollama &> /dev/null; then
-    echo "❌ ERROR: Ollama installation failed!"
-    exit 1
-fi
-
-echo "✓ Ollama installed: $(ollama --version)"
 
 # Configure Ollama systemd drop-in for offline RPi 5 (keep single model pinned in RAM)
 if [ -f "$SCRIPT_DIR/services/ollama-override.conf" ]; then

@@ -435,14 +435,14 @@ def _capture_vision_frame(camera_cmd, prefix, chatbot):
     os.makedirs(_CAMERA_DIR, exist_ok=True)
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     image_path = os.path.join(_CAMERA_DIR, f"{prefix}_{timestamp}.jpg")
-    # Use compact 336x252 for multi-step vision loops (faster CPU prefill on Pi 5)
-    cam_w, cam_h = '336', '252'
+    # Compact 280x210 default for multi-step vision loops (~6s/step on RPi 5)
+    cam_w, cam_h = chatbot.get_nav_vision_resolution() if hasattr(chatbot, 'get_nav_vision_resolution') else ('280', '210')
     
     try:
         subprocess.run([
             camera_cmd,
             '-o', image_path,
-            '-t', '500',
+            '-t', '350',
             '--width', cam_w,
             '--height', cam_h,
             '--rotation', '180',
@@ -478,15 +478,15 @@ def _query_vision_model(chatbot, image_path, prompt):
             response = chatbot.ollama_chat(
                 messages,
                 model_type='vision',
-                temperature=0.3,
-                num_predict=30,
+                temperature=0.1,
+                num_predict=16,
             )
             return response['message']['content'].strip().upper()
         except Exception as e:
             chatbot.log(f"Vision model query failed: {e}", "ERROR")
             return None
     
-    options = {'num_ctx': 2048, 'temperature': 0.3, 'num_predict': 30}
+    options = {'num_ctx': 2048, 'temperature': 0.1, 'num_predict': 16}
     if chatbot.use_network_ollama:
         vision_model = chatbot.config['ollama']['network_vision_model']
         try:

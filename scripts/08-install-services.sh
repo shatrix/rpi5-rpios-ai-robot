@@ -150,8 +150,8 @@ chmod 755 /var/cache/ai-chatbot/fillers
 touch /tmp/shatrox-display.log
 chmod 666 /tmp/shatrox-display.log
 
-touch /var/log/robot-ai.log
-chmod 666 /var/log/robot-ai.log
+touch /var/log/robot-ai.log /var/log/shatrox-motor.log
+chmod 666 /var/log/robot-ai.log /var/log/shatrox-motor.log
 
 echo "✓ Runtime directories created"
 

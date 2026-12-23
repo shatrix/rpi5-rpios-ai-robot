@@ -251,14 +251,14 @@ class AIChatBot:
         # Defaults
         config['ollama'] = {
             'ollama_host': 'local',
-            'network_vision_model': 'qwen3.5:0.8b',
-            'network_text_model': 'qwen3.5:0.8b',
+            'network_vision_model': 'qwen3.5:0.8b-q8_0',
+            'network_text_model': 'qwen3.5:0.8b-q8_0',
             'network_timeout': '5'
         }
         config['llm'] = {
             'system_prompt': 'You are a helpful robot. Answer in 1 sentence maximum. Be direct and concise.',
-            'text_model': 'qwen3.5:0.8b',
-            'vision_model': 'qwen3.5:0.8b',
+            'text_model': 'qwen3.5:0.8b-q8_0',
+            'vision_model': 'qwen3.5:0.8b-q8_0',
             'keep_alive': '-1',
             'think': 'false',
             'num_ctx': '2048',
@@ -277,7 +277,8 @@ class AIChatBot:
         config['camera'] = {
             'enable': 'true',
             'resolution': '640x480',
-            'vision_resolution': '448x336'
+            'vision_resolution': '336x252',
+            'nav_vision_resolution': '280x210'
         }
         config['behavior'] = {
             'chat_history_timeout': '300',
@@ -648,14 +649,21 @@ class AIChatBot:
             if self.current_audio_file and os.path.exists(self.current_audio_file):
                 os.remove(self.current_audio_file)
     
-    def get_vision_resolution(self):
-        """Parse [camera] vision_resolution (e.g. '448x336') into (width, height) strings"""
-        res = self.config['camera'].get('vision_resolution', '448x336').lower()
+    def _parse_resolution(self, key, default_w, default_h):
+        res = self.config['camera'].get(key, f"{default_w}x{default_h}").lower()
         try:
             w, h = res.split('x', 1)
             return str(int(w)), str(int(h))
         except Exception:
-            return '448', '336'
+            return str(default_w), str(default_h)
+
+    def get_vision_resolution(self):
+        """Parse [camera] vision_resolution (default '336x252') into (width, height) strings"""
+        return self._parse_resolution('vision_resolution', 336, 252)
+
+    def get_nav_vision_resolution(self):
+        """Parse [camera] nav_vision_resolution (default '280x210') into (width, height) strings"""
+        return self._parse_resolution('nav_vision_resolution', 280, 210)
 
     def _call_ollama(self, client, model, messages, options, tools=None):
         """Invoke Ollama chat with keep_alive and think flags (with safe fallback for older SDKs)"""
@@ -1070,12 +1078,12 @@ class AIChatBot:
             return
         
         try:
-            # Capture image at vision_resolution (fits 400x300 display & reduces local VLM tokens)
+            # Capture image at vision_resolution (fast VLM prefill & fits 400x300 display)
             cam_w, cam_h = self.get_vision_resolution()
             subprocess.run([
                 camera_cmd,
                 '-o', image_path,
-                '-t', '700',
+                '-t', '350',
                 '--width', cam_w,
                 '--height', cam_h,
                 '--rotation', '180',  # Rotate 180° for upside-down camera
@@ -1114,16 +1122,17 @@ class AIChatBot:
         self.set_state(State.ANSWERING)
         self.update_display("answering", "Analyzing image...")
         
-        # Use consistent prompt for length control
-        prompt = "Describe this image. Keep the answer to maximum 1 or 2 sentences."
+        # Concise prompt avoids mid-sentence truncation and keeps decode under 3s on RPi 5
+        prompt = "Describe what you see in 1 short sentence (under 20 words)."
         description = None
         
         try:
-            max_tokens = int(self.config['llm'].get('max_tokens', 60))
+            max_tokens = min(45, int(self.config['llm'].get('max_tokens', 60)))
             with self._filler_wait():
                 response = self.ollama_chat(
                     [{'role': 'user', 'content': prompt, 'images': [image_path]}],
                     model_type='vision',
+                    temperature=0.3,
                     num_predict=max_tokens,
                 )
             description = response['message']['content'].strip()

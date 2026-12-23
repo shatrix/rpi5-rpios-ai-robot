@@ -1,11 +1,11 @@
 # AI Model Information
 # Models are downloaded via `ollama pull` in scripts/09-download-models.sh.
 
-# Unified Multimodal Model (Default): Qwen3.5 0.8B
-#   Download: ollama pull qwen3.5:0.8b
+# Unified Multimodal Model (Default): Qwen3.5 0.8B Q8_0 (no speculative DRAFT blob)
+#   Download: ollama pull qwen3.5:0.8b-q8_0
 #   Capabilities: Text chat, tool/function calling, and vision (native multimodal)
-#   Size: ~1.0 GB (Q8_0 default)
-#   Runtime settings on RPi 5 (4GB RAM): think=false, keep_alive=-1, num_ctx=2048, vision_resolution=448x336
+#   Size: ~1.0 GB (saves ~300 MB and ~27% faster on RPi 5 CPU vs qwen3.5:0.8b)
+#   Runtime settings on RPi 5 (4GB RAM): think=false, keep_alive=-1, num_ctx=2048, vision_resolution=336x252, nav_vision_resolution=280x210
 
 # Optional Larger Local Alternative (Q4_K_M GGUF recommended on 4GB RAM):
 #   Qwen3.5 2B (~1.5 GB at Q4_K_M; note default Ollama Q8_0 tag is ~2.7 GB, tight on 4GB RAM)
