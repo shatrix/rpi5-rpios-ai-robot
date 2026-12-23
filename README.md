@@ -415,6 +415,16 @@ sudo python3 /usr/local/bin/motor_controller.py --demo
 sudo python3 -c "from motor_controller import MotorController; mc=MotorController(); print(mc.read_distance())"
 ```
 
+### SSH / Console Commands
+
+Start exploration directly from the Pi console (same path as saying "explore"):
+
+```bash
+explore     # installed to /usr/local/bin/explore
+```
+
+Stop at any time with K1, a spoken "stop", double-clap, or `STOP_MOTION` via the chatbot socket.
+
 ### Socket API
 
 The JSON socket is root-owned (`/run/ai-robot/shatrox-motor-control.sock`, mode `0660`). Run clients with `sudo`:
@@ -579,7 +589,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 | `qml/` | Tactile Amber robot face and display/touch/volume helpers |
 | `services/` | systemd units, `llama-server.service`, Ollama override drop-in |
 | `scripts/` | Setup steps `00`-`11` and state helper library |
-| `scripts-helpers/` | `speak`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh` |
+| `scripts-helpers/` | `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh` |
 | `config/`, `configs/` | Default `ai-chatbot.ini`, logrotate config, tmpfiles config |
 | `tests/` | Unit, contract, privacy, and mocked-E2E suites |
 | `docs/` | Hardware wiring and pinout reference |
@@ -604,8 +614,16 @@ Expected overlay: `dtoverlay=piscreen,speed=18000000,drm,rotate=0,penirq_recheck
 ```bash
 aplay -l
 /usr/local/bin/speak "Testing audio"
+amixer -c 0 sget Mic        # Capture gain is 30 / Auto Gain Control on after boot
 cat /etc/asound.conf
 sudo systemctl status shatrox-volume-monitor
+```
+
+If the microphone was re-plugged and sounds quiet, restore the capture gain:
+
+```bash
+sudo amixer -c 0 cset name='Mic Capture Volume' 30
+sudo amixer -c 0 cset name='Mic Capture Switch' on
 ```
 
 ### Camera Not Working

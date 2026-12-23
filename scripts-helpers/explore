@@ -1,0 +1,30 @@
+#!/bin/bash
+################################################################################
+# explore - Start robot exploration mode via the AI chatbot socket
+# Same command path as saying "Hey Jarvis" -> "explore"
+################################################################################
+
+set -e
+
+SOCKET_PATH="/run/ai-robot/ai-chatbot.sock"
+
+if [ ! -S "$SOCKET_PATH" ]; then
+    echo "ERROR: ai-chatbot socket not found at $SOCKET_PATH (is ai-chatbot running?)" >&2
+    exit 1
+fi
+
+python3 - "$SOCKET_PATH" << 'PYEOF'
+import socket
+import sys
+
+sock_path = sys.argv[1]
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+    sock.settimeout(30)
+    sock.connect(sock_path)
+    sock.sendall(b"EXPLORE")
+    response = sock.recv(4096).decode("utf-8", errors="replace").strip()
+
+print(response)
+if not response or response.startswith(("BUSY", "Cannot", "Failed", "Motor error")):
+    sys.exit(1)
+PYEOF

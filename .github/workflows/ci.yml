@@ -33,7 +33,7 @@ jobs:
         run: |
           bash -n setup.sh deploy-to-rpi.sh \
             scripts/*.sh scripts/lib/*.sh \
-            scripts-helpers/*.sh scripts-helpers/speak \
+            scripts-helpers/*.sh scripts-helpers/speak scripts-helpers/explore \
             qml/shatrox-display-start qml/shatrox-touch-monitor qml/shatrox-volume-monitor
 
       - name: ShellCheck (warning severity)
@@ -41,7 +41,7 @@ jobs:
           shellcheck -S warning -e SC1090,SC1091,SC2034,SC2162 \
             setup.sh deploy-to-rpi.sh \
             scripts/*.sh scripts/lib/*.sh \
-            scripts-helpers/*.sh scripts-helpers/speak \
+            scripts-helpers/*.sh scripts-helpers/speak scripts-helpers/explore \
             qml/shatrox-display-start qml/shatrox-touch-monitor qml/shatrox-volume-monitor
 
   tests:

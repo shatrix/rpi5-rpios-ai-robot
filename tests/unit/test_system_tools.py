@@ -18,6 +18,10 @@ import system_tools
         ("shut down", "SHUTDOWN_COMMAND"),
         ("power off", "SHUTDOWN_COMMAND"),
         ("explore the room", "MOTOR_EXPLORE"),
+        ("explore", "MOTOR_EXPLORE"),
+        ("explode", "MOTOR_EXPLORE"),
+        ("start exploding", "MOTOR_EXPLORE"),
+        ("exploration mode", "MOTOR_EXPLORE"),
         ("wander around", "MOTOR_EXPLORE"),
         ("find my cup", "VISION_SEARCH"),
         ("look for the red ball", "VISION_SEARCH"),
@@ -33,6 +37,7 @@ import system_tools
         ("rotate right", "MOTOR_RIGHT"),
         ("what is the capital of Egypt", None),
         ("tell me a joke about robots", None),
+        ("why did the battery explode", None),
     ],
 )
 def test_detect_command_category(phrase, expected):

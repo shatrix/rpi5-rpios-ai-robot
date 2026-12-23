@@ -8,7 +8,7 @@ Guide for AI agents working on this repo: automated setup and runtime stack for 
 - `python/`: Runtime daemons (`robot_ipc.py`, `ai-chatbot.py`, `system_tools.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`) and `requirements.txt`.
 - `qml/`: QtQuick 2.15 robot face (`shatrox-display.qml`, `shatrox-display-start`, `shatrox-touch-monitor`, `shatrox-volume-monitor`).
 - `services/`: 8 systemd unit files + `ollama-override.conf` installed to `/etc/systemd/system/`.
-- `scripts-helpers/`: `speak`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, and deprecated `import-ollama-models.sh`.
+- `scripts-helpers/`: `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, and deprecated `import-ollama-models.sh`.
 - `config/` & `configs/`: Default `ai-chatbot.ini`, `logrotate-ai-robot`, and `tmpfiles-ai-robot.conf`.
 - **Docs:** `README.md` (overview), `docs/HARDWARE_CONNECTIONS.md` (wiring/pinout reference), `VERIFICATION_GUIDE.md` (hands-on test cases and expected log patterns), `models/model-urls.txt`.
 
@@ -16,7 +16,7 @@ Guide for AI agents working on this repo: automated setup and runtime stack for 
 Target: **RPi 5 (4GB+ RAM, `aarch64`)** + official Active Cooler. GPIO uses **`/dev/gpiochip4`** with `gpiod >= 2.0.0` (`gpiod.request_lines`).
 - **3.5" SPI Touch Display (`piscreen`):** SPI0 (GPIO 8, 9, 10, 11), DC=24, RST=25, Backlight PWM=18, Touch CS=7 (`SPI0_CE1`), Touch IRQ=17. Overlay in `/boot/firmware/config.txt`: `dtoverlay=piscreen,speed=18000000,drm,rotate=0,penirq_recheck_delay_usecs=100`.
 - **Camera Module 3 (IMX708):** CSI-2 (`camera_auto_detect=1`). Mounted **upside-down**; captures must pass `--rotation 180` (`rpicam-still`, fallback `libcamera-still`).
-- **Audio:** USB mic + speakers (ALSA card 0, `/etc/asound.conf`, mixer control `Speaker`).
+- **Audio:** USB mic + speakers (ALSA card 0, `/etc/asound.conf`, mixer controls `Speaker` and `Mic`; `startup-sound.sh` / step 03 sets `Mic Capture Volume` to `30` for better wake-word and stop range).
 - **Buttons (`shatrox-buttons.py`, internal pull-up, active-low, 50ms debounce):** `K1`=GPIO 5 (hold-to-talk + toggle fallback + 15s timeout; immediate emergency stop while robot is moving), `K2`=GPIO 6 (greeting), `K3`=GPIO 13 (camera vision), `K4`=GPIO 19 (fun sound), `K8`=GPIO 26 (countdown + `shutdown -h now`). No physical K5/K6/K7 buttons are mapped.
 - **Waveshare Motor HAT:** I2C1 GPIO 2 (SDA) / 3 (SCL), PCA9685 at **`0x40`** (50 Hz) -> TB6612FNG: Ch A Left (2 motors parallel) `PWMA=0, AIN1=1, AIN2=2`; Ch B Right (2 motors parallel) `PWMB=5, BIN1=3, BIN2=4`. Separate 7.2V NiMH/2S LiPo battery for motors only.
 - **Dual Ultrasonic Sensors (3.3V HC-SR04-P ONLY; 5V echo damages RPi5 GPIO):** Left-front Trig=GPIO 22 / Echo=GPIO 23; Right-front Trig=GPIO 16 / Echo=GPIO 12.
@@ -41,7 +41,7 @@ Target: **RPi 5 (4GB+ RAM, `aarch64`)** + official Active Cooler. GPIO uses **`/
 
 ### IPC Contracts & Important Paths
 - **Runtime IPC Directory (`/run/ai-robot`, `0755 root:root` via `/etc/tmpfiles.d/shatrox-robot.conf`):**
-  - **`/run/ai-robot/ai-chatbot.sock`** (plain text, buttons -> chatbot): `START_RECORDING`, `STOP_RECORDING`, `CAMERA_CAPTURE`, `STATUS`, `RESET`.
+  - **`/run/ai-robot/ai-chatbot.sock`** (plain text, buttons/helpers -> chatbot): `START_RECORDING`, `STOP_RECORDING`, `CAMERA_CAPTURE`, `STOP_MOTION`, `EXPLORE`, `STATUS`, `RESET`.
   - **`/run/ai-robot/shatrox-motor-control.sock`** (JSON, `system_tools.py` / `test-motors.sh` -> motor): `move_forward`, `move_backward`, `turn_left`, `turn_right`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior` (`stop_only`|`backup`|`backup_and_turn`), `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`.
   - **QML File-Polled IPC** (`XMLHttpRequest` `file://`, written via `python/robot_ipc.py` with `flock` + `mkstemp` atomic replace): `/run/ai-robot/state.json` (200ms, versioned `{version, state, text, question, answer, event, event_ts, owner, ts}` for speech/expression/Q&A drawer), `/run/ai-robot/motion.json` (150ms, versioned `{version, action, obstacle, ts}` from `motor_controller.py` for turn gaze & obstacle reflexes), `/run/ai-robot/qa-display.txt` (500ms legacy fallback), `/run/ai-robot/photo-trigger` + `/run/ai-robot/latest-photo.jpg` (200ms, 5s viewfinder overlay), `/run/ai-robot/touch-trigger` (100ms, laugh), `/run/ai-robot/volume-status` (500ms), `/sys/class/thermal/thermal_zone0/temp` (1000ms), `/run/ai-robot/display.log`.
   - **Work dirs:** `/run/ai-robot/recordings/` (`0750`), `/run/ai-robot/camera/` (`0755`).
@@ -77,7 +77,7 @@ Automated unit, contract, and mocked-E2E tests live in `tests/` (configured in `
 # Local automated checks (runs without Pi hardware)
 pytest -v
 python3 -m py_compile python/*.py
-bash -n setup.sh deploy-to-rpi.sh scripts/*.sh scripts/lib/*.sh scripts-helpers/*.sh scripts-helpers/speak qml/shatrox-display-start qml/shatrox-touch-monitor qml/shatrox-volume-monitor
+bash -n setup.sh deploy-to-rpi.sh scripts/*.sh scripts/lib/*.sh scripts-helpers/*.sh scripts-helpers/speak scripts-helpers/explore qml/shatrox-display-start qml/shatrox-touch-monitor qml/shatrox-volume-monitor
 
 # On RPi 5 (full live health, hardware bus, IPC, and SLA smoke suite)
 sudo bash scripts-helpers/verify-robot.sh           # Desk-safe (no motor motion)

@@ -952,6 +952,18 @@ class AIChatBot:
         self.log(f"Using local Ollama ({model_type}): {local_model}")
         return self._call_ollama(ollama, local_model, messages, options, tools=tools)
 
+    def _execute_motor_explore(self):
+        """Run the explore command action (shared by voice and socket/CLI triggers)."""
+        self.log("Motor EXPLORE command - executing directly (no LLM needed)")
+        from system_tools import motor_explore
+        result = motor_explore()
+        self.explore_active = result.lower().startswith("exploration mode started")
+        self.conversation_history.append({"role": "assistant", "content": result})
+        question = self.current_question or "explore"
+        self.update_qa_display(question=question, answer=result)
+        self.speak_answer(result)
+        return result
+
     def answer_question(self, question):
         """Get answer from LLM with tool calling support"""
         self.set_state(State.ANSWERING)
@@ -1003,13 +1015,7 @@ class AIChatBot:
                     return
                 
                 if command_category == 'MOTOR_EXPLORE':
-                    self.log("Motor EXPLORE command - executing directly (no LLM needed)")
-                    from system_tools import motor_explore
-                    result = motor_explore()
-                    self.explore_active = result.lower().startswith("exploration mode started")
-                    self.conversation_history.append({"role": "assistant", "content": result})
-                    self.update_qa_display(question=self.current_question, answer=result)
-                    self.speak_answer(result)
+                    self._execute_motor_explore()
                     return
                 
                 # OPTIMIZATION: Zero-parameter queries bypass LLM for instant offline response
@@ -1835,6 +1841,12 @@ class AIChatBot:
         elif command == "STOP_MOTION":
             self._emergency_stop("STOP_MOTION command")
             return "OK"
+
+        elif command == "EXPLORE":
+            if self.state == State.IDLE or self.state == State.WAKE_LISTENING:
+                self.current_question = "explore"
+                return self._execute_motor_explore()
+            return f"BUSY: {self.state.value}"
         
         elif command == "CAMERA_CAPTURE":
             if self.state == State.IDLE or self.state == State.WAKE_LISTENING:

@@ -273,3 +273,16 @@ def test_process_stop_controls_clap_triggers_emergency_stop(chatbot_module, monk
     assert bot.process_stop_controls(FakeAudio()) is True
     assert stopped == [True]
     assert bot.explore_active is False
+
+
+def test_handle_command_explore_matches_voice_path(chatbot_module, monkeypatch):
+    bot = _make_bot(chatbot_module, monkeypatch)
+    result_text = "Exploration mode started! I will move around and avoid obstacles."
+    monkeypatch.setattr(system_tools, "motor_explore", lambda: result_text)
+    spoken = []
+    monkeypatch.setattr(bot, "speak_answer", lambda text: spoken.append(text))
+
+    assert bot.handle_command("EXPLORE") == result_text
+    assert bot.explore_active is True
+    assert spoken == [result_text]
+    assert bot.conversation_history[-1] == {"role": "assistant", "content": result_text}

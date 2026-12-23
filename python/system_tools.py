@@ -82,7 +82,11 @@ def detect_command_category(text):
     # (MOTOR_STOP is checked earlier, before SHUTDOWN_COMMAND)
     
     # Explore mode - "explore", "start exploring", "roam around", "wander"
-    if re.search(r'explore|start\s+explor|roam(?:\s+around)?|wander|autonomous|auto\s*pilot', text_lower):
+    # Accept common ASR misrecognition "explode" for the short standalone command.
+    if re.search(
+        r'\bexplor\w*|^explode(?:\s+now)?[.!?]?$|(?:start|go|begin|enter)\s+(?:explor\w*|explod\w*)\b|roam(?:\s+around)?|wander|autonomous|auto\s*pilot',
+        text_lower,
+    ):
         return 'MOTOR_EXPLORE'
     
     # Distance query - "how far", "what's the distance", "check distance"

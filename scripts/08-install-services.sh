@@ -86,6 +86,7 @@ echo "→ Installing helper scripts..."
 smart_install 0755 "$SCRIPT_DIR/scripts-helpers/speak" /usr/local/bin/speak
 smart_install 0755 "$SCRIPT_DIR/scripts-helpers/detect-audio.sh" /usr/local/bin/detect-audio.sh
 smart_install 0755 "$SCRIPT_DIR/scripts-helpers/startup-sound.sh" /usr/local/bin/startup-sound.sh
+smart_install 0755 "$SCRIPT_DIR/scripts-helpers/explore" /usr/local/bin/explore
 
 echo "✓ Helper scripts installed"
 

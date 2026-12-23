@@ -50,6 +50,11 @@ EOF
 
 echo "✓ ALSA configuration created"
 
+# Set a higher USB microphone capture gain for better wake-word/stop range
+amixer -c "$USB_CARD" cset name='Mic Capture Volume' 30 2>/dev/null || amixer -c "$USB_CARD" sset Mic cap 30 2>/dev/null || true
+amixer -c "$USB_CARD" cset name='Mic Capture Switch' on 2>/dev/null || amixer -c "$USB_CARD" sset Mic cap on 2>/dev/null || true
+amixer -c "$USB_CARD" cset name='Auto Gain Control' on 2>/dev/null || amixer -c "$USB_CARD" sset 'Auto Gain Control' on 2>/dev/null || true
+
 # Test audio
 echo "→ Testing audio output..."
 if speaker-test -D default -t wav -c 2 -l 1 > /dev/null 2>&1; then
