@@ -338,7 +338,7 @@ def motor_explore():
         response = _send_motor_command({"action": "explore_start"})
         
         if response.get("status") == "ok":
-            return "Exploration mode started! I will move around and avoid obstacles automatically. Say 'stop' when you want me to stop exploring."
+            return "Exploring. Say stop or double-clap."
         elif response.get("status") == "blocked":
             return "Cannot start exploring - obstacle in the way. Please clear the path and try again."
         else:

@@ -957,7 +957,7 @@ class AIChatBot:
         self.log("Motor EXPLORE command - executing directly (no LLM needed)")
         from system_tools import motor_explore
         result = motor_explore()
-        self.explore_active = result.lower().startswith("exploration mode started")
+        self.explore_active = result.lower().startswith("explor")
         self.conversation_history.append({"role": "assistant", "content": result})
         question = self.current_question or "explore"
         self.update_qa_display(question=question, answer=result)
@@ -1163,6 +1163,8 @@ class AIChatBot:
     
     def speak_notification(self, text):
         """Speak a short status message without changing chatbot listening state"""
+        if self.filler_player is not None:
+            self.filler_player.stop_all()
         with self.tts_lock:
             try:
                 self.wake_word_paused = True
@@ -1236,11 +1238,13 @@ class AIChatBot:
             self.cancel_vision_navigation(wait=False)
         except Exception:
             pass
+        stop_ok = False
         try:
             from system_tools import motor_stop
             result = motor_stop()
             self.log(f"Emergency stop motor result: {result}")
-            if str(result).startswith("Motors stopped"):
+            stop_ok = str(result).startswith("Motors stopped")
+            if stop_ok:
                 # Ensure IPC state is stopped even if motor_controller was already stopped.
                 robot_ipc.update_motion_state("stopped", force=True, motion_file=MOTION_STATE_FILE)
         except Exception as e:
@@ -1257,6 +1261,10 @@ class AIChatBot:
         except Exception:
             pass
         self._reset_stop_listener()
+        try:
+            self.speak_notification("Stopped." if stop_ok else "Stop failed.")
+        except Exception as e:
+            self.log(f"Emergency stop announcement failed: {e}", "WARN")
         return "STOPPED"
 
     def process_stop_controls(self, audio_16k):

@@ -71,7 +71,7 @@ def test_motor_socket_e2e_explore_obstacle_avoidance_and_motion_json(
     try:
         # 1. Start explore mode via real system_tools socket client
         res_explore = system_tools.motor_explore()
-        assert "explore" in res_explore.lower() or "roam" in res_explore.lower() or "start" in res_explore.lower()
+        assert "explor" in res_explore.lower() or "roam" in res_explore.lower() or "start" in res_explore.lower()
 
         # Wait for exploring state
         real_sleep(0.03)

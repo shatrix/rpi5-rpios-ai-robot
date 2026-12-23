@@ -195,6 +195,8 @@ def test_k1_start_recording_emergency_stops_when_motion_active(
     motion_file = str(isolated_runtime / "motion.json")
     stopped = []
     monkeypatch.setattr(system_tools, "motor_stop", lambda: (stopped.append(True) or "Motors stopped"))
+    spoken_notifications = []
+    monkeypatch.setattr(bot, "speak_notification", lambda text: spoken_notifications.append(text))
 
     # Moving via motion.json: K1 press must stop instead of recording
     robot_ipc.update_motion_state("exploring", "none", force=True, motion_file=motion_file)
@@ -203,6 +205,7 @@ def test_k1_start_recording_emergency_stops_when_motion_active(
     assert bot.is_recording is False
     assert bot.explore_active is False
     assert robot_ipc.read_motion_state(motion_file)["action"] == "stopped"
+    assert spoken_notifications == ["Stopped."]
 
     # Once motion is stopped, K1 starts normal recording
     bot.handle_command("START_RECORDING")
@@ -216,6 +219,7 @@ def test_stop_motion_socket_command_stops_and_cancels(
     bot.explore_active = True
     stopped = []
     monkeypatch.setattr(system_tools, "motor_stop", lambda: (stopped.append(True) or "Motors stopped"))
+    monkeypatch.setattr(bot, "speak_notification", lambda text: None)
 
     assert bot.handle_command("STOP_MOTION") == "OK"
     assert stopped == [True]
@@ -231,6 +235,7 @@ def test_process_stop_controls_voice_phrase_triggers_emergency_stop(
     bot.clap_stop_enabled = False
     stopped = []
     monkeypatch.setattr(system_tools, "motor_stop", lambda: (stopped.append(True) or "Motors stopped"))
+    monkeypatch.setattr(bot, "speak_notification", lambda text: None)
 
     class FakeRecognizer:
         def __init__(self, *args, **kwargs):
@@ -265,6 +270,7 @@ def test_process_stop_controls_clap_triggers_emergency_stop(chatbot_module, monk
     bot.clap_detector.process.return_value = True
     stopped = []
     monkeypatch.setattr(system_tools, "motor_stop", lambda: (stopped.append(True) or "Motors stopped"))
+    monkeypatch.setattr(bot, "speak_notification", lambda text: None)
 
     class FakeAudio:
         def tobytes(self):
@@ -277,7 +283,7 @@ def test_process_stop_controls_clap_triggers_emergency_stop(chatbot_module, monk
 
 def test_handle_command_explore_matches_voice_path(chatbot_module, monkeypatch):
     bot = _make_bot(chatbot_module, monkeypatch)
-    result_text = "Exploration mode started! I will move around and avoid obstacles."
+    result_text = "Exploring. Say stop or double-clap."
     monkeypatch.setattr(system_tools, "motor_explore", lambda: result_text)
     spoken = []
     monkeypatch.setattr(bot, "speak_answer", lambda text: spoken.append(text))
