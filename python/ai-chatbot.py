@@ -1476,6 +1476,7 @@ class AIChatBot:
     def cleanup(self):
         """Cleanup resources"""
         self.log("Shutting down...")
+        self.shutdown_event.set()
         
         # Stop any active vision navigation loop
         self.cancel_vision_navigation(wait=True)
@@ -1494,6 +1495,24 @@ class AIChatBot:
         if os.path.exists(SOCKET_PATH):
             os.remove(SOCKET_PATH)
     
+    def preload_local_model(self):
+        """Preload the local Ollama model into RAM in the background after boot/start"""
+        model = self.config['llm']['text_model']
+        self.log(f"Preloading local Ollama model in background: {model}")
+        deadline = time.time() + 60.0
+        while time.time() < deadline and not self.shutdown_event.is_set():
+            try:
+                t0 = time.monotonic()
+                self._call_ollama(ollama, model, [], {'num_ctx': self.llm_num_ctx})
+                dt = time.monotonic() - t0
+                self.log(f"Local Ollama model ready in RAM: {model} ({dt:.2f}s)")
+                return
+            except Exception as e:
+                self.log(f"Waiting for Ollama preload ({model}): {e}", "DEBUG")
+                if self.shutdown_event.wait(2.0):
+                    return
+        self.log(f"Ollama preload timed out for model: {model}", "WARN")
+
     def run(self):
         """Main run loop"""
         self.log("AI Chatbot service started")
@@ -1508,6 +1527,10 @@ class AIChatBot:
             self.log(f"Vision LLM: {self.config['llm']['vision_model']} (local only)")
             # Log network Ollama host even if not using network LLMs, for info
             self.log(f"Network Ollama Host: {self.config['ollama']['ollama_host']}")
+        
+        # Preload local model into RAM so first voice request after boot has no cold-load delay
+        if not self.use_network_ollama:
+            threading.Thread(target=self.preload_local_model, daemon=True, name="OllamaPreload").start()
         
         # Start wake word detection if enabled
         if self.wake_word_enabled and WAKE_WORD_AVAILABLE:

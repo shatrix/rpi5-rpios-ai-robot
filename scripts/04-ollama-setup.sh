@@ -109,10 +109,17 @@ fi
 
 echo "✓ Ollama installed: $(ollama --version)"
 
+# Configure Ollama systemd drop-in for offline RPi 5 (keep single model pinned in RAM)
+if [ -f "$SCRIPT_DIR/services/ollama-override.conf" ]; then
+    mkdir -p /etc/systemd/system/ollama.service.d
+    install -m 0644 "$SCRIPT_DIR/services/ollama-override.conf" /etc/systemd/system/ollama.service.d/override.conf
+    systemctl daemon-reload
+fi
+
 # Enable and start service
 echo "→ Enabling Ollama service..."
 systemctl enable ollama
-systemctl start ollama
+systemctl restart ollama
 
 # Wait for service to be ready
 echo "→ Waiting for Ollama service to start..."

@@ -118,6 +118,12 @@ smart_install 644 "${SCRIPT_DIR}/services/shatrox-volume-monitor.service" /etc/s
 smart_install 644 "${SCRIPT_DIR}/services/startup-sound.service" /etc/systemd/system/startup-sound.service
 smart_install 644 "${SCRIPT_DIR}/services/shatrox-motor-control.service" /etc/systemd/system/shatrox-motor-control.service
 
+# Install Ollama systemd drop-in (keep unified model resident in RAM after reboot)
+if [ -f "${SCRIPT_DIR}/services/ollama-override.conf" ]; then
+    mkdir -p /etc/systemd/system/ollama.service.d
+    smart_install 644 "${SCRIPT_DIR}/services/ollama-override.conf" /etc/systemd/system/ollama.service.d/override.conf
+fi
+
 
 # Reload systemd and enable services
 echo "→ Enabling and starting services..."

@@ -17,7 +17,8 @@ from typing import Optional, Dict
 # GPIO for ultrasonic sensor (3.3V compatible HC-SR04-P)
 try:
     import gpiod
-    from gpiod.line import Direction, Value
+    from gpiod.line import Direction, Value, Edge
+    from gpiod import EdgeEvent
     GPIOD_AVAILABLE = True
 except ImportError:
     print("ERROR: gpiod not available. Install with: pip3 install gpiod")
@@ -52,9 +53,11 @@ MOTOR_LEFT_PWM = 0    # PCA9685 channel for left motors (PWMA)
 MOTOR_RIGHT_PWM = 5   # PCA9685 channel for right motors (PWMB)
 
 # Safety configuration
-OBSTACLE_DISTANCE_CM = 20  # Stop if obstacle closer than this (cm)
-SENSOR_READ_INTERVAL = 0.1  # Read sensor every 100ms
-MAX_SENSOR_DISTANCE = 400   # HC-SR04-P max range
+OBSTACLE_DISTANCE_CM = 20     # Stop if obstacle closer than this (cm)
+INTER_SENSOR_DELAY = 0.05     # 50ms quiet gap between Left and Right pings (prevents acoustic cross-talk)
+SENSOR_READ_INTERVAL = 0.05   # 50ms after Right ping -> ~10Hz per sensor (100ms full cycle)
+OBSTACLE_CONFIRM_COUNT = 2    # Consecutive readings < threshold required before confirming obstacle
+MAX_SENSOR_DISTANCE = 400     # HC-SR04-P max range
 
 # Obstacle avoidance behavior modes
 OBSTACLE_BEHAVIOR_STOP = "stop_only"       # Just stop when obstacle detected
@@ -153,18 +156,16 @@ class MotorController:
             raise RuntimeError("gpiod not available. Cannot initialize sensor.")
         
         try:
-            # Use gpiod 2.x API
-            from gpiod.line import Bias, Edge
-            
             # Configure trigger pins (output)
             trigger_settings = gpiod.LineSettings(
                 direction=Direction.OUTPUT,
                 output_value=Value.INACTIVE
             )
             
-            # Configure echo pins (input) - no bias, let sensor drive
+            # Configure echo pins (input with kernel edge timestamps for jitter-free pulse timing)
             echo_settings = gpiod.LineSettings(
-                direction=Direction.INPUT
+                direction=Direction.INPUT,
+                edge_detection=Edge.BOTH
             )
             
             # Request lines for BOTH sensors
@@ -181,7 +182,7 @@ class MotorController:
                 }
             )
             
-            self.log(f"Ultrasonic sensors initialized:")
+            self.log(f"Ultrasonic sensors initialized (kernel edge timestamps):")
             self.log(f"  Left:  GPIO {SENSOR_LEFT_TRIGGER_PIN}/{SENSOR_LEFT_ECHO_PIN}")
             self.log(f"  Right: GPIO {SENSOR_RIGHT_TRIGGER_PIN}/{SENSOR_RIGHT_ECHO_PIN}")
             
@@ -209,52 +210,66 @@ class MotorController:
     
     def _read_sensor(self, trigger_pin: int, echo_pin: int) -> float:
         """
-        Read distance from a single HC-SR04-P ultrasonic sensor (thread-safe).
+        Read distance from a single HC-SR04-P ultrasonic sensor using kernel gpiod
+        edge timestamps (immune to Python CPU scheduling jitter and zero busy-wait).
         Returns distance in centimeters, or MAX_SENSOR_DISTANCE if out of range.
         """
         with self._sensor_lock:
             try:
-                # Send 10us trigger pulse with proper settle time
+                # Drain any stale buffered edge events before triggering
+                while self.gpio_request.wait_edge_events(timeout=0):
+                    self.gpio_request.read_edge_events()
+                
+                # Send 10us trigger pulse
                 self.gpio_request.set_value(trigger_pin, Value.INACTIVE)
-                time.sleep(0.002)  # 2ms settle time (important!)
+                time.sleep(0.002)
                 self.gpio_request.set_value(trigger_pin, Value.ACTIVE)
-                time.sleep(0.00001)   # 10us trigger
+                time.sleep(0.00001)
                 self.gpio_request.set_value(trigger_pin, Value.INACTIVE)
                 
-                # Wait for echo to go high (timeout 100ms)
-                timeout = time.time() + 0.1
-                pulse_start = time.time()
-                while self.gpio_request.get_value(echo_pin) == Value.INACTIVE:
-                    pulse_start = time.time()
-                    if pulse_start > timeout:
+                # Wait for RISING then FALLING kernel edge timestamps on echo_pin
+                rising_ns = None
+                falling_ns = None
+                start_deadline = time.monotonic() + 0.04  # Echo rises within ~0.5ms; 40ms cap
+                
+                while rising_ns is None:
+                    remaining = start_deadline - time.monotonic()
+                    if remaining <= 0 or not self.gpio_request.wait_edge_events(timeout=remaining):
                         return MAX_SENSOR_DISTANCE
+                    for ev in self.gpio_request.read_edge_events():
+                        if ev.line_offset != echo_pin:
+                            continue
+                        if ev.event_type == EdgeEvent.Type.RISING_EDGE and rising_ns is None:
+                            rising_ns = ev.timestamp_ns
+                        elif ev.event_type == EdgeEvent.Type.FALLING_EDGE and rising_ns is not None:
+                            falling_ns = ev.timestamp_ns
+                            break
                 
-                # Measure echo pulse duration
-                pulse_start = time.time()
-                
-                # Wait for echo to go low (timeout 30ms for max range)
-                timeout = time.time() + 0.03
-                while self.gpio_request.get_value(echo_pin) == Value.ACTIVE:
-                    if time.time() > timeout:
+                end_deadline = time.monotonic() + 0.03  # 30ms max pulse (~5m)
+                while falling_ns is None:
+                    remaining = end_deadline - time.monotonic()
+                    if remaining <= 0 or not self.gpio_request.wait_edge_events(timeout=remaining):
                         return MAX_SENSOR_DISTANCE
+                    for ev in self.gpio_request.read_edge_events():
+                        if ev.line_offset == echo_pin and ev.event_type == EdgeEvent.Type.FALLING_EDGE:
+                            falling_ns = ev.timestamp_ns
+                            break
                 
-                pulse_end = time.time()
-                
-                # Calculate distance (speed of sound = 34300 cm/s)
-                pulse_duration = pulse_end - pulse_start
-                distance = (pulse_duration * 34300) / 2
-                
-                # Clamp to sensor range (2cm - 400cm)
-                if distance < 2:
-                    return 2
-                elif distance > MAX_SENSOR_DISTANCE:
+                pulse_duration = (falling_ns - rising_ns) / 1e9
+                if pulse_duration <= 0:
                     return MAX_SENSOR_DISTANCE
                 
+                distance = (pulse_duration * 34300.0) / 2.0
+                
+                if distance < 2:
+                    return 2.0
+                if distance > MAX_SENSOR_DISTANCE:
+                    return float(MAX_SENSOR_DISTANCE)
                 return distance
                 
             except Exception as e:
                 self.log(f"Sensor read error: {e}", "WARNING")
-                return MAX_SENSOR_DISTANCE
+                return float(MAX_SENSOR_DISTANCE)
 
     def get_latest_distances(self):
         """Return latest sensor readings without contending with the 10Hz monitor thread"""
@@ -291,20 +306,28 @@ class MotorController:
     
     def obstacle_monitoring_loop(self):
         """Background thread to continuously monitor for obstacles using BOTH sensors"""
-        self.log("Obstacle monitoring started (dual sensors)")
+        self.log(f"Obstacle monitoring started (dual sensors, confirm={OBSTACLE_CONFIRM_COUNT}, gap={int(INTER_SENSOR_DELAY*1000)}ms)")
         self.last_turn_was_left = False  # Alternate turn direction when both blocked
+        left_hits = 0
+        right_hits = 0
         
         while self.running:
             try:
-                # Read both sensors
+                # Read left sensor, wait 50ms for acoustic echoes to decay, then read right sensor
                 left_distance = self.read_distance_left()
-                right_distance = self.read_distance_right()
                 self.last_distance_left = left_distance
+                if not self.running:
+                    break
+                time.sleep(INTER_SENSOR_DELAY)
+                
+                right_distance = self.read_distance_right()
                 self.last_distance_right = right_distance
                 
-                # Check each sensor for obstacles
-                left_obstacle = left_distance < OBSTACLE_DISTANCE_CM
-                right_obstacle = right_distance < OBSTACLE_DISTANCE_CM
+                # Require OBSTACLE_CONFIRM_COUNT consecutive hits per sensor to reject stray echoes
+                left_hits = (left_hits + 1) if left_distance < OBSTACLE_DISTANCE_CM else 0
+                right_hits = (right_hits + 1) if right_distance < OBSTACLE_DISTANCE_CM else 0
+                left_obstacle = left_hits >= OBSTACLE_CONFIRM_COUNT
+                right_obstacle = right_hits >= OBSTACLE_CONFIRM_COUNT
                 any_obstacle = left_obstacle or right_obstacle
                 
                 # Update obstacle flags
@@ -321,12 +344,9 @@ class MotorController:
                             self.log(f"OBSTACLE RIGHT at {right_distance:.1f}cm", "WARNING")
                         self.obstacle_detected = True
                         
-                        # Only perform avoidance if we were moving forward
+                        # Only actuate avoidance if actively moving forward (avoid idle I2C STOP spam)
                         if self.is_moving_forward and not self.avoidance_in_progress:
                             self.perform_obstacle_avoidance()
-                        else:
-                            # Just stop if not moving forward or already avoiding
-                            self.stop()
                 else:
                     if self.obstacle_detected:
                         self.log(f"Obstacles cleared (L:{left_distance:.1f}cm R:{right_distance:.1f}cm)")
@@ -335,7 +355,6 @@ class MotorController:
                 time.sleep(SENSOR_READ_INTERVAL)
                 
             except Exception as e:
-
                 self.log(f"Obstacle monitoring error: {e}", "ERROR")
                 time.sleep(1)
         
