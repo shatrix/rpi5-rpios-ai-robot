@@ -181,7 +181,7 @@ Measured on Raspberry Pi 5 (4 GB RAM) with the default offline stack:
 
 ```mermaid
 flowchart LR
-    FACE["3.5\" Touch Display<br/>QML Tactile Amber Face"]
+    FACE["3.5-inch Touch Display<br/>QML Tactile Amber Face"]
     BTN["GPIO Buttons<br/>K1-K4, K8"]
     BOT["AI Chatbot<br/>state machine + router"]
     ASR["VOSK ASR"]
