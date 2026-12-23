@@ -3,6 +3,8 @@
 # speak - Text-to-speech wrapper using Piper neural TTS
 ################################################################################
 
+set -o pipefail
+
 # Check if text provided
 if [ $# -eq 0 ]; then
     echo "Usage: speak \"text to speak\""
@@ -26,58 +28,29 @@ if [ ! -f "$VOICE_MODEL" ]; then
     exit 1
 fi
 
+# Resolve shared robot_ipc.py helper
+ROBOT_IPC=""
+if [ -f "/usr/local/bin/robot_ipc.py" ]; then
+    ROBOT_IPC="/usr/local/bin/robot_ipc.py"
+elif [ -f "$(dirname "$0")/../python/robot_ipc.py" ]; then
+    ROBOT_IPC="$(dirname "$0")/../python/robot_ipc.py"
+fi
+
 # Update QML face speaking state unless caller already owns UI state or opted out
 OWNER_TS=""
-if [ "${SHATROX_SPEAK_SILENT_UI:-0}" != "1" ]; then
-    OWNER_TS=$(python3 - "$TEXT" << 'PYEOF' 2>/dev/null || true
-import json, os, sys, time
-path = "/tmp/shatrox-state.json"
-text = sys.argv[1].strip()
-active_states = {"speaking", "happy_speaking", "shutdown"}
-try:
-    with open(path, "r") as f:
-        cur = json.load(f)
-    if cur.get("state") in active_states:
-        sys.exit(0)
-except Exception:
-    pass
-ts = time.time()
-payload = {"state": "speaking", "text": text, "question": "", "answer": text, "ts": ts}
-tmp = path + ".tmp"
-with open(tmp, "w") as f:
-    json.dump(payload, f)
-os.chmod(tmp, 0o666)
-os.replace(tmp, path)
-print(ts)
-PYEOF
-)
+if [ "${SHATROX_SPEAK_SILENT_UI:-0}" != "1" ] && [ -n "$ROBOT_IPC" ]; then
+    OWNER_TS=$(python3 "$ROBOT_IPC" speak-start "$TEXT" 2>/dev/null || true)
 fi
 
 restore_display_state() {
-    if [ -n "$OWNER_TS" ]; then
-        python3 - "$OWNER_TS" << 'PYEOF' 2>/dev/null || true
-import json, os, sys, time
-path = "/tmp/shatrox-state.json"
-owner_ts = float(sys.argv[1])
-try:
-    with open(path, "r") as f:
-        cur = json.load(f)
-    if cur.get("ts") != owner_ts:
-        sys.exit(0)
-except Exception:
-    pass
-payload = {"state": "wake_listening", "text": "", "question": "", "answer": "", "ts": time.time()}
-tmp = path + ".tmp"
-with open(tmp, "w") as f:
-    json.dump(payload, f)
-os.chmod(tmp, 0o666)
-os.replace(tmp, path)
-PYEOF
+    if [ -n "$OWNER_TS" ] && [ -n "$ROBOT_IPC" ]; then
+        python3 "$ROBOT_IPC" speak-end "$OWNER_TS" 2>/dev/null || true
     fi
 }
 trap restore_display_state EXIT
 
-# Use Piper for TTS and play through aplay
+# Use Piper for TTS and play through aplay (propagate real exit status)
 echo "$TEXT" | piper --model "$VOICE_MODEL" --output_file - | aplay -D "$AUDIO_DEVICE" 2>/dev/null
+RC=$?
 
-exit 0
+exit "$RC"

@@ -12,9 +12,10 @@ import socket
 import os
 import time
 import threading
+import robot_ipc
 
 # Motor control socket path
-MOTOR_SOCKET = "/tmp/shatrox-motor-control.sock"
+MOTOR_SOCKET = robot_ipc.MOTOR_SOCKET
 
 
 def detect_command_category(text):
@@ -368,9 +369,9 @@ def get_distance():
 # Per-run cancel event (prevents a new run from un-cancelling an older run)
 _vision_event_lock = threading.Lock()
 _active_vision_cancel_event = None
-_CAMERA_DIR = "/tmp/ai-camera"
-_LATEST_PHOTO_LINK = "/tmp/shatrox-latest-photo.jpg"
-_PHOTO_TRIGGER_FILE = "/tmp/shatrox-photo-trigger"
+_CAMERA_DIR = robot_ipc.CAMERA_DIR
+_LATEST_PHOTO_LINK = robot_ipc.LATEST_PHOTO_LINK
+_PHOTO_TRIGGER_FILE = robot_ipc.PHOTO_TRIGGER_FILE
 
 
 def _register_vision_cancel_event(cancel_event=None):
@@ -1012,7 +1013,6 @@ def execute_tool(function_name, arguments):
         
         return result
     except Exception as e:
-        import traceback
         return f"Error executing {function_name}: {str(e)}"
 
 

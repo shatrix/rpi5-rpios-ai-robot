@@ -6,6 +6,7 @@ After=network.target
 [Service]
 Type=simple
 User=root
+NoNewPrivileges=yes
 ExecStart=/usr/local/bin/llama-server \
     -m /usr/share/llama-models/model.gguf \
     --mmproj /usr/share/llama-models/mmproj.gguf \

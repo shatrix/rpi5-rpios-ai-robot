@@ -17,19 +17,21 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
+MOTOR_SOCKET="/run/ai-robot/shatrox-motor-control.sock"
+
 # Function to send command to motor controller
 send_motor_command() {
     local command="$1"
-    echo "$command" | nc -U /tmp/shatrox-motor-control.sock 2>/dev/null || \
-        python3 -c "
-import socket, json
+    echo "$command" | nc -U "$MOTOR_SOCKET" 2>/dev/null || \
+        python3 - "$MOTOR_SOCKET" "$command" << 'PYEOF'
+import socket, sys
 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-sock.connect('/tmp/shatrox-motor-control.sock')
-sock.sendall('$command'.encode())
+sock.connect(sys.argv[1])
+sock.sendall(sys.argv[2].encode())
 response = sock.recv(1024).decode()
 sock.close()
 print(response)
-"
+PYEOF
 }
 
 # Check if motor service is running

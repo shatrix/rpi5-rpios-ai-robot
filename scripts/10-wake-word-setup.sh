@@ -4,6 +4,8 @@
 # Installs OpenWakeWord and downloads pre-trained models
 ################################################################################
 
+set -euo pipefail
+
 source "$(dirname "$0")/lib/setup-state.sh" || exit 1
 
 log() {

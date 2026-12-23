@@ -10,10 +10,9 @@ from gpiod import EdgeEvent
 import time
 import subprocess
 import sys
-import os
-import json
 import threading
 import socket
+import robot_ipc
 
 # ---------------------------------------------------------
 # Updated GPIO mapping from user
@@ -40,9 +39,9 @@ BUTTON_QUESTIONS = {
 INPUT_PINS = list(BUTTON_MAP.keys())
 CHIP_PATH = "/dev/gpiochip4"  # RPi 5 on Raspberry Pi OS uses gpiochip4
 DEBOUNCE_MS = 50  # 50ms is sufficient for mechanical bounce, 200ms is too long for quick clicks
-DISPLAY_LOG = "/tmp/shatrox-display.log"
-DISPLAY_STATE_FILE = "/tmp/shatrox-state.json"
-AI_CHATBOT_SOCKET = "/tmp/ai-chatbot.sock"
+DISPLAY_LOG = robot_ipc.DISPLAY_LOG
+DISPLAY_STATE_FILE = robot_ipc.STATE_FILE
+AI_CHATBOT_SOCKET = robot_ipc.CHATBOT_SOCKET
 
 last_press_time = {}
 k1_is_recording = False
@@ -69,50 +68,55 @@ def display_print(msg, end='\n'):
         print(f"Warning: Could not write to display log: {e}", file=sys.stderr)
 
 
-def write_display_state(state, text="", question="", answer=""):
-    """Atomically update QML display state file and return written timestamp."""
-    ts = time.time()
-    payload = {
-        "state": state,
-        "text": text,
-        "question": question,
-        "answer": answer,
-        "ts": ts,
-    }
+def write_display_state(state, text="", question="", answer="", respect_chatbot=False):
+    """Atomically update QML display state file via shared robot_ipc and return timestamp."""
     try:
-        tmp_path = f"{DISPLAY_STATE_FILE}.tmp"
-        with open(tmp_path, 'w') as f:
-            json.dump(payload, f)
-        os.chmod(tmp_path, 0o666)
-        os.replace(tmp_path, DISPLAY_STATE_FILE)
+        return robot_ipc.update_display_state(
+            state=state,
+            text=text,
+            question=question,
+            answer=answer,
+            owner="buttons",
+            respect_active_owners=("chatbot",) if respect_chatbot else None,
+            state_file=DISPLAY_STATE_FILE,
+        )
     except Exception as e:
         print(f"Warning: Could not write display state: {e}", file=sys.stderr)
-    return ts
+        return None
 
 
 def restore_idle_if_owner(owner_ts):
     """Return display to wake_listening only if no newer state took over."""
     try:
-        with open(DISPLAY_STATE_FILE, 'r') as f:
-            current = json.load(f)
-        if current.get("ts") != owner_ts:
-            return
+        robot_ipc.restore_idle_if_owner(
+            owner_ts,
+            owner="buttons",
+            idle_state="wake_listening",
+            state_file=DISPLAY_STATE_FILE,
+        )
     except Exception:
         pass
-    write_display_state("wake_listening")
 
 
 def speak_with_display(spoken_text, display_text=None, question="", state="speaking", restore_idle=True):
     """Speak text via Piper while updating the QML robot face state."""
     shown = display_text if display_text is not None else spoken_text
     with speak_lock:
-        owner_ts = write_display_state(state, text=shown, question=question, answer=shown)
+        # Shutdown always takes priority; K2/K4 avoid clobbering active AI speech
+        respect_chatbot = (state != "shutdown")
+        owner_ts = write_display_state(
+            state,
+            text=shown,
+            question=question,
+            answer=shown,
+            respect_chatbot=respect_chatbot,
+        )
         try:
             subprocess.run(["speak", spoken_text], timeout=30)
         except Exception as e:
             display_print(f"[SPEAK] TTS failed: {e}")
         finally:
-            if restore_idle:
+            if restore_idle and owner_ts is not None:
                 restore_idle_if_owner(owner_ts)
 
 

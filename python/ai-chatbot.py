@@ -105,15 +105,20 @@ except ImportError:
     DEFAULT_FILLER_PHRASES = []
 
 
+import robot_ipc
+
 # Configuration
 CONFIG_FILE = "/etc/ai-chatbot/config.ini"
-SOCKET_PATH = "/tmp/ai-chatbot.sock"
+SOCKET_PATH = robot_ipc.CHATBOT_SOCKET
 LOG_FILE = "/var/log/robot-ai.log"
-RECORDINGS_DIR = "/tmp/ai-recordings"
-CAMERA_DIR = "/tmp/ai-camera"
+RECORDINGS_DIR = robot_ipc.RECORDINGS_DIR
+CAMERA_DIR = robot_ipc.CAMERA_DIR
 VOSK_MODEL_PATH = "/usr/share/vosk-models/default"
-QA_DISPLAY_FILE = "/tmp/ai-qa-display.txt"  # Clean Q&A for display only
-DISPLAY_STATE_FILE = "/tmp/shatrox-state.json"  # Atomic structured state for QML face
+QA_DISPLAY_FILE = robot_ipc.QA_DISPLAY_FILE  # Legacy Q&A display fallback
+DISPLAY_STATE_FILE = robot_ipc.STATE_FILE    # Atomic structured state for QML face
+DISPLAY_LOG = robot_ipc.DISPLAY_LOG
+LATEST_PHOTO_LINK = robot_ipc.LATEST_PHOTO_LINK
+PHOTO_TRIGGER_FILE = robot_ipc.PHOTO_TRIGGER_FILE
 
 class State(Enum):
     WAKE_LISTENING = "wake_listening"  # NEW: Listening for wake word
@@ -203,6 +208,8 @@ class AIChatBot:
         # Background thread for interruptible vision navigation (search / come-here)
         self.vision_nav_thread = None
         self.vision_nav_lock = threading.Lock()
+        self._processing_lock = threading.Lock()
+        self._processing_thread = None
         
         # Pre-cached filler audio player (non-blocking audio while waiting on LLM/VLM)
         self.filler_player = self._init_filler_player()
@@ -268,12 +275,14 @@ class AIChatBot:
         
         if ollama_host != 'local':
             # Network Ollama server
-            self.log(f"Using network Ollama server: {ollama_host}")
-            return ollama.Client(host=f"http://{ollama_host}")
+            net_timeout = float(self.config['ollama'].get('network_timeout', 5))
+            self.log(f"Using network Ollama server: {ollama_host} (timeout={net_timeout}s)")
+            return ollama.Client(host=f"http://{ollama_host}", timeout=net_timeout)
         else:
             # Local Ollama
-            self.log("Using local Ollama server")
-            return ollama.Client()
+            local_timeout = float(self.config['llamacpp'].get('timeout', 60))
+            self.log(f"Using local Ollama server (timeout={local_timeout}s)")
+            return ollama.Client(timeout=local_timeout)
     
     def load_config(self):
         """Load configuration from INI file"""
@@ -364,13 +373,10 @@ class AIChatBot:
     
     def _clean_display_text(self, text):
         """Strip leading non-ASCII symbol prefixes for crisp embedded TFT rendering."""
-        if not text:
-            return ""
-        cleaned = re.sub(r'^[^\x20-\x7E]+\s*', '', str(text)).strip()
-        return cleaned
+        return robot_ipc.clean_display_text(text)
 
     def _write_display_state(self, state=None, text=None, question=None, answer=None, event=None):
-        """Atomically persist structured display state for QML face UI."""
+        """Atomically persist structured display state for QML face UI via shared robot_ipc."""
         try:
             with self._display_lock:
                 if state is not None:
@@ -383,21 +389,17 @@ class AIChatBot:
                     self._display_answer = self._clean_display_text(answer)
                 if event is not None:
                     self._display_event = str(event)
-                    self._display_event_ts = time.time()
-                payload = {
-                    "state": self._display_state,
-                    "text": self._display_text,
-                    "question": self._display_question,
-                    "answer": self._display_answer,
-                    "event": self._display_event,
-                    "event_ts": self._display_event_ts,
-                    "ts": time.time(),
-                }
-            tmp_path = f"{DISPLAY_STATE_FILE}.tmp"
-            with open(tmp_path, 'w') as f:
-                json.dump(payload, f)
-            os.chmod(tmp_path, 0o666)
-            os.replace(tmp_path, DISPLAY_STATE_FILE)
+                written_ts = robot_ipc.update_display_state(
+                    state=self._display_state,
+                    text=self._display_text,
+                    question=self._display_question,
+                    answer=self._display_answer,
+                    event=event,
+                    owner="chatbot",
+                    state_file=DISPLAY_STATE_FILE,
+                )
+                if event is not None and written_ts is not None:
+                    self._display_event_ts = written_ts
         except Exception as e:
             self.log(f"Failed to write display state: {e}", "DEBUG")
 
@@ -417,8 +419,7 @@ class AIChatBot:
             }
             
             # Write to shared log file (same as button service)
-            display_log = "/tmp/shatrox-display.log"
-            with open(display_log, 'a') as f:
+            with open(DISPLAY_LOG, 'a') as f:
                 f.write(f"CHAT_STATUS:{json.dumps(display_msg)}\n")
                 
         except Exception as e:
@@ -577,7 +578,7 @@ class AIChatBot:
             self.recording_duration = 10.0  # K1 button: record for 10 seconds max or until button release
             
             # Generate unique filename
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             self.current_audio_file = os.path.join(RECORDINGS_DIR, f"recording_{timestamp}.wav")
             
             self.log(f"Started recording (K1 button, no VAD - waits for release)")
@@ -601,8 +602,9 @@ class AIChatBot:
             self.last_speech_time = None
             self.speech_started = False
             
-            # Copy buffer reference so we can process outside lock
+            # Copy buffer and audio path so we can process outside lock
             audio_data = list(self.audio_buffer)
+            audio_file = self.current_audio_file
             self.audio_buffer = []
         
         # Processing happens outside the lock to avoid blocking other threads
@@ -620,18 +622,15 @@ class AIChatBot:
                     self.set_state(State.IDLE)
                 return
             
-            # Restore buffer for save function (temporary)
-            self.audio_buffer = audio_data
-            
-            # Save buffered audio to WAV file
+            # Save buffered audio to WAV file using captured local path
             try:
-                self.save_audio_buffer_to_wav()
+                self.save_audio_buffer_to_wav(audio_data=audio_data, audio_file=audio_file)
                 
                 # Check file size
-                file_size = os.path.getsize(self.current_audio_file)
+                file_size = os.path.getsize(audio_file)
                 if file_size < 1000:  # Less than 1KB
                     self.log(f"Recording too small ({file_size} bytes), no usable audio", "WARN")
-                    os.remove(self.current_audio_file)
+                    os.remove(audio_file)
                     self.update_qa_display(clear=True)  # Clear listening indicator
                     if self.wake_word_enabled:
                         self.set_state(State.WAKE_LISTENING)
@@ -639,9 +638,10 @@ class AIChatBot:
                         self.set_state(State.IDLE)
                     return
                 
-                # Transcribe
+                # Hand off transcription + LLM + TTS to a background worker so the
+                # PyAudio wake-word capture loop keeps draining audio cleanly.
                 self.set_state(State.TRANSCRIBING)
-                self.transcribe_audio()
+                self._start_post_recording_worker(audio_file)
                 
             except Exception as e:
                 self.log(f"Error saving/transcribing audio: {e}", "ERROR")
@@ -664,50 +664,75 @@ class AIChatBot:
                 self.log(f"Failed to clear indicator in finally block: {e}", "WARN")
                 self.set_state(State.IDLE)
     
-    def save_audio_buffer_to_wav(self):
-        """Convert PyAudio buffer (48kHz) to WAV file (16kHz)"""
+    def _start_post_recording_worker(self, audio_file):
+        """Run transcribe -> route -> LLM -> TTS off the PyAudio capture thread."""
+        def _worker():
+            with self._processing_lock:
+                try:
+                    self.transcribe_audio(audio_file=audio_file)
+                except Exception as e:
+                    self.log(f"Post-recording worker error: {e}", "ERROR")
+                    self.trigger_display_event("confused")
+                    self._return_to_idle_state()
+
+        worker = threading.Thread(target=_worker, daemon=True, name="PostRecordingWorker")
+        self._processing_thread = worker
+        worker.start()
+
+    def save_audio_buffer_to_wav(self, audio_data=None, audio_file=None):
+        """Convert PyAudio buffer (48kHz) to WAV file (16kHz) using local path/buffer args."""
+        if audio_data is None:
+            audio_data = self.audio_buffer
+        if audio_file is None:
+            audio_file = self.current_audio_file
+
         # Concatenate all audio chunks
-        audio_48k_bytes = b''.join(self.audio_buffer)
+        audio_48k_bytes = b''.join(audio_data)
         audio_48k = np.frombuffer(audio_48k_bytes, dtype=np.int16)
         
         # Decimate from 48kHz to 16kHz (factor of 3)
         audio_16k = decimate(audio_48k, 3)
         
         # Save to WAV file
-        with wave.open(self.current_audio_file, 'wb') as wf:
+        with wave.open(audio_file, 'wb') as wf:
             wf.setnchannels(1)  # Mono
             wf.setsampwidth(2)  # 16-bit
             wf.setframerate(16000)  # 16kHz
             wf.writeframes(audio_16k.astype(np.int16).tobytes())
         
-        self.log(f"Saved {len(audio_48k)/48000:.1f}s of audio to {self.current_audio_file}")
+        self.log(f"Saved {len(audio_48k)/48000:.1f}s of audio to {audio_file}")
     
-    def transcribe_audio(self):
-        """Transcribe audio with VOSK"""
+    def transcribe_audio(self, audio_file=None):
+        """Transcribe audio with VOSK using a captured local file path."""
+        target_audio_file = audio_file or self.current_audio_file
         self.set_state(State.TRANSCRIBING)
         self.update_display("transcribing", "🔄 Transcribing...")
         
         try:
-            # Open audio file
-            wf = wave.open(self.current_audio_file, "rb")
-            
-            # Check format
-            if wf.getnchannels() != 1 or wf.getsampwidth() != 2:
-                self.log("Audio format must be mono PCM WAV", "ERROR")
-                self.set_state(State.IDLE)
+            if not target_audio_file:
+                self.log("No audio file provided for transcription", "ERROR")
+                self._return_to_idle_state()
                 return
-            
-            # Create recognizer
-            rec = KaldiRecognizer(self.vosk_model, wf.getframerate())
-            rec.SetWords(True)
-            
-            # Process audio
-            while True:
-                data = wf.readframes(4000)
-                if len(data) == 0:
-                    break
-                rec.AcceptWaveform(data)
-            
+
+            # Open audio file
+            with wave.open(target_audio_file, "rb") as wf:
+                # Check format
+                if wf.getnchannels() != 1 or wf.getsampwidth() != 2:
+                    self.log("Audio format must be mono PCM WAV", "ERROR")
+                    self._return_to_idle_state()
+                    return
+
+                # Create recognizer
+                rec = KaldiRecognizer(self.vosk_model, wf.getframerate())
+                rec.SetWords(True)
+
+                # Process audio
+                while True:
+                    data = wf.readframes(4000)
+                    if len(data) == 0:
+                        break
+                    rec.AcceptWaveform(data)
+
             # Get final result
             result = json.loads(rec.FinalResult())
             transcribed_text = result.get("text", "").strip()
@@ -732,11 +757,11 @@ class AIChatBot:
         except Exception as e:
             self.log(f"Transcription failed: {e}", "ERROR")
             self.update_qa_display(clear=True)  # FIX: Clear listening indicator
-            self.set_state(State.IDLE)
+            self._return_to_idle_state()
         finally:
-            # Clean up audio file
-            if self.current_audio_file and os.path.exists(self.current_audio_file):
-                os.remove(self.current_audio_file)
+            # Clean up only the captured audio file (never a newer recording's path)
+            if target_audio_file and os.path.exists(target_audio_file):
+                os.remove(target_audio_file)
     
     def _parse_resolution(self, key, default_w, default_h):
         res = self.config['camera'].get(key, f"{default_w}x{default_h}").lower()
@@ -1074,6 +1099,7 @@ class AIChatBot:
             self.log(f"LLM failed: {e}", "ERROR")
             import traceback
             self.log(traceback.format_exc(), "ERROR")
+            self.trigger_display_event("confused")
             self._return_to_idle_state()
 
     
@@ -1264,16 +1290,14 @@ class AIChatBot:
             self.log(f"Captured image: {image_path}")
         
             # Create symlink for QML display overlay
-            latest_photo_link = "/tmp/shatrox-latest-photo.jpg"
             try:
-                # Remove old symlink if exists
-                if os.path.exists(latest_photo_link):
-                    os.remove(latest_photo_link)
-                # Create new symlink
-                os.symlink(image_path, latest_photo_link)
+                if os.path.lexists(LATEST_PHOTO_LINK):
+                    os.remove(LATEST_PHOTO_LINK)
+                os.symlink(image_path, LATEST_PHOTO_LINK)
                 # Write trigger timestamp for QML to detect
-                with open("/tmp/shatrox-photo-trigger", "w") as f:
+                with open(PHOTO_TRIGGER_FILE, "w") as f:
                     f.write(f"{time.time()}\n")
+                os.chmod(PHOTO_TRIGGER_FILE, 0o644)
                 self.log("Created photo symlink for display overlay")
             except Exception as e:
                 self.log(f"Failed to create photo symlink: {e}", "WARN")
@@ -1395,7 +1419,7 @@ class AIChatBot:
             self.recording_duration = float(self.config['wake_word'].get('max_recording_time', 10))
             
             # Generate filename
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             self.current_audio_file = os.path.join(RECORDINGS_DIR, f"recording_{timestamp}.wav")
             
             self.set_state(State.LISTENING)
@@ -1663,12 +1687,13 @@ class AIChatBot:
     def start_socket_server(self):
         """Start Unix socket server for commands"""
         # Remove existing socket if present
+        os.makedirs(os.path.dirname(SOCKET_PATH) or ".", mode=0o755, exist_ok=True)
         if os.path.exists(SOCKET_PATH):
             os.remove(SOCKET_PATH)
         
         self.socket_server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.socket_server.bind(SOCKET_PATH)
-        os.chmod(SOCKET_PATH, 0o666)  # Allow all users to connect
+        os.chmod(SOCKET_PATH, 0o660)
         self.socket_server.listen(5)
         
         self.log(f"Socket server listening on {SOCKET_PATH}")
@@ -1725,7 +1750,7 @@ class AIChatBot:
                         if 'LISTENING' in content:
                             self.log("WATCHDOG: Stale listening indicator detected - clearing", "WARN")
                             self.update_qa_display(clear=True)
-                except Exception as e:
+                except Exception:
                     pass  # Don't log file read errors in watchdog
         
         self.log("Recording watchdog stopped")

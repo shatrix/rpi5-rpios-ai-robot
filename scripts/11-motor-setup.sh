@@ -116,34 +116,19 @@ echo "→ Creating motor control directories..."
 mkdir -p /etc/motor-control
 mkdir -p /var/log
 
-# Reference configuration (runtime constants live in python/motor_controller.py)
+# Optional runtime overrides (pins and calibrated motor constants remain in python/motor_controller.py)
 cat > /etc/motor-control/config.ini << 'EOF'
-[motor]
-# Motor speed limits (0-100%)
+[motors]
+# Default drive speed (0-100%); calibrated constants remain fallback
 default_speed = 70
-max_speed = 100
-min_threshold = 60
-left_speed_compensation = 1.2
 
-[sensor]
-# Dual HC-SR04-P ultrasonic sensors (3.3V ONLY)
-left_trigger_pin = 22
-left_echo_pin = 23
-right_trigger_pin = 16
-right_echo_pin = 12
-
+[sensors]
 # Obstacle detection distance (cm)
-obstacle_distance = 20
+obstacle_distance_cm = 20
 
-# Sensor read interval (seconds)
-read_interval = 0.1
-
-[safety]
-# Enable obstacle detection
-enable_obstacle_detection = true
-
+[avoidance]
 # Obstacle behavior: stop_only | backup | backup_and_turn
-obstacle_behavior = backup_and_turn
+behavior = backup_and_turn
 EOF
 
 chmod 644 /etc/motor-control/config.ini

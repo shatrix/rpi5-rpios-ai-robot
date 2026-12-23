@@ -12,7 +12,6 @@ from pathlib import Path
 import random
 import subprocess
 import threading
-import time
 
 
 DEFAULT_FILLER_PHRASES = [

@@ -6,7 +6,14 @@
 
 set -e
 
+RUNTIME_DIR="/run/ai-robot"
+CAMERA_DIR="$RUNTIME_DIR/camera"
+
 echo "=== Configuring Camera ==="
+
+# Ensure runtime camera directory exists with safe permissions
+mkdir -p "$CAMERA_DIR"
+chmod 755 "$RUNTIME_DIR" "$CAMERA_DIR"
 
 # Check for rpicam-still (new command in Debian Trixie/Bookworm)
 # Falls back to libcamera-still for older versions
@@ -23,31 +30,24 @@ else
     echo ""
     echo "   Continuing setup without camera support..."
     
-    # Create camera directories anyway
-    mkdir -p /tmp/ai-camera
-    chmod 777 /tmp/ai-camera
-    
     echo "✓ Camera setup completed (camera optional)"
     exit 0
 fi
 
 # Test camera (optional, may fail if camera not connected)
 echo "→ Testing camera..."
-if $CAMERA_CMD -o /tmp/camera-test.jpg --nopreview -t 1000 > /dev/null 2>&1; then
+CAM_TEST=$(mktemp "${TMPDIR:-/tmp}/camera-test-XXXXXX.jpg")
+if "$CAMERA_CMD" -o "$CAM_TEST" --nopreview -t 1000 > /dev/null 2>&1; then
     echo "✓ Camera test successful"
-    rm /tmp/camera-test.jpg
 else
     echo "⚠️  WARNING: Camera test failed!"
     echo "   This is expected if the camera is not yet connected."
     echo "   Make sure to connect the Camera Module 3 before use."
     echo "   Camera functionality will work after connecting and rebooting."
 fi
+rm -f "$CAM_TEST"
 
-# Create camera directories
-mkdir -p /tmp/ai-camera
-chmod 777 /tmp/ai-camera
-
-echo "✓ Camera directories created"
+echo "✓ Camera directory ready: $CAMERA_DIR"
 
 echo ""
 echo "  Camera configuration complete"

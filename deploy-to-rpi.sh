@@ -1,41 +1,65 @@
 #!/bin/bash
 ################################################################################
 # Deploy Updated Setup Scripts to RPi5
-# Usage: ./deploy-to-rpi.sh <RPI_IP> [RPI_USER]
+# Usage: ./deploy-to-rpi.sh [--dry-run] <RPI_IP> [RPI_USER]
 ################################################################################
 
-# Show usage
+set -euo pipefail
+
+DRY_RUN=false
+
 show_usage() {
-    cat << EOF
-Usage: ./deploy-to-rpi.sh <RPI_IP> [RPI_USER]
+    cat << 'EOF'
+Usage: ./deploy-to-rpi.sh [--dry-run] <RPI_IP> [RPI_USER]
+
+Options:
+  --dry-run     Preview rsync changes without modifying the target
+  -h, --help    Show this help message
 
 Arguments:
-  RPI_IP        IP address of the Raspberry Pi 5 (required)
-  RPI_USER      SSH username (default: root)
+  RPI_IP        IP address or hostname of the Raspberry Pi 5 (required)
+  RPI_USER      SSH username (default: pi)
 
 Examples:
   ./deploy-to-rpi.sh 192.0.2.10
   ./deploy-to-rpi.sh 192.0.2.10 pi
-  ./deploy-to-rpi.sh 10.0.0.50 root
+  ./deploy-to-rpi.sh --dry-run 192.0.2.20 admin
 
 EOF
 }
 
-# Parse arguments
-if [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
-    show_usage
-    exit 0
-fi
+POSITIONAL=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run|-n)
+            DRY_RUN=true
+            shift
+            ;;
+        --help|-h)
+            show_usage
+            exit 0
+            ;;
+        -*)
+            echo "ERROR: Unknown option: $1" >&2
+            show_usage
+            exit 1
+            ;;
+        *)
+            POSITIONAL+=("$1")
+            shift
+            ;;
+    esac
+done
 
-if [ -z "$1" ]; then
-    echo "❌ ERROR: IP address is required"
+if [ "${#POSITIONAL[@]}" -lt 1 ]; then
+    echo "ERROR: IP address is required"
     echo ""
     show_usage
     exit 1
 fi
 
-RPI_IP="$1"
-RPI_USER="${2:-root}"
+RPI_IP="${POSITIONAL[0]}"
+RPI_USER="${POSITIONAL[1]:-pi}"
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Determine deployment directory based on user
@@ -49,41 +73,53 @@ echo "==================================="
 echo "Deploying to RPi5: $RPI_IP"
 echo "User: $RPI_USER"
 echo "Target: $DEPLOY_DIR"
+if [ "$DRY_RUN" = true ]; then
+    echo "Mode: DRY RUN (no remote changes)"
+fi
 echo "==================================="
 echo ""
 
 # Check connectivity
-echo "→ Checking connectivity..."
+echo "-> Checking connectivity..."
 if ! ping -c 1 -W 2 "$RPI_IP" &> /dev/null; then
-    echo "❌ ERROR: Cannot reach RPi5 at $RPI_IP"
+    echo "ERROR: Cannot reach RPi5 at $RPI_IP"
     exit 1
 fi
-echo "✓ RPi5 is reachable"
+echo "OK: RPi5 is reachable"
 echo ""
 
-# Deploy updated scripts
-echo "→ Deploying project files to RPi5..."
+# Deploy updated project files
+echo "-> Deploying project files to RPi5..."
 
-# Use rsync to copy entire project structure (excluding git, caches, and tmp files)
-rsync -av --delete \
-    --exclude '.git' \
-    --exclude '.gitignore' \
-    --exclude '__pycache__' \
-    --exclude '*.pyc' \
-    --exclude '*.swp' \
-    --exclude '*~' \
-    --exclude 'deploy-to-rpi.sh' \
-    "$PROJECT_DIR/" "$RPI_USER@$RPI_IP:$DEPLOY_DIR/"
+RSYNC_OPTS=(
+    -av --delete
+    --exclude '.git'
+    --exclude '.gitignore'
+    --exclude '__pycache__'
+    --exclude '*.pyc'
+    --exclude '*.swp'
+    --exclude '*~'
+    --exclude '.pytest_cache'
+    --exclude '.ruff_cache'
+    --exclude 'deploy-to-rpi.sh'
+)
 
-if [ $? -ne 0 ]; then
-    echo "❌ ERROR: Deployment failed"
-    exit 1
+if [ "$DRY_RUN" = true ]; then
+    RSYNC_OPTS+=(--dry-run)
+fi
+
+rsync "${RSYNC_OPTS[@]}" "$PROJECT_DIR/" "$RPI_USER@$RPI_IP:$DEPLOY_DIR/"
+
+if [ "$DRY_RUN" = true ]; then
+    echo ""
+    echo "Dry run complete (no files modified)."
+    exit 0
 fi
 
 # Make all scripts executable
 echo ""
-echo "→ Setting permissions..."
-ssh "$RPI_USER@$RPI_IP" "cd $DEPLOY_DIR && \
+echo "-> Setting permissions..."
+ssh "$RPI_USER@$RPI_IP" "cd '$DEPLOY_DIR' && \
     chmod +x setup.sh && \
     chmod +x scripts/*.sh && \
     chmod +x scripts/lib/*.sh 2>/dev/null || true && \
@@ -94,32 +130,11 @@ ssh "$RPI_USER@$RPI_IP" "cd $DEPLOY_DIR && \
     chmod +x python/*.py 2>/dev/null || true"
 
 echo ""
-echo "✓ Deployment complete!"
+echo "Deployment complete!"
 echo ""
-echo "==================================="
 echo "Next Steps on RPi5:"
-echo "==================================="
-echo ""
-echo "1. SSH into RPi5:"
-echo "   ssh $RPI_USER@$RPI_IP"
-echo ""
-echo "2. Navigate to project:"
-echo "   cd $DEPLOY_DIR"
-echo ""
-echo "3. Test help message:"
-echo "   ./setup.sh --help"
-echo ""
-if [ "$RPI_USER" != "root" ]; then
-    echo "4. Run setup (requires sudo):"
-    echo "   sudo ./setup.sh"
-else
-    echo "4. Test smart mode (should skip completed steps):"
-    echo "   ./setup.sh"
-fi
-echo ""
-echo "5. Test selective execution:"
-echo "   ./setup.sh --step 04"
-echo ""
-echo "6. Test reconfiguration:"
-echo "   ./setup.sh --reconfigure"
+echo "  ssh $RPI_USER@$RPI_IP"
+echo "  cd $DEPLOY_DIR"
+echo "  sudo ./setup.sh --force --step 08"
+echo "  sudo bash scripts-helpers/verify-robot.sh"
 echo ""

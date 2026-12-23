@@ -20,13 +20,15 @@ init_state() {
 # Usage: mark_step_complete "step_name"
 mark_step_complete() {
     local step_name="$1"
-    local timestamp=$(date -Iseconds)
+    local timestamp
+    timestamp=$(date -Iseconds)
     
     init_state
     
     # Use jq if available, otherwise use basic sed
     if command -v jq &> /dev/null; then
-        local temp_file=$(mktemp)
+        local temp_file
+        temp_file=$(mktemp)
         jq --arg step "$step_name" --arg ts "$timestamp" \
             '.[$step] = $ts' "$STATE_FILE" > "$temp_file"
         mv "$temp_file" "$STATE_FILE"
@@ -47,7 +49,8 @@ is_step_complete() {
     fi
     
     if command -v jq &> /dev/null; then
-        local status=$(jq -r --arg step "$step_name" '.[$step] // "null"' "$STATE_FILE")
+        local status
+        status=$(jq -r --arg step "$step_name" '.[$step] // "null"' "$STATE_FILE")
         if [ "$status" != "null" ]; then
             return 0  # Complete
         fi
@@ -67,7 +70,8 @@ get_step_status() {
     fi
     
     if command -v jq &> /dev/null; then
-        local timestamp=$(jq -r --arg step "$step_name" '.[$step] // "not completed"' "$STATE_FILE")
+        local timestamp
+        timestamp=$(jq -r --arg step "$step_name" '.[$step] // "not completed"' "$STATE_FILE")
         echo "$timestamp"
     else
         echo "not completed"

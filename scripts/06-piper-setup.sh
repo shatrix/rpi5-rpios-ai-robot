@@ -100,10 +100,12 @@ echo "✓ Voice models installed"
 
 # Test Piper
 echo "→ Testing Piper TTS..."
-if echo "Test" | /usr/local/bin/piper --model "$VOICES_DIR/default.onnx" --output_file /tmp/piper-test.wav > /dev/null 2>&1; then
+PIPER_TEST=$(mktemp "${TMPDIR:-/tmp}/piper-test-XXXXXX.wav")
+if echo "Test" | /usr/local/bin/piper --model "$VOICES_DIR/default.onnx" --output_file "$PIPER_TEST" > /dev/null 2>&1; then
     echo "✓ Piper test successful"
-    rm /tmp/piper-test.wav
+    rm -f "$PIPER_TEST"
 else
+    rm -f "$PIPER_TEST"
     echo "❌ ERROR: Piper test failed!"
     exit 1
 fi

@@ -5,11 +5,11 @@ Guide for AI agents working on this repo: automated setup and runtime stack for 
 ## 1. Repo Shape & Docs To Read
 - **Source of truth is the repo**, not installed copies on the Pi. Edit repo files, deploy, and reinstall via step `08`.
 - `setup.sh` / `deploy-to-rpi.sh`: Stateful root installer (`scripts/00-..` through `11-..`, state lib `scripts/lib/setup-state.sh`) and rsync deploy helper.
-- `python/`: Runtime daemons (`ai-chatbot.py`, `system_tools.py`, `filler_audio.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`) and `requirements.txt`.
+- `python/`: Runtime daemons (`robot_ipc.py`, `ai-chatbot.py`, `system_tools.py`, `filler_audio.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`) and `requirements.txt`.
 - `qml/`: QtQuick 2.15 robot face (`shatrox-display.qml`, `shatrox-display-start`, `shatrox-touch-monitor`, `shatrox-volume-monitor`).
 - `services/`: 8 systemd unit files + `ollama-override.conf` installed to `/etc/systemd/system/`.
-- `scripts-helpers/`: `speak`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, and deprecated `import-ollama-models.sh`.
-- `config/` & `configs/`: Default `ai-chatbot.ini` and `logrotate-ai-robot`.
+- `scripts-helpers/`: `speak`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, and deprecated `import-ollama-models.sh`.
+- `config/` & `configs/`: Default `ai-chatbot.ini`, `logrotate-ai-robot`, and `tmpfiles-ai-robot.conf`.
 - **Docs:** `README.md` (overview), `docs/HARDWARE_CONNECTIONS.md` (wiring/pinout reference), `VERIFICATION_GUIDE.md` (hands-on test cases and expected log patterns), `models/model-urls.txt`.
 
 ## 2. Hardware & GPIO Pinout Rules
@@ -40,10 +40,12 @@ Target: **RPi 5 (4GB+ RAM, `aarch64`)** + official Active Cooler. GPIO uses **`/
 | `startup-sound.service` | `/usr/local/bin/startup-sound.sh` | Oneshot: sets `Speaker` to 65% and speaks boot greeting |
 
 ### IPC Contracts & Important Paths
-- **`/tmp/ai-chatbot.sock`** (`0666`, plain text, buttons -> chatbot): `START_RECORDING`, `STOP_RECORDING`, `CAMERA_CAPTURE`, `STATUS`, `RESET`.
-- **`/tmp/shatrox-motor-control.sock`** (`0666`, JSON, `system_tools.py` / `test-motors.sh` -> motor): `move_forward`, `move_backward`, `turn_left`, `turn_right`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior` (`stop_only`|`backup`|`backup_and_turn`), `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`.
-- **QML File-Polled IPC** (`XMLHttpRequest` `file://`): `/tmp/shatrox-state.json` (200ms, atomic structured `{state, text, question, answer, event, event_ts, ts}` for speech/expression/Q&A drawer), `/tmp/shatrox-motion.json` (150ms, atomic `{action, obstacle, ts}` from `motor_controller.py` for turn gaze & obstacle reflexes), `/tmp/ai-qa-display.txt` (500ms legacy fallback), `/tmp/shatrox-photo-trigger` + `/tmp/shatrox-latest-photo.jpg` (200ms, 5s viewfinder overlay), `/tmp/shatrox-touch-trigger` (100ms, laugh), `/tmp/shatrox-volume-status` (500ms), `/sys/class/thermal/thermal_zone0/temp` (1000ms), `/tmp/shatrox-display.log`.
-- **System Paths:** `/boot/firmware/config.txt`, `/etc/asound.conf`, `/etc/ai-chatbot/config.ini`, `/etc/logrotate.d/ai-robot`, `/etc/systemd/system/ollama.service.d/override.conf`, `/usr/share/llama-models/{model.gguf,mmproj.gguf}`, `/var/cache/ai-chatbot/fillers/`, `/usr/share/vosk-models/default`, `/usr/share/piper-voices/default.onnx`, `/usr/share/openwakeword-models/`, `/var/lib/rpi5-ai-robot/setup-state.json`.
+- **Runtime IPC Directory (`/run/ai-robot`, `0755 root:root` via `/etc/tmpfiles.d/shatrox-robot.conf`):**
+  - **`/run/ai-robot/ai-chatbot.sock`** (plain text, buttons -> chatbot): `START_RECORDING`, `STOP_RECORDING`, `CAMERA_CAPTURE`, `STATUS`, `RESET`.
+  - **`/run/ai-robot/shatrox-motor-control.sock`** (JSON, `system_tools.py` / `test-motors.sh` -> motor): `move_forward`, `move_backward`, `turn_left`, `turn_right`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior` (`stop_only`|`backup`|`backup_and_turn`), `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`.
+  - **QML File-Polled IPC** (`XMLHttpRequest` `file://`, written via `python/robot_ipc.py` with `flock` + `mkstemp` atomic replace): `/run/ai-robot/state.json` (200ms, versioned `{version, state, text, question, answer, event, event_ts, owner, ts}` for speech/expression/Q&A drawer), `/run/ai-robot/motion.json` (150ms, versioned `{version, action, obstacle, ts}` from `motor_controller.py` for turn gaze & obstacle reflexes), `/run/ai-robot/qa-display.txt` (500ms legacy fallback), `/run/ai-robot/photo-trigger` + `/run/ai-robot/latest-photo.jpg` (200ms, 5s viewfinder overlay), `/run/ai-robot/touch-trigger` (100ms, laugh), `/run/ai-robot/volume-status` (500ms), `/sys/class/thermal/thermal_zone0/temp` (1000ms), `/run/ai-robot/display.log`.
+  - **Work dirs:** `/run/ai-robot/recordings/` (`0750`), `/run/ai-robot/camera/` (`0755`).
+- **System Paths:** `/boot/firmware/config.txt`, `/etc/asound.conf`, `/etc/ai-chatbot/config.ini`, `/etc/tmpfiles.d/shatrox-robot.conf`, `/etc/logrotate.d/ai-robot`, `/etc/systemd/system/ai-chatbot.service.d/backend.conf`, `/etc/systemd/system/ollama.service.d/override.conf`, `/usr/share/llama-models/{model.gguf,mmproj.gguf}`, `/var/cache/ai-chatbot/fillers/`, `/usr/share/vosk-models/default`, `/usr/share/piper-voices/default.onnx`, `/usr/share/openwakeword-models/`, `/var/lib/rpi5-ai-robot/setup-state.json`.
 
 ### Runtime Pipelines
 - **Voice & AI (`ai-chatbot.py` + `system_tools.py`):**
@@ -64,26 +66,32 @@ Target: **RPi 5 (4GB+ RAM, `aarch64`)** + official Active Cooler. GPIO uses **`/
 - **Options (`./setup.sh --help` is authoritative):** smart mode skips steps in `setup-state.json` (needs `jq`); `--step N` / `--from-step N`; `--reconfigure`; `--reset-state`; `--force` resets step state **only** when used without `--step` or `--from-step`.
 
 ## 5. Known Code-vs-Config Traps
-1. **`motor_controller.py` ignores `/etc/motor-control/config.ini`:** `11-motor-setup.sh` writes a reference copy there, but `motor_controller.py` uses module-level constants for pins, thresholds, and calibration.
+1. **`motor_controller.py` optional `/etc/motor-control/config.ini`:** `motor_controller.py` reads optional `[sensors] obstacle_distance_cm`, `[motors] default_speed`, and `[avoidance] behavior` overrides from `/etc/motor-control/config.ini`, falling back to verified calibrated module constants (`MIN_MOTOR_THRESHOLD=60`, `LEFT_SPEED_COMPENSATION=1.2`, `MECANUM_TURN_DURATION_90DEG=0.65`, pins).
 2. **Python 3.13 + `openwakeword`:** Install `openwakeword>=0.6.0` with `--no-deps` on Python 3.13 / `aarch64` so it uses `onnxruntime` without trying to build `tflite-runtime`.
 3. **Runtime quirks:** ADS7846 touch pen-down is unreliable, hence `shatrox-touch-monitor` polls `/proc/interrupts`; on 4GB RPi 5, keep `[llm] think = false` and `keep_alive = -1` so `qwen3.5` does not stall on thinking tokens or cold reloads.
 
 ## 6. Verification & Debugging
-No centralized test runner exists; verify locally and with targeted Pi checks (`VERIFICATION_GUIDE.md`):
+Automated unit, contract, and mocked-E2E tests live in `tests/` (configured in `pyproject.toml`, gated by `.github/workflows/ci.yml`), plus on-device live verification in `scripts-helpers/verify-robot.sh`:
 ```bash
-# Local syntax checks
-python3 -m py_compile python/ai-chatbot.py python/system_tools.py python/shatrox-buttons.py python/motor_controller.py python/WavesharePCA9685.py
-bash -n setup.sh deploy-to-rpi.sh scripts/*.sh scripts/lib/*.sh scripts-helpers/*.sh
+# Local automated checks (runs without Pi hardware)
+pytest -v
+python3 -m py_compile python/*.py
+bash -n setup.sh deploy-to-rpi.sh scripts/*.sh scripts/lib/*.sh scripts-helpers/*.sh scripts-helpers/speak qml/shatrox-display-start qml/shatrox-touch-monitor qml/shatrox-volume-monitor
 
-# On RPi 5
-sudo systemctl status ollama ai-chatbot shatrox-buttons shatrox-display shatrox-touch-monitor shatrox-volume-monitor shatrox-motor-control
+# On RPi 5 (full live health, hardware bus, IPC, and SLA smoke suite)
+sudo bash scripts-helpers/verify-robot.sh           # Desk-safe (no motor motion)
+sudo bash scripts-helpers/verify-robot.sh --with-motion
+
+# Targeted Pi checks
+sudo systemctl status llama-server ai-chatbot shatrox-buttons shatrox-display shatrox-touch-monitor shatrox-volume-monitor shatrox-motor-control
 sudo journalctl -u <service> -f
 sudo i2cdetect -y 1                 # Expect PCA9685 at 0x40
-gpioinfo gpiochip4                  # Verify button & ultrasonic lines
-cat /tmp/ai-qa-display.txt          # Check for stuck LISTENING state
+gpioinfo -c gpiochip4               # Verify shatrox-buttons & motor-sensor lines
+cat /run/ai-robot/state.json        # Check structured display state
+cat /run/ai-robot/motion.json       # Check motor & obstacle reflex state
 sudo bash scripts-helpers/test-motors.sh
 ```
-Logs: `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/var/log/rpi5-ai-robot-setup.log`, `/tmp/shatrox-display.log`.
+Logs: `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/var/log/rpi5-ai-robot-setup.log`, `/run/ai-robot/display.log`.
 
 ## 7. Core Rules, Git & Communication
 - **Verify first:** Read files before claiming facts. Do not infer behavior from names or README alone.

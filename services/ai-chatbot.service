@@ -1,7 +1,7 @@
 [Unit]
 Description=AI Chatbot Orchestration Service
 After=network.target llama-server.service ollama.service
-Wants=llama-server.service network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple

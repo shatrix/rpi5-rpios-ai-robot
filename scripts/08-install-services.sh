@@ -27,8 +27,9 @@ smart_install() {
     fi
     
     # Compare checksums
-    local src_sum=$(md5sum "$source" | awk '{print $1}')
-    local dst_sum=$(md5sum "$dest" | awk '{print $1}')
+    local src_sum dst_sum
+    src_sum=$(md5sum "$source" | awk '{print $1}')
+    dst_sum=$(md5sum "$dest" | awk '{print $1}')
     
     if [ "$src_sum" != "$dst_sum" ]; then
         install -m "$mode" "$source" "$dest"
@@ -60,6 +61,7 @@ fi
 
 # Install Python scripts
 echo "→ Installing Python service scripts..."
+smart_install 0755 "$SCRIPT_DIR/python/robot_ipc.py" /usr/local/bin/robot_ipc.py
 smart_install 0755 "$SCRIPT_DIR/python/ai-chatbot.py" /usr/local/bin/ai-chatbot.py
 smart_install 0644 "$SCRIPT_DIR/python/system_tools.py" /usr/local/bin/system_tools.py
 smart_install 0644 "$SCRIPT_DIR/python/filler_audio.py" /usr/local/bin/filler_audio.py
@@ -96,15 +98,35 @@ smart_install 0755 "$SCRIPT_DIR/qml/shatrox-volume-monitor" /usr/local/bin/shatr
 
 echo "✓ QML app installed"
 
-# Install configuration
+# Install or idempotently migrate configuration (adds missing sections/keys without overwriting user settings)
 echo "→ Installing AI chatbot configuration..."
 mkdir -p /etc/ai-chatbot
-# Only install default config if it doesn't exist
 if [ ! -f /etc/ai-chatbot/config.ini ]; then
     smart_install 0644 "$SCRIPT_DIR/config/ai-chatbot.ini" /etc/ai-chatbot/config.ini
     echo "  ✓ Default configuration installed"
 else
-    echo "  ⊘ Configuration already exists, skipping..."
+    python3 - "$SCRIPT_DIR/config/ai-chatbot.ini" /etc/ai-chatbot/config.ini << 'PYEOF'
+import configparser, sys
+default_path, target_path = sys.argv[1], sys.argv[2]
+default_cfg = configparser.ConfigParser()
+default_cfg.read(default_path)
+target_cfg = configparser.ConfigParser()
+target_cfg.read(target_path)
+added = []
+for sec in default_cfg.sections():
+    if not target_cfg.has_section(sec):
+        target_cfg.add_section(sec)
+    for k, v in default_cfg.items(sec):
+        if not target_cfg.has_option(sec, k):
+            target_cfg.set(sec, k, v)
+            added.append(f"{sec}.{k}")
+if added:
+    with open(target_path, "w") as f:
+        target_cfg.write(f)
+    print(f"  ✓ Migrated config keys: {', '.join(added)}")
+else:
+    print("  ⊘ Configuration already up to date")
+PYEOF
 fi
 
 echo "✓ Configuration checked"
@@ -127,15 +149,28 @@ if [ -f "${SCRIPT_DIR}/services/ollama-override.conf" ]; then
 fi
 
 # Reload systemd and enable services for the configured backend
-echo "→ Enabling services..."
-systemctl daemon-reload
-LLM_BACKEND=$(awk -F'=' '/^[[:space:]]*backend[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}' /etc/ai-chatbot/config.ini 2>/dev/null || true)
+echo "→ Configuring backend dependency drop-in and enabling services..."
+LLM_BACKEND=$(awk -F'=' '/^\[llm\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*backend[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}' /etc/ai-chatbot/config.ini 2>/dev/null || true)
 LLM_BACKEND=${LLM_BACKEND:-llamacpp}
+OLLAMA_HOST=$(awk -F'=' '/^\[ollama\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*ollama_host[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}' /etc/ai-chatbot/config.ini 2>/dev/null || true)
+OLLAMA_HOST=${OLLAMA_HOST:-local}
+
+mkdir -p /etc/systemd/system/ai-chatbot.service.d
 if [ "$LLM_BACKEND" = "llamacpp" ]; then
+    printf '[Unit]\nWants=llama-server.service\n' > /etc/systemd/system/ai-chatbot.service.d/backend.conf
+    chmod 644 /etc/systemd/system/ai-chatbot.service.d/backend.conf
+    systemctl daemon-reload
     systemctl enable llama-server.service
-else
+elif [ "$OLLAMA_HOST" = "local" ]; then
+    printf '[Unit]\nWants=ollama.service\n' > /etc/systemd/system/ai-chatbot.service.d/backend.conf
+    chmod 644 /etc/systemd/system/ai-chatbot.service.d/backend.conf
+    systemctl daemon-reload
     systemctl disable llama-server.service 2>/dev/null || true
     systemctl enable ollama.service 2>/dev/null || true
+else
+    rm -f /etc/systemd/system/ai-chatbot.service.d/backend.conf
+    systemctl daemon-reload
+    systemctl disable llama-server.service 2>/dev/null || true
 fi
 systemctl enable ai-chatbot.service
 systemctl enable shatrox-buttons.service
@@ -147,19 +182,21 @@ systemctl enable shatrox-motor-control.service
 
 echo "✓ Services enabled"
 
-# Create log file and required directories
+# Create runtime IPC directory (/run/ai-robot via tmpfiles.d) and log files
 echo "→ Creating runtime directories..."
-mkdir -p /tmp/ai-recordings
-mkdir -p /tmp/ai-camera
-mkdir -p /var/cache/ai-chatbot/fillers
-chmod 777 /tmp/ai-recordings /tmp/ai-camera
-chmod 755 /var/cache/ai-chatbot/fillers
+if [ -f "$SCRIPT_DIR/configs/tmpfiles-ai-robot.conf" ]; then
+    smart_install 644 "$SCRIPT_DIR/configs/tmpfiles-ai-robot.conf" /etc/tmpfiles.d/shatrox-robot.conf
+    systemd-tmpfiles --create /etc/tmpfiles.d/shatrox-robot.conf 2>/dev/null || true
+fi
+mkdir -p /run/ai-robot/recordings /run/ai-robot/camera /var/cache/ai-chatbot/fillers
+chmod 755 /run/ai-robot /run/ai-robot/camera /var/cache/ai-chatbot/fillers
+chmod 750 /run/ai-robot/recordings
 
-touch /tmp/shatrox-display.log
-chmod 666 /tmp/shatrox-display.log
+touch /run/ai-robot/display.log
+chmod 644 /run/ai-robot/display.log
 
 touch /var/log/robot-ai.log /var/log/shatrox-motor.log
-chmod 666 /var/log/robot-ai.log /var/log/shatrox-motor.log
+chmod 644 /var/log/robot-ai.log /var/log/shatrox-motor.log
 
 echo "✓ Runtime directories created"
 

@@ -3,7 +3,9 @@
 # Since pen_down doesn't work but IRQs fire, we monitor /proc/interrupts
 # FIXED: Added threshold to filter out spurious noise interrupts
 
-TRIGGER_FILE="/tmp/shatrox-touch-trigger"
+RUNTIME_DIR="/run/ai-robot"
+mkdir -p "$RUNTIME_DIR"
+TRIGGER_FILE="$RUNTIME_DIR/touch-trigger"
 LAST_COUNT=0
 LAST_TRIGGER_TIME=0
 # Minimum interrupt change to consider as a real touch (filters noise)

@@ -11,34 +11,33 @@
 
 **Logs to check:**
 ```bash
-ssh shatrix@192.168.2.134
+ssh <USER>@<RPI_IP>
 sudo journalctl -u ai-chatbot -f | grep -i camera
 ```
 Should show: "Camera command - executing directly (no LLM needed)"
 
 ---
 
-## Test 2: Time/Date Commands (Should Use AI for Typo Fixing)
+## Test 2: Time/Date Commands (Instant Direct Execution)
 
 **Try these variations:**
 
 ### Test 2a: Correct pronunciation
-- "Hey Jarvis" → "what time is it"
-- Expected: Works normally
+- "Hey Jarvis" -> "what time is it"
+- Expected: Instant response (< 0.5s, no LLM call needed)
 
-### Test 2b: Typos/variations  
-- "Hey Jarvis" → "what's the time"
-- "Hey Jarvis" → "tell me the date"
+### Test 2b: Variations
+- "Hey Jarvis" -> "what's the time"
+- "Hey Jarvis" -> "tell me the date"
 
 **Expected:**
-- Should work even with variations
-- Slight delay (~2-3 seconds) for LLM processing is normal
+- Handled directly by Stage-1 command router (`TIME_COMMAND` / `DATE_COMMAND`) without invoking the LLM.
 
 **Logs to check:**
 ```bash
 sudo journalctl -u ai-chatbot -f | grep -E "TIME_COMMAND|DATE_COMMAND"
 ```
-Should show: "Command category detected: TIME_COMMAND (needs LLM parsing)"
+Should show: "Command category detected: TIME_COMMAND" followed by direct tool execution.
 
 ---
 
@@ -102,7 +101,7 @@ Should show: "No speech detected" followed by state returning to wake_listening
 Run this on the RPI5 to monitor all activities:
 
 ```bash
-ssh shatrix@192.168.2.134
+ssh <USER>@<RPI_IP>
 sudo journalctl -u ai-chatbot -f --no-pager | grep --line-buffered -E "CAMERA|TIME_COMMAND|DATE_COMMAND|VOLUME|executing directly|needs LLM|No speech"
 ```
 
@@ -118,11 +117,9 @@ Command category detected: CAMERA_COMMAND
 Camera command - executing directly (no LLM needed)
 ```
 
-### Time/Date (LLM processing):
+### Time/Date (Direct execution):
 ```
-Command category detected: TIME_COMMAND (needs LLM parsing)
-AI parsed 1 tool call(s)
-Executing: get_current_time({})
+Command category detected: TIME_COMMAND
 ```
 
 ### Volume (LLM fixing typos):
@@ -146,7 +143,7 @@ State transition: transcribing -> wake_listening
 | Test | What to Say | Expected Result |
 |------|-------------|-----------------|
 | Camera | "take a picture" | Instant (<0.5s) |
-| Time | "what time is it" | LLM processes (~2s) |
+| Time | "what time is it" | Instant (<0.5s, direct) |
 | Volume + typo | "set volume too fifty" | Works, sets to 50% |
 | Mic cleanup | Silent for 10s | Mic icon clears |
 
@@ -154,17 +151,17 @@ State transition: transcribing -> wake_listening
 
 ## Current Status Check
 
-Right now, check if mic indicator is stuck:
+Right now, check the current structured display state:
 ```bash
-ssh shatrix@192.168.2.134
-cat /tmp/ai-qa-display.txt
+ssh <USER>@<RPI_IP>
+cat /run/ai-robot/state.json
 ```
 
-- If output is empty → Display should be clear ✓
-- If output shows mic ASCII art → Indicator is stuck ✗
+- If `state` is `wake_listening` or `idle` -> Display is idle
+- If `state` is stuck in `listening` -> Restart chatbot
 
 To manually clear (if needed):
 ```bash
-ssh shatrix@192.168.2.134
+ssh <USER>@<RPI_IP>
 sudo systemctl restart ai-chatbot
 ```

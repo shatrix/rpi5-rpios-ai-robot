@@ -12,7 +12,9 @@ import os
 import sys
 import json
 import signal
-from typing import Optional, Dict
+import configparser
+from typing import Dict
+import robot_ipc
 
 # GPIO for ultrasonic sensor (3.3V compatible HC-SR04-P)
 try:
@@ -84,12 +86,24 @@ MIN_MOTOR_THRESHOLD = 60  # Minimum PWM to overcome motor stall voltage
 # Increase left motor speed by this factor to drive straight
 LEFT_SPEED_COMPENSATION = 1.2  # 20% boost to left motors
 
-# Unix socket for external control
-MOTOR_SOCKET = "/tmp/shatrox-motor-control.sock"
-MOTION_STATE_FILE = "/tmp/shatrox-motion.json"
+# Unix socket and IPC state paths (under /run/ai-robot)
+MOTOR_SOCKET = robot_ipc.MOTOR_SOCKET
+MOTION_STATE_FILE = robot_ipc.MOTION_FILE
+MOTOR_CONFIG_FILE = "/etc/motor-control/config.ini"
 
 # Logging
 LOG_FILE = "/var/log/shatrox-motor.log"
+
+
+def _load_optional_motor_config(config_path=MOTOR_CONFIG_FILE):
+    """Load optional overrides from /etc/motor-control/config.ini if present."""
+    cfg = configparser.ConfigParser()
+    if os.path.exists(config_path):
+        try:
+            cfg.read(config_path)
+        except Exception:
+            pass
+    return cfg
 
 
 # ============================================================================
@@ -108,12 +122,19 @@ class MotorController:
         self.obstacle_detected = False
         self.obstacle_left = False   # Left sensor detected obstacle
         self.obstacle_right = False  # Right sensor detected obstacle
-        self.current_speed = DEFAULT_SPEED
+        # Optional INI overrides (falls back to verified calibrated module constants)
+        motor_cfg = _load_optional_motor_config(MOTOR_CONFIG_FILE)
+        self.obstacle_distance_cm = motor_cfg.getfloat("sensors", "obstacle_distance_cm", fallback=OBSTACLE_DISTANCE_CM)
+        self.default_speed = motor_cfg.getint("motors", "default_speed", fallback=DEFAULT_SPEED)
+        self.current_speed = self.default_speed
         self.sensor_thread = None
         self.socket_thread = None
         
         # Obstacle avoidance settings
-        self.obstacle_behavior = OBSTACLE_BEHAVIOR_AVOID  # Default: full avoidance
+        cfg_behavior = motor_cfg.get("avoidance", "behavior", fallback=OBSTACLE_BEHAVIOR_AVOID).strip()
+        if cfg_behavior not in (OBSTACLE_BEHAVIOR_STOP, OBSTACLE_BEHAVIOR_BACKUP, OBSTACLE_BEHAVIOR_AVOID):
+            cfg_behavior = OBSTACLE_BEHAVIOR_AVOID
+        self.obstacle_behavior = cfg_behavior
         self.is_moving_forward = False  # Track if actively moving forward
         self.avoidance_in_progress = False  # Prevent re-triggering during avoidance
         self.explore_mode = False  # When True, auto-resume forward after obstacle avoidance
@@ -201,7 +222,7 @@ class MotorController:
     
     
     def _write_motion_state(self, action=None, obstacle=None, force=False):
-        """Atomically publish current motion and obstacle state for QML face reflexes."""
+        """Atomically publish current motion and obstacle state via shared robot_ipc."""
         with self._motion_lock:
             new_action = self._motion_action if action is None else action
             new_obstacle = self._motion_obstacle if obstacle is None else obstacle
@@ -209,19 +230,15 @@ class MotorController:
                 return
             self._motion_action = new_action
             self._motion_obstacle = new_obstacle
-            payload = {
-                "action": new_action,
-                "obstacle": new_obstacle,
-                "ts": time.time(),
-            }
-        try:
-            tmp_path = f"{MOTION_STATE_FILE}.tmp"
-            with open(tmp_path, 'w') as f:
-                json.dump(payload, f)
-            os.chmod(tmp_path, 0o666)
-            os.replace(tmp_path, MOTION_STATE_FILE)
-        except Exception:
-            pass
+            try:
+                robot_ipc.update_motion_state(
+                    action=new_action,
+                    obstacle=new_obstacle,
+                    force=force,
+                    motion_file=MOTION_STATE_FILE,
+                )
+            except Exception:
+                pass
 
     def log(self, message: str, level: str = "INFO"):
         """Write to log file and stdout"""
@@ -352,8 +369,9 @@ class MotorController:
                 self.last_distance_right = right_distance
                 
                 # Require OBSTACLE_CONFIRM_COUNT consecutive hits per sensor to reject stray echoes
-                left_hits = (left_hits + 1) if left_distance < OBSTACLE_DISTANCE_CM else 0
-                right_hits = (right_hits + 1) if right_distance < OBSTACLE_DISTANCE_CM else 0
+                threshold = getattr(self, "obstacle_distance_cm", OBSTACLE_DISTANCE_CM)
+                left_hits = (left_hits + 1) if left_distance < threshold else 0
+                right_hits = (right_hits + 1) if right_distance < threshold else 0
                 left_obstacle = left_hits >= OBSTACLE_CONFIRM_COUNT
                 right_obstacle = right_hits >= OBSTACLE_CONFIRM_COUNT
                 any_obstacle = left_obstacle or right_obstacle
@@ -845,12 +863,13 @@ class MotorController:
         """Background thread for Unix socket server"""
         
         # Remove old socket if exists
+        os.makedirs(os.path.dirname(MOTOR_SOCKET) or ".", mode=0o755, exist_ok=True)
         if os.path.exists(MOTOR_SOCKET):
             os.remove(MOTOR_SOCKET)
         
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.bind(MOTOR_SOCKET)
-        os.chmod(MOTOR_SOCKET, 0o666)  # Allow all users
+        os.chmod(MOTOR_SOCKET, 0o660)
         sock.listen(5)
         
         self.log(f"Socket server listening on {MOTOR_SOCKET}")

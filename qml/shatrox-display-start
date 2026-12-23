@@ -4,11 +4,14 @@
 # Starts the QML-based AI display on EGLFS
 ################################################################################
 
-LOG_FILE="/tmp/shatrox-display.log"
+RUNTIME_DIR="/run/ai-robot"
+mkdir -p "$RUNTIME_DIR"
+chmod 755 "$RUNTIME_DIR"
+LOG_FILE="$RUNTIME_DIR/display.log"
 
-# Ensure log file exists with proper permissions
+# Ensure log file exists with safe permissions
 touch "$LOG_FILE"
-chmod 666 "$LOG_FILE"
+chmod 644 "$LOG_FILE"
 chown root:root "$LOG_FILE"
 
 # Clear old content on startup (optional)

@@ -20,7 +20,7 @@ ApplicationWindow {
     readonly property color colTextMuted: "#9C9486"
     readonly property color colDrawerBg: "#0E0D0A"
 
-    // Channel 1: Speech / Interaction / Expression (/tmp/shatrox-state.json)
+    // Channel 1: Speech / Interaction / Expression (/run/ai-robot/state.json)
     property string rawState: "wake_listening"
     property string statusText: ""
     property string currentQuestion: ""
@@ -28,7 +28,7 @@ ApplicationWindow {
     property bool hasStateJson: false
     property real lastEventTs: 0
 
-    // Channel 2: Motion & Obstacle Reflexes (/tmp/shatrox-motion.json)
+    // Channel 2: Motion & Obstacle Reflexes (/run/ai-robot/motion.json)
     property string motionAction: "stopped"
     property string motionObstacle: "none"
     property bool obstacleAlertActive: false
@@ -1130,14 +1130,14 @@ ApplicationWindow {
     // IPC MONITORS
     // ============================================================
 
-    // Channel 1: Structured robot state (/tmp/shatrox-state.json)
+    // Channel 1: Structured robot state (/run/ai-robot/state.json)
     Timer {
         id: stateMonitor
         interval: 200
         running: true
         repeat: true
 
-        property string stateFile: "/tmp/shatrox-state.json"
+        property string stateFile: "/run/ai-robot/state.json"
         property string lastRaw: ""
 
         onTriggered: {
@@ -1162,14 +1162,14 @@ ApplicationWindow {
         }
     }
 
-    // Channel 2: Motor motion & obstacle reflex state (/tmp/shatrox-motion.json)
+    // Channel 2: Motor motion & obstacle reflex state (/run/ai-robot/motion.json)
     Timer {
         id: motionMonitor
         interval: 150
         running: true
         repeat: true
 
-        property string motionFile: "/tmp/shatrox-motion.json"
+        property string motionFile: "/run/ai-robot/motion.json"
         property string lastRaw: ""
         property bool initialized: false
 
@@ -1206,14 +1206,14 @@ ApplicationWindow {
         }
     }
 
-    // Legacy fallback monitor (/tmp/ai-qa-display.txt) if state JSON is absent
+    // Legacy fallback monitor (/run/ai-robot/qa-display.txt) if state JSON is absent
     Timer {
         id: legacyQaMonitor
         interval: 500
         running: true
         repeat: true
 
-        property string qaFile: "/tmp/ai-qa-display.txt"
+        property string qaFile: "/run/ai-robot/qa-display.txt"
         property string lastContent: ""
 
         onTriggered: {
@@ -1240,7 +1240,7 @@ ApplicationWindow {
         running: true
         repeat: true
 
-        property string touchFile: "/tmp/shatrox-touch-trigger"
+        property string touchFile: "/run/ai-robot/touch-trigger"
         property string lastTouch: ""
 
         onTriggered: {
@@ -1260,9 +1260,9 @@ ApplicationWindow {
         running: true
         repeat: true
 
-        property string triggerFile: "/tmp/shatrox-photo-trigger"
+        property string triggerFile: "/run/ai-robot/photo-trigger"
         property string lastTrigger: ""
-        property string photoFile: "/tmp/shatrox-latest-photo.jpg"
+        property string photoFile: "/run/ai-robot/latest-photo.jpg"
 
         onTriggered: {
             var trigger = fileReader.readFile(triggerFile)
@@ -1323,7 +1323,7 @@ ApplicationWindow {
         property real volumePercent: 0.0
         property bool initialized: false
         property string volumeColor: "#8E8472"
-        property string volumeFile: "/tmp/shatrox-volume-status"
+        property string volumeFile: "/run/ai-robot/volume-status"
 
         function updateColor() {
             if (volumePercent <= 85) {

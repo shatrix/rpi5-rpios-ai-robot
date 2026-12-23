@@ -18,16 +18,34 @@ if [ "$LLM_BACKEND" = "llamacpp" ]; then
     HF_BASE="https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main"
     MODEL_FILE="Qwen3.5-0.8B-UD-Q4_K_XL.gguf"
     MMPROJ_FILE="mmproj-F16.gguf"
+    MODEL_SHA256="3177ebd67afe4438374da19e690bc1b98756f7e0fea9240e1be404336156a7b5"
+    MMPROJ_SHA256="56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453"
 
     mkdir -p "$MODEL_DIR"
 
+    verify_sha256() {
+        local file="$1"
+        local expected="$2"
+        local actual
+        actual=$(sha256sum "$file" | awk '{print $1}')
+        if [ "$actual" != "$expected" ]; then
+            echo "ERROR: SHA-256 mismatch for $file"
+            echo "  expected: $expected"
+            echo "  actual:   $actual"
+            return 1
+        fi
+        return 0
+    }
+
     for f in "$MODEL_FILE" "$MMPROJ_FILE"; do
         DEST="$MODEL_DIR/$f"
-        if [ -s "$DEST" ]; then
-            echo "Already downloaded: $DEST"
+        EXPECTED_SHA=$( [ "$f" = "$MODEL_FILE" ] && echo "$MODEL_SHA256" || echo "$MMPROJ_SHA256" )
+        if [ -s "$DEST" ] && verify_sha256 "$DEST" "$EXPECTED_SHA"; then
+            echo "Already downloaded & verified: $DEST"
         else
             echo "-> Downloading $f (~$( [ "$f" = "$MODEL_FILE" ] && echo "533MB" || echo "196MB" ))..."
             curl -fL --retry 3 -C - --progress-bar -o "${DEST}.part" "${HF_BASE}/${f}"
+            verify_sha256 "${DEST}.part" "$EXPECTED_SHA"
             mv "${DEST}.part" "$DEST"
         fi
     done

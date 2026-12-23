@@ -1,60 +1,496 @@
-# RPi 5 AI Robot Setup for Raspberry Pi OS
+# SHATROX AI Robot
 
-![RPi 5 AI Robot](images/hardware/rpi5-robot-full.jpg)
+**A fully offline, voice-first AI robot platform for Raspberry Pi 5.**
 
-> 🖨️ **3D Printable Parts:** SCAD scripts, STL files, and a full 3MF project for all 3D printed parts are available at [shatrix/rpi5_robot_openscad](https://github.com/shatrix/rpi5_robot_openscad)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![CI](https://github.com/shatrix/rpi5-rpios-ai-robot/actions/workflows/ci.yml/badge.svg)](https://github.com/shatrix/rpi5-rpios-ai-robot/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![Platform](https://img.shields.io/badge/Platform-Raspberry%20Pi%205-C51A4A?logo=raspberrypi&logoColor=white)
+![Inference](https://img.shields.io/badge/Inference-llama.cpp%20%2B%20Qwen3.5--0.8B-111111)
 
-Automated setup to replicate a Yocto-based AI robot system on Raspberry Pi OS (Debian 13).
+SHATROX turns a Raspberry Pi 5 into a self-contained robot with natural voice interaction, on-device multimodal vision, an expressive touch display, and autonomous mobility. Everything - speech recognition, LLM reasoning, vision, text-to-speech, display UI, and motor control - runs locally without cloud services.
 
-## Hardware Requirements
+The repository includes a stateful installer, systemd services, hardware wiring references, automated tests, CI checks, and an on-device verification suite so the robot can be reproduced and maintained reliably.
 
-- **Board:** Raspberry Pi 5 (4GB RAM minimum)
-- **Display:** 3.5" SPI Touch Display (piscreen compatible)
-- **Camera:** Raspberry Pi Camera Module 3 (IMX708)
-- **Audio:** USB Microphone and Speakers
-- **Buttons:** 8x GPIO buttons (K1-K8) on GPIO pins: 5, 6, 13, 19, 26
-- **Motor Control:** Waveshare Motor Driver HAT (I2C, PCA9685 PWM, TB6612FNG H-bridge)
-- **Motors:** 4x DC geared motors with 48mm Mecanum wheels (paired: 2 left, 2 right) powered by 7.2V battery
-- **Sensors:** 2x HC-SR04-P ultrasonic sensors (3.3V) - Left: GPIO 22/23, Right: GPIO 16/12
-- **Storage:** 16GB+ SD card or NVMe SSD (32GB+ recommended for models)
-- **Cooling:** Official RPi 5 Active Cooler (recommended)
+[Hardware Connections Guide](docs/HARDWARE_CONNECTIONS.md) | [Verification Guide](VERIFICATION_GUIDE.md) | [3D Printable Parts](https://github.com/shatrix/rpi5_robot_openscad) | [Contributor and Agent Notes](AGENTS.md)
 
-> 📘 **[Hardware Connections Guide](docs/HARDWARE_CONNECTIONS.md)** - Complete wiring reference with GPIO pinouts, diagrams, and parts list.
+---
 
-## Features
+## Table of Contents
 
-- **Wake Word:** Hands-free activation with "Hey Jarvis" (OpenWakeWord)
-- **Smart Voice Detection (VAD):** Automatically detects end of speech for natural conversation (no push-to-talk needed)
-- **Voice Chat:** 
-  - Hands-free: "Hey Jarvis" -> Speak command -> Auto-stop
-  - Manual: Hold K1 button -> Speak -> Release
-- **AI Voice Commands:** Natural language system control
-  - Volume control: "set volume to 50%", "change volume too seventy"
-  - Time/Date queries: "what time is it?", "what's the date?"
-  - Camera trigger: "take a picture"
-  - System control: "shutdown system"
-  - **Motor control:** "go forward", "move backward", "turn left", "turn right", "stop"
-  - **Explore mode:** "explore" - autonomous roaming with obstacle avoidance (say "stop" to end)
-  - **Distance query:** "how far is the obstacle?"
-  - **Vision navigation (interruptible with "stop" or K1):** "find my phone", "look for the cat", "come here", "follow me"
-- **Camera Vision:** Press K3 to capture and describe what the camera sees
-  - **Photo Overlay:** Captured images display on-screen for 5 seconds with fade animations
-- **Motor Control:** Autonomous movement with obstacle detection
-  - **4 DC Motors:** Tank-style differential drive (left/right channels)
-  - **Dual Ultrasonic Sensors:** Left + Right 3.3V HC-SR04-P (20cm safety distance)
-  - **Smart Avoidance:** Turns away from obstacle side (left obstacle -> turn right)
-  - **Explore Mode:** Continuous movement with automatic obstacle avoidance
-  - **Voice Control:** Natural language motor commands via AI chatbot
-  - **Movement Commands:** Forward, backward, turn left, turn right via socket API
-- **Text-to-Speech:** Natural-sounding Piper neural TTS
-- **Speech Recognition:** Offline VOSK ASR (no internet required after setup)
-- **LLM (Offline-First):** Native-compiled **`llama.cpp` (`llama-server`)** built for RPi 5 Cortex-A76 (`-DGGML_NATIVE=ON -DGGML_CPU_KLEIDIAI=ON -DGGML_LTO=ON`) running **`Qwen3.5-0.8B-UD-Q4_K_XL.gguf`** + **`mmproj-F16.gguf`** (~729 MB on disk, ~1.43 GB RSS, always pinned in RAM on boot, thinking disabled)
-  - **Fully Offline Default:** Single multimodal model handles chat (~3.3s @ ~13.4 t/s), tool calling (~5.4s), camera description (~5.4s at 336x252), and vision search (~3.2s/frame at 280x210) on a 4 GB RPi 5
-  - **Optional Ollama Backend:** Switch `[llm] backend = ollama` (local `qwen3.5:0.8b-q8_0` or optional LAN GPU server with automatic local fallback)
-  - **Smart Command Optimization:** Zero-parameter commands (camera, stop, explore, time, date, distance) execute instantly without LLM delay; parameterized commands scope tool schemas to the matched category
-- **Robot Face GUI:** QML-based display with animated eyes, CPU temp, volume badge, touch interaction, camera photo overlay
+- [Highlights](#highlights)
+- [Quick Start](#quick-start)
+- [Hardware](#hardware)
+- [Capabilities](#capabilities)
+- [Architecture](#architecture)
+- [Controls and Voice Commands](#controls-and-voice-commands)
+- [Setup and Deployment](#setup-and-deployment)
+- [Configuration](#configuration)
+- [Motor Control](#motor-control)
+- [Testing and Verification](#testing-and-verification)
+- [Hardware Gallery](#hardware-gallery)
+- [Repository Layout](#repository-layout)
+- [Troubleshooting](#troubleshooting)
+- [Known Issues](#known-issues)
+- [Upgrading VOSK](#upgrading-vosk)
+- [License and Credits](#license-and-credits)
 
-## Hardware Photos
+---
+
+## Highlights
+
+| Area | What SHATROX delivers |
+|------|------------------------|
+| **Offline AI** | Native `llama.cpp` (`llama-server`) running `Qwen3.5-0.8B-UD-Q4_K_XL` + `mmproj-F16` for text, tool calling, and vision on Raspberry Pi 5 |
+| **Voice Interface** | OpenWakeWord wake phrase ("Hey Jarvis"), Silero VAD end-of-speech detection, offline VOSK ASR, and Piper neural TTS |
+| **Vision** | Camera Module 3 image descriptions plus interruptible object search and person approach loops |
+| **Robot Face** | QtQuick 2.15 "Tactile Amber" 480x320 UI with reactive eyes, expressions, Q&A drawer, camera viewfinder, thermal and volume HUD |
+| **Mobility** | Waveshare Motor HAT (PCA9685 + TB6612FNG), dual 3.3V HC-SR04-P ultrasonic sensors, obstacle avoidance, and explore mode |
+| **Reliability** | Atomic `/run/ai-robot` IPC, systemd services, backend-aware configuration, startup model preload, filler audio, and watchdog recovery |
+| **Quality Gates** | Pytest unit/contract/mocked-E2E suite, GitHub Actions CI, privacy/EXIF checks, and live Raspberry Pi verification script |
+
+---
+
+## Quick Start
+
+### 1. Prepare Raspberry Pi OS
+
+Flash **Raspberry Pi OS 64-bit** (Debian 13 Trixie or Bookworm) to an SD card or NVMe SSD and boot the Pi 5 with the robot hardware connected.
+
+### 2. Deploy the Repository
+
+From your computer (recommended):
+
+```bash
+./deploy-to-rpi.sh --dry-run <RPI_IP> [username]   # Preview changes
+./deploy-to-rpi.sh <RPI_IP> [username]             # Deploy to /home/<user>/rpi5-rpios-ai-robot
+```
+
+The default SSH user is `pi`; pass a different username when needed.
+
+Alternatively, clone directly on the Pi:
+
+```bash
+git clone https://github.com/shatrix/rpi5-rpios-ai-robot.git
+cd rpi5-rpios-ai-robot
+```
+
+### 3. Run the Installer
+
+```bash
+sudo ./setup.sh
+```
+
+The installer is stateful and skips already completed steps. It prompts for an LLM/VLM backend:
+
+1. **Native llama.cpp (`llama-server`)** - default, fully offline, fastest on RPi 5.
+2. **Local Ollama** - fully offline with `qwen3.5:0.8b-q8_0`.
+3. **Network Ollama GPU server** - optional faster inference with local fallback.
+
+### 4. Verify the Installation
+
+```bash
+sudo bash scripts-helpers/verify-robot.sh
+```
+
+Run `sudo bash scripts-helpers/verify-robot.sh --with-motion` only when the robot is on the floor with clear space; it performs a brief motor pulse and stops.
+
+### 5. Reboot
+
+```bash
+sudo reboot
+```
+
+Services start automatically after reboot.
+
+---
+
+## Hardware
+
+| Component | Requirement |
+|-----------|-------------|
+| **Board** | Raspberry Pi 5 (4 GB RAM minimum, 8 GB recommended for development) |
+| **Storage** | 16 GB+ SD card or NVMe SSD (32 GB+ recommended) |
+| **Display** | 3.5" SPI Touch Display (`piscreen` compatible, 480x320) |
+| **Camera** | Raspberry Pi Camera Module 3 (IMX708), mounted upside down (`--rotation 180`) |
+| **Audio** | USB microphone and USB speakers |
+| **Buttons** | K1=GPIO 5, K2=GPIO 6, K3=GPIO 13, K4=GPIO 19, K8=GPIO 26 |
+| **Motor HAT** | Waveshare Motor Driver HAT (I2C1, PCA9685 at `0x40`, TB6612FNG) |
+| **Drive** | 4x DC geared motors with 48 mm Mecanum wheels (left/right channels), 7.2V motor battery |
+| **Sensors** | 2x **3.3V** HC-SR04-P ultrasonic sensors - Left: GPIO 22/23, Right: GPIO 16/12 |
+| **Cooling** | Official Raspberry Pi 5 Active Cooler (recommended) |
+
+> **Important:** Use 3.3V-compatible HC-SR04-P sensors only. A 5V echo signal can damage Raspberry Pi GPIO pins. Never use GPIO 4; it conflicts with the `piscreen`/ADS7846 touch controller.
+
+See [docs/HARDWARE_CONNECTIONS.md](docs/HARDWARE_CONNECTIONS.md) for the complete pinout, wiring tables, and parts list.
+
+---
+
+## Capabilities
+
+### Voice and AI
+
+- **Hands-free conversation:** "Hey Jarvis" wake word followed by natural speech; VAD detects the end of the utterance automatically.
+- **Push-to-talk fallback:** Hold K1 to speak; press K1 again to stop if release detection is missed.
+- **Offline ASR:** VOSK `vosk-model-small-en-us-0.15` at `/usr/share/vosk-models/default`.
+- **Offline TTS:** Piper neural voice at `/usr/share/piper-voices/default.onnx` via `/usr/local/bin/speak`.
+- **Unified multimodal model:** `llama-server` serves text, tool calling, and vision from one pinned model, avoiding model swaps on 4 GB RAM.
+- **Optional Ollama backend:** Switch `[llm] backend = ollama` for local `qwen3.5:0.8b-q8_0` or a network Ollama server with automatic fallback.
+- **Waiting filler audio:** Pre-cached short phrases play non-blocking during longer LLM/VLM waits and stop cleanly before final TTS.
+
+### Command Routing and Tools
+
+The runtime uses a two-stage router:
+
+1. **Stage 1 (fast regex categories):** Camera, stop, explore, time, date, distance, vision search/come-here, and motor direction categories bypass the LLM when no parameters are needed.
+2. **Stage 2 (tool calling):** Parameterized commands such as volume, motor duration/speed, turns, and shutdown are parsed by the LLM with category-scoped tool schemas.
+
+Supported actions include:
+
+- Volume: "set volume to 50%", "change volume too seventy"
+- Time and date: "what time is it?", "what's the date today?"
+- Camera: "take a picture", "what do you see?"
+- Motor: "go forward", "move backward", "turn left", "turn right", "stop"
+- Explore mode: "explore" (autonomous roaming with obstacle avoidance; say "stop" to end)
+- Distance: "how far is the obstacle?"
+- Vision navigation: "find my phone", "look for the cat", "come here", "follow me" (interruptible with "stop" or K1)
+- System: "shutdown system"
+
+### Vision and Robot Face
+
+- Press **K3** to capture an image and describe it with the local VLM.
+- **Vision search:** Rotates in 45-degree steps, captures compact frames (`280x210`), queries the VLM, and announces the object location.
+- **Come-here mode:** Tracks a person with short turn/approach commands and stops on close approach or obstacle.
+- **Tactile Amber face:** Expressive amber eyes, saccades, blinking, breathing, obstacle reflexes, Q&A drawer with a 6-second post-speech hold, camera viewfinder overlay, temperature dot, and speaker-cone volume indicator.
+
+### Measured Local Performance
+
+Measured on Raspberry Pi 5 (4 GB RAM) with the default offline stack:
+
+| Task | `llama-server` (`UD-Q4_K_XL` + `mmproj-F16`) | Ollama (`qwen3.5:0.8b-q8_0`) |
+|------|----------------------------------------------|------------------------------|
+| Short text Q&A (warm) | **3.3s (~13.4 t/s)** | 4.1s (~10.5 t/s) |
+| Zero-parameter commands (time/date/distance/stop/camera) | **<0.1s** | <0.1s |
+| Camera description (`336x252`) | **5.4s** | 9.3s |
+| Vision search / person tracking (`280x210`) | **3.2s/frame** | 6.2s/frame |
+| Resident RSS (model pinned) | **~1.43 GB** | ~1.3 GB |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    FACE["3.5\" Touch Display<br/>QML Tactile Amber Face"]
+    BTN["GPIO Buttons<br/>K1-K4, K8"]
+    BOT["AI Chatbot<br/>state machine + router"]
+    ASR["VOSK ASR"]
+    LLM["llama-server<br/>Qwen3.5-0.8B + mmproj"]
+    TTS["Piper TTS"]
+    CAM["Camera Module 3"]
+    MOTOR["Motor Controller<br/>PCA9685 + TB6612FNG"]
+    SONAR["Dual HC-SR04-P<br/>Ultrasonic Sensors"]
+
+    FACE <-->|"state.json / motion.json"| BOT
+    BTN -->|"ai-chatbot.sock"| BOT
+    BOT --> ASR
+    BOT --> LLM
+    BOT --> TTS
+    BOT --> CAM
+    BOT -->|"motor socket"| MOTOR
+    MOTOR --> SONAR
+    MOTOR -->|"motion.json"| FACE
+```
+
+### Runtime Services
+
+| Service | Role |
+|---------|------|
+| `llama-server.service` | Default local llama.cpp multimodal server on `127.0.0.1:8080` (`Qwen3.5-0.8B` + vision projector) |
+| `ollama.service` | Optional alternative LLM runtime when `[llm] backend = ollama` |
+| `ai-chatbot.service` | Wake word, audio capture/VAD, VOSK ASR, router, LLM/VLM client, camera, filler audio, Piper TTS |
+| `shatrox-buttons.service` | GPIO button monitor -> chatbot socket commands or direct display/TTS actions |
+| `shatrox-display.service` | Qt5 EGLFS/KMS QML robot face (`480x320`) |
+| `shatrox-touch-monitor.service` | ADS7846 interrupt watcher for reliable touch detection |
+| `shatrox-volume-monitor.service` | ALSA speaker volume watcher for the QML volume badge |
+| `shatrox-motor-control.service` | PCA9685 drive, 10 Hz dual-ultrasonic monitoring, avoidance, explore mode, motor socket |
+| `startup-sound.service` | Oneshot boot greeting and initial speaker volume |
+
+### Runtime IPC and Paths
+
+All runtime IPC lives under `/run/ai-robot` (`0755 root:root`, created by `/etc/tmpfiles.d/shatrox-robot.conf`):
+
+| Path | Purpose |
+|------|---------|
+| `/run/ai-robot/state.json` | Atomic, versioned display state (speech, expressions, Q&A drawer) |
+| `/run/ai-robot/motion.json` | Atomic motor action and obstacle state for face gaze/reflexes |
+| `/run/ai-robot/ai-chatbot.sock` | Plain-text control socket for buttons (root-owned, `0660`) |
+| `/run/ai-robot/shatrox-motor-control.sock` | JSON motor control socket (root-owned, `0660`) |
+| `/run/ai-robot/camera/` | Captured camera frames (`0755`) |
+| `/run/ai-robot/recordings/` | Temporary WAV recordings (`0750`) |
+| `/run/ai-robot/qa-display.txt`, `display.log`, `touch-trigger`, `photo-trigger`, `latest-photo.jpg`, `volume-status` | Legacy/QML file-polled state and triggers |
+
+`python/robot_ipc.py` owns the shared JSON schemas, cross-process `flock` locking, `mkstemp` + `os.replace` atomic writes, and active-speech ownership arbitration.
+
+Logs use `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/run/ai-robot/display.log`, `/var/log/rpi5-ai-robot-setup.log`, and journald.
+
+---
+
+## Controls and Voice Commands
+
+| Button | GPIO | Action |
+|--------|------|--------|
+| **K1** | 5 | Hold-to-talk voice chat; press again to stop (toggle fallback) |
+| **K2** | 6 | Play greeting message |
+| **K3** | 13 | Capture and describe camera vision |
+| **K4** | 19 | Play fun sound |
+| **K8** | 26 | Countdown and system shutdown |
+
+**Voice command examples:**
+
+| Intent | Example utterance |
+|--------|-------------------|
+| Time / date | "what time is it?", "what's the date today?" |
+| Volume | "set volume to 50", "change volume too seventy" |
+| Camera | "take a picture" |
+| Motor | "go forward", "move backward", "turn left", "turn right", "stop" |
+| Explore | "explore" |
+| Distance | "how far is the obstacle?" |
+| Vision search | "find my phone", "look for the red ball" |
+| Come here | "come here", "follow me" |
+| System | "shutdown system" |
+
+---
+
+## Setup and Deployment
+
+### Deployment Script
+
+```bash
+./deploy-to-rpi.sh [--dry-run] <RPI_IP> [RPI_USER]
+```
+
+- Default SSH user is `pi`.
+- `--dry-run` previews the rsync changes without modifying the Pi.
+- Deploys the repository, sets executable permissions, and prints the exact next commands.
+
+### Installer Steps
+
+| Step | Script | Purpose |
+|------|--------|---------|
+| 00 | `00-system-preparation.sh` | System update, storage/RAM/hardware checks |
+| 01 | `01-system-dependencies.sh` | apt packages for Python, camera, audio, Qt5/QML, build tools, llama.cpp |
+| 02 | `02-hardware-config.sh` | `/boot/firmware/config.txt` display overlay, SPI/I2C, fan, camera |
+| 03 | `03-audio-config.sh` | auto-detect USB audio and write `/etc/asound.conf` |
+| 04 | `04-ollama-setup.sh` | choose backend; build pinned native `llama-server` or install Ollama |
+| 05 | `05-vosk-setup.sh` | install VOSK and download English model |
+| 06 | `06-piper-setup.sh` | install Piper binary and voice models |
+| 07 | `07-camera-setup.sh` | verify camera and create runtime camera directory |
+| 08 | `08-install-services.sh` | install scripts/QML/services, migrate config, tmpfiles, backend drop-in |
+| 09 | `09-download-models.sh` | download and SHA-256 verify GGUF models (or pull Ollama model) |
+| 10 | `10-wake-word-setup.sh` | install OpenWakeWord/ONNX/VAD packages and wake models |
+| 11 | `11-motor-setup.sh` | verify I2C/smbus/gpiod and write optional motor override template |
+
+### Setup Options
+
+```bash
+sudo ./setup.sh                 # Smart mode: skip completed steps
+sudo ./setup.sh --force         # Re-run everything
+sudo ./setup.sh --step 08       # Run only step 08
+sudo ./setup.sh --force --step 08
+sudo ./setup.sh --from-step 06  # Resume from step 06
+sudo ./setup.sh --reconfigure   # Re-prompt for backend/configuration
+sudo ./setup.sh --reset-state   # Clear setup state and exit
+./setup.sh --help               # Show all options
+```
+
+Setup state is stored in `/var/lib/rpi5-ai-robot/setup-state.json` (requires `jq`). Existing `/etc/ai-chatbot/config.ini` is preserved and missing keys are migrated idempotently.
+
+### Updating an Existing Pi
+
+```bash
+./deploy-to-rpi.sh <RPI_IP> <user>
+ssh <user>@<RPI_IP>
+cd ~/rpi5-rpios-ai-robot
+sudo ./setup.sh --force --step 08   # reinstall services/scripts/config migrations
+sudo systemctl restart ai-chatbot shatrox-buttons shatrox-display shatrox-motor-control
+sudo bash scripts-helpers/verify-robot.sh
+```
+
+Restart `llama-server` (or `ollama`) only if backend/model configuration changed.
+
+---
+
+## Configuration
+
+Primary configuration lives in `/etc/ai-chatbot/config.ini` (template: [`config/ai-chatbot.ini`](config/ai-chatbot.ini)).
+
+### LLM/VLM Backend
+
+```ini
+[llm]
+backend = llamacpp          ; llamacpp (default) or ollama
+
+[llamacpp]
+server_url = http://127.0.0.1:8080
+model_name = qwen3.5
+timeout = 60
+
+[ollama]
+# Use 'local' for local Ollama, or '<OLLAMA_HOST>:11434' for a network GPU server
+ollama_host = local
+network_text_model = qwen3.5:0.8b-q8_0
+network_vision_model = qwen3.5:0.8b-q8_0
+network_timeout = 5
+```
+
+Restart `ai-chatbot` after changing backend settings. Network Ollama mode falls back to local inference when the server is unreachable.
+
+Key runtime defaults:
+
+- `[llm] think = false`, `keep_alive = -1`, `num_ctx = 2048`, `max_tokens = 60`
+- `[camera] vision_resolution = 336x252`, `nav_vision_resolution = 280x210`
+- `[wake_word] model_path = /usr/share/openwakeword-models/hey_jarvis_v0.1.onnx`
+
+### Waiting Filler Audio
+
+Configured under `[fillers]`:
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `enabled` | `true` | Enable pre-cached waiting fillers |
+| `initial_delay` | `1.5` | Seconds before first clip |
+| `repeat_min` / `repeat_max` | `4.0` / `6.0` | Random interval bounds between clips |
+| `max_count` | `3` | Maximum clips per request |
+| `cache_dir` | `/var/cache/ai-chatbot/fillers` | Persistent WAV cache |
+| `phrases` | pipe-delimited list | Phrases synthesized once with Piper on startup |
+
+### Optional Motor Overrides
+
+`/etc/motor-control/config.ini` is optional; missing keys and file fall back to calibrated constants in `python/motor_controller.py`:
+
+```ini
+[motors]
+default_speed = 70
+
+[sensors]
+obstacle_distance_cm = 20
+
+[avoidance]
+behavior = backup_and_turn
+```
+
+---
+
+## Motor Control
+
+The robot uses a Waveshare Motor Driver HAT (PCA9685 over I2C + TB6612FNG) with two 3.3V HC-SR04-P sensors and kernel-timestamped GPIO edge timing.
+
+### Safe Testing
+
+```bash
+# Interactive test menu (see motors move on the floor)
+sudo bash scripts-helpers/test-motors.sh
+
+# Run full demo sequence
+sudo python3 /usr/local/bin/motor_controller.py --demo
+
+# Read both sensor distances
+sudo python3 -c "from motor_controller import MotorController; mc=MotorController(); print(mc.read_distance())"
+```
+
+### Socket API
+
+The JSON socket is root-owned (`/run/ai-robot/shatrox-motor-control.sock`, mode `0660`). Run clients with `sudo`:
+
+```python
+import json
+import socket
+
+def send_motor_command(command):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.connect('/run/ai-robot/shatrox-motor-control.sock')
+        sock.sendall(json.dumps(command).encode())
+        return json.loads(sock.recv(1024).decode())
+
+send_motor_command({"action": "move_forward", "speed": 50, "duration": 3})
+send_motor_command({"action": "turn_right", "speed": 50, "angle": 90})
+print(send_motor_command({"action": "get_distance"}))
+send_motor_command({"action": "stop"})
+```
+
+Supported actions: `move_forward`, `move_backward`, `turn_left`, `turn_right`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`.
+
+### Obstacle Avoidance
+
+Avoidance triggers only while moving forward and requires two consecutive close readings per sensor (20 cm default):
+
+| Mode | Behavior |
+|------|----------|
+| `stop_only` | Stop immediately when an obstacle is detected |
+| `backup` | Stop, then reverse for 1 second at 50% speed |
+| `backup_and_turn` | Stop, reverse, then turn away from the blocked side (alternates when both sides are blocked); auto-resumes in explore mode |
+
+```python
+send_motor_command({"action": "set_obstacle_behavior", "behavior": "backup_and_turn"})
+send_motor_command({"action": "get_status"})
+```
+
+### Hardware Verification
+
+```bash
+sudo i2cdetect -y 1                         # PCA9685 should appear at 0x40
+gpioinfo -c gpiochip4                       # shatrox-buttons + motor-sensor consumers
+sudo systemctl status shatrox-motor-control
+```
+
+---
+
+## Testing and Verification
+
+### Automated Tests
+
+Run locally on any Linux host or in GitHub Actions without Raspberry Pi hardware:
+
+```bash
+pip install -r requirements-dev.txt
+pytest -v
+ruff check python/ tests/
+```
+
+The suite covers unit, contract, privacy, and mocked end-to-end behavior:
+
+- Command routing, tool scoping, vision parsers, volume clamping, cancellation
+- Filler cache synthesis/reuse, timing, cancellation, and non-overlap
+- LLM client encoding, tool-call parsing, backend dispatch, display state
+- Motor calibration, turn polarity, obstacle confirmation, avoidance modes, motion state
+- Buttons, display IPC schema, config/systemd/QML contracts, GPIO safety
+- RFC1918 IP scan, EXIF/GPS image scan, legacy `/tmp` path guard, setup-state shell test
+- Mocked E2E with a real local HTTP stub and real Unix sockets
+
+### CI
+
+`.github/workflows/ci.yml` runs on Python 3.13 on every push to `main` and pull request:
+
+- `py_compile`, `ruff`, `bash -n`, `shellcheck`
+- Full pytest suite
+
+### On-Device Verification
+
+After deploying or rebooting the Pi:
+
+```bash
+sudo bash scripts-helpers/verify-robot.sh                # Desk-safe: no motor motion
+sudo bash scripts-helpers/verify-robot.sh --with-motion  # Floor-safe: brief pulse + stop
+```
+
+Checks include active services, RAM headroom, boot error journal, `/run/ai-robot` IPC/sockets, state/motion JSON schemas, I2C PCA9685, GPIO consumers, camera capture, live llama-server health/SLA, tool-call JSON, vision, and optional motion transitions.
+
+See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, LED/display, and log-pattern test cases.
+
+---
+
+## Hardware Gallery
 
 <table>
 <tr>
@@ -103,377 +539,36 @@ Automated setup to replicate a Yocto-based AI robot system on Raspberry Pi OS (D
 <td width="50%">
 
 ![Robot Wheels](images/hardware/robot_wheels.jpg)
-*48mm Mecanum wheels with ultrasonic sensor mounting*
+*48 mm Mecanum wheels with ultrasonic sensor mounting*
 
 </td>
 <td width="50%">
+
+![SHATROX AI Robot](images/hardware/rpi5-robot-full.jpg)
+*Complete SHATROX platform*
 
 </td>
 </tr>
 </table>
 
-## Quick Start
-
-### 1. Flash Raspberry Pi OS
-
-Flash the latest **Raspberry Pi OS (64-bit, Debian 13 Bookworm)** to your SD card or SSD.
-
-### 2. Deploy Project to RPi
-
-**Option A: Using deployment script** (recommended)
-```bash
-# From your laptop
-cd rpi5-rpios-ai-robot
-./deploy-to-rpi.sh <RPI_IP> [username]
-
-# Examples:
-./deploy-to-rpi.sh 192.168.2.134        # Deploy to pi@192.168.2.134
-./deploy-to-rpi.sh 192.168.2.134 shatrix  # Deploy with custom user
-```
-
-**Option B: Manual copy**
-```bash
-scp -r rpi5-rpios-ai-robot pi@<raspberry-pi-ip>:~/
-```
-
-### 3. Run Setup Script
-
-```bash
-# SSH to Raspberry Pi
-ssh pi@<raspberry-pi-ip>
-
-# Navigate to project
-cd ~/rpi5-rpios-ai-robot
-
-# Run setup (requires sudo)
-sudo ./setup.sh
-```
-
-The setup will:
-- Update system packages
-- Expand filesystem (requires reboot)
-- Install all dependencies
-- Configure hardware (display, camera, audio)
-- **Prompt for Ollama configuration:**
-  - **Option 1:** Local Ollama (fully offline, slower vision ~60s)
-  - **Option 2:** Network Ollama (GPU server, faster vision ~2s with auto-fallback)
-- Download and configure AI models (~2.7GB download for local mode)
-- Install and enable all services
-- **Remember completed steps** - re-running skips already completed tasks
-
-**Time:** ~30-45 minutes (depending on internet speed)
-
-### Setup Script Options
-
-The setup script supports smart execution modes:
-
-```bash
-# Smart mode (default) - skips already completed steps
-sudo ./setup.sh
-
-# Force re-run everything
-sudo ./setup.sh --force
-
-# Run only specific step (e.g., step 08 = install services)
-sudo ./setup.sh --step 08
-
-# Force run specific step (ignores completion status)
-sudo ./setup.sh --force --step 08
-
-# Resume from specific step
-sudo ./setup.sh --from-step 06
-
-# Reconfigure without reinstalling
-sudo ./setup.sh --reconfigure
-
-# Show all options
-./setup.sh --help
-```
-
-**Key Features:**
-- **State tracking**: Remembers completed steps, skips them on re-run (requires `jq`)
-- **Smart file installation**: Only updates changed files (checksum-based)
-- **Config preservation**: Existing configurations preserved unless `--reconfigure`
-- **Selective execution**: Run individual steps or resume from any point
-
-## Button Functions
-
-| Button | GPIO | Function |
-|--------|------|----------|
-| **K1** | 5 | Voice Chat & AI Commands (hold to speak) |
-| **K2** | 6 | Play greeting message |
-| **K3** | 13 | Camera vision (capture and describe) |
-| **K4** | 19 | Fun sound ("zoozoo haii yaii yaii") |
-| **K8** | 26 | System shutdown |
-
-**K1 Voice Commands:** Speak naturally to control the robot:
-- Volume: "set volume to 50", "change volume too seventy"
-- Time: "what time is it?", "tell me the time"
-- Date: "what's the date today?"
-- Camera: "take a picture"
-- System: "shutdown system"
-
-**Note:** If K1 button release is not detected, press K1 again to stop recording (toggle fallback).
-
-## System Architecture
-
-### Local Mode (Fully Offline)
-```
-┌─────────────────────────────────────────────┐
-│         3.5" Touch Display (QML)            │
-│    ┌─────────────────────────────────┐     │
-│    │   Robot Face with Eyes          │     │
-│    │   CPU Temp · Log Display        │     │
-│    └─────────────────────────────────┘     │
-└─────────────────────────────────────────────┘
-                     │
-        ┌────────────┴────────────┐
-        │                         │
-┌───────▼────────┐      ┌─────────▼────────┐
-│ Button Service │      │  AI Chatbot      │
-│  (8 GPIO pins) │◄────►│  Orchestration   │
-└────────────────┘      └──────────────────┘
-                               │
-        ┌──────────────────────┼──────────────┐
-        │                      │              │
-┌───────▼─────┐    ┌──────────▼──┐    ┌──────▼──────┐
-│ VOSK ASR    │    │   Ollama    │    │  Piper TTS  │
-│ (Offline)   │    │  LLM Server │    │  (Neural)   │
-└─────────────┘    └─────────────┘    └─────────────┘
-                         │
-              ┌──────────┴──────────┐
-              │                     │
-        ┌──────▼─────┐      ┌───────▼────────┐
-        │ Llama 3.2  │      │  Moondream     │
-        │ 1B Text    │      │  Vision (~60s) │
-        └────────────┘      └────────────────┘
-```
-
-### Network Mode (GPU Accelerated with Fallback)
-```
-┌─────────────────────────────────────────────┐
-│         3.5" Touch Display (QML)            │
-│    ┌─────────────────────────────────┐     │
-│    │   Robot Face with Eyes          │     │
-│    │   CPU Temp · Log Display        │     │
-│    └─────────────────────────────────┘     │
-└─────────────────────────────────────────────┘
-                     │
-        ┌────────────┴────────────┐
-        │                         │
-┌───────▼────────┐      ┌─────────▼────────┐
-│ Button Service │      │  AI Chatbot      │
-│  (8 GPIO pins) │◄────►│  Orchestration   │
-└────────────────┘      └──────────────────┘
-                               │
-        ┌──────────────────────┼──────────────┐
-        │                      │              │
-┌───────▼─────┐    ┌──────────▼──┐    ┌──────▼──────┐
-│ VOSK ASR    │    │Local Ollama │    │  Piper TTS  │
-│ (Offline)   │    │ (Fallback)  │    │  (Neural)   │
-└─────────────┘    └──────────────┘    └─────────────┘
-                         │
-        ┌────────────┬───┴───┬────────────────┐
-        │            │       │                │
-  ┌─────▼─────┐  ┌──▼───────▼─────────┐  ┌───▼────────┐
-  │ Llama 3.2 │  │ Network Ollama GPU │  │ Moondream  │
-  │ 1B Text   │  │  (Primary Vision)  │  │ (Fallback) │
-  └───────────┘  │   qwen3-vl (~2s)   │  │   (~60s)   │
-                 └────────────────────┘  └────────────┘
-```
-
-## Services
-
-All services are managed by systemd:
-
-```bash
-# Check status
-sudo systemctl status ollama ai-chatbot shatrox-buttons shatrox-display shatrox-motor-control
-
-# View logs
-sudo journalctl -u ai-chatbot -f
-sudo journalctl -u shatrox-buttons -f
-sudo journalctl -u shatrox-motor-control -f
-
-# Restart service
-sudo systemctl restart ai-chatbot
-sudo systemctl restart shatrox-motor-control
-```
-
-## Motor Control
-
-The robot supports autonomous movement via the Waveshare Motor Driver HAT with obstacle detection.
-
-### Testing Motors
-
-**Interactive Test Menu:**
-```bash
-# Run interactive motor test utility
-sudo bash scripts-helpers/test-motors.sh
-```
-
-**Manual Testing:**
-```bash
-# Test distance sensor
-sudo python3 -c "from motor_controller import MotorController; mc=MotorController(); print(f'Distance: {mc.read_distance():.1f}cm')"
-
-# Run full motor test sequence
-sudo python3 /usr/local/bin/motor_controller.py --demo
-
-# Test individual movements via Python
-sudo python3 << EOF
-from motor_controller import MotorController
-mc = MotorController()
-mc.move_forward(speed=50, duration=2)  # Forward 2 seconds
-mc.turn_left(speed=50, angle=90)        # Turn left 90°
-mc.stop()
-EOF
-```
-
-### Programmatic Control
-
-Send JSON commands via Unix socket (`/tmp/shatrox-motor-control.sock`):
-
-```python
-import socket, json
-
-def send_motor_command(command_dict):
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.connect('/tmp/shatrox-motor-control.sock')
-    sock.sendall(json.dumps(command_dict).encode())
-    response = json.loads(sock.recv(1024).decode())
-    sock.close()
-    return response
-
-# Move forward at 50% speed for 3 seconds
-send_motor_command({"action": "move_forward", "speed": 50, "duration": 3})
-
-# Turn right 90 degrees
-send_motor_command({"action": "turn_right", "speed": 50, "angle": 90})
-
-# Read distance sensor
-distance = send_motor_command({"action": "get_distance"})
-
-# Emergency stop
-send_motor_command({"action": "stop"})
-```
-
-### Hardware Verification
-
-```bash
-# Check I2C devices (Motor HAT should appear at 0x40)
-sudo i2cdetect -y 1
-
-# Verify ultrasonic sensor GPIO pins (Left: 22/23, Right: 16/12)
-gpioinfo gpiochip4 | grep -E "line +(12|16|22|23):"
-
-# Check motor service status
-sudo systemctl status shatrox-motor-control
-```
-
-### Obstacle Avoidance
-
-The robot automatically detects obstacles using the HC-SR04-P ultrasonic sensor and can respond with configurable behavior:
-
-| Behavior Mode | Description |
-|---------------|-------------|
-| `stop_only` | Stop immediately when obstacle detected |
-| `backup` | Stop, then back up for 1 second |
-| `backup_and_turn` | Stop, back up, then turn (alternates left/right) - **DEFAULT** |
-
-**Configure obstacle behavior via socket:**
-```python
-# Set to stop-only mode
-send_motor_command({"action": "set_obstacle_behavior", "behavior": "stop_only"})
-
-# Set to backup mode
-send_motor_command({"action": "set_obstacle_behavior", "behavior": "backup"})
-
-# Set to full avoidance (default)
-send_motor_command({"action": "set_obstacle_behavior", "behavior": "backup_and_turn"})
-
-# Get current status (distance, behavior, state)
-send_motor_command({"action": "get_status"})
-```
-
-**Note:** Obstacle avoidance only triggers when the robot is actively moving forward. Backward movement and turns are not affected.
-
-
-
-### Local Offline Performance (`llama.cpp` Default vs. Optional Ollama)
-
-By default, the robot runs **100% offline on the RPi 5** using native-compiled `llama-server` (`Cortex-A76` + `KleidiAI` + `LTO`, `-fa on -ctk q8_0 -ctv q8_0 --cache-reuse 256 --jinja --reasoning-budget 0`) with `Qwen3.5-0.8B-UD-Q4_K_XL.gguf` + `mmproj-F16.gguf`.
-
-**Measured Local Performance on RPi 5 (4 GB RAM, Offline):**
-| Task | `llama-server` (`UD-Q4_K_XL` + `mmproj-F16`) | Ollama (`qwen3.5:0.8b-q8_0`) | Old (`llama3.2:1b` + `moondream`) |
-|------|----------------------------------------------|------------------------------|-----------------------------------|
-| Short text Q&A (warm) | **`3.3s` (~13.4 t/s)** | `4.1s` (~10.5 t/s) | ~4-5s |
-| Zero-arg commands (time/date/distance/stop/camera) | **`<0.1s`** | `<0.1s` | ~7s |
-| Camera description (`336x252`) | **`5.4s`** | `9.3s` | ~60s (`moondream`) |
-| Vision search / person tracking (`280x210`) | **`3.2s/frame`** | `6.2s/frame` | ~60s/frame |
-| Resident RSS (pinned on boot) | **`~1.43 GB`** | `~1.3 GB` | ~2.6 GB |
-
-To switch backends or optionally offload to a LAN GPU Ollama server, edit `/etc/ai-chatbot/config.ini`:
-
-```ini
-[llm]
-# 'llamacpp' (default, fastest on RPi 5) or 'ollama'
-backend = llamacpp
-
-[llamacpp]
-server_url = http://127.0.0.1:8080
-model_name = qwen3.5
-timeout = 60
-
-[ollama]
-# Use 'local' for offline RPi 5, or '<OLLAMA_HOST>:11434' for optional GPU server
-ollama_host = local
-network_text_model = qwen3.5:0.8b-q8_0
-network_vision_model = qwen3.5:0.8b-q8_0
-network_timeout = 5
-```
-
-Then restart: `sudo systemctl restart ai-chatbot` (network mode automatically falls back to local Ollama if unreachable).
-
-### Waiting Filler Audio (`[fillers]`)
-
-While waiting for slower local LLM or vision responses, `ai-chatbot.py` can play pre-cached short filler clips without running Piper during active inference. Clips are synthesized once on startup to `/var/cache/ai-chatbot/fillers` (keyed by resolved Piper voice path and phrase text) and reused across restarts.
-
-Configure under `[fillers]` in `/etc/ai-chatbot/config.ini`:
-- `enabled`: `true` or `false` to enable/disable waiting fillers.
-- `initial_delay`: seconds before the first clip plays (default `1.5`, so fast responses stay immediate).
-- `repeat_min` / `repeat_max`: random repeat interval bounds in seconds while still waiting (default `4.0` to `6.0`).
-- `max_count`: maximum number of filler clips per request (default `3`).
-- `cache_dir`: persistent WAV cache directory (default `/var/cache/ai-chatbot/fillers`).
-- `phrases`: pipe-delimited (`|`) list of ASCII phrases; played randomly without repeating the previous clip.
-
-## Storage Requirements
-
-| Component | Size |
-|-----------|------|
-| System + Dependencies | ~2 GB |
-| `llama.cpp` (`llama-server` + `llama-bench`) | ~32 MB |
-| `Qwen3.5-0.8B-UD-Q4_K_XL.gguf` + `mmproj-F16.gguf` | ~730 MB |
-| VOSK English model | 40 MB |
-| Piper TTS voices | 200 MB |
-| **Total** | **~3.0 GB** |
-
-**Recommended:** 16GB+ storage (NVMe SSD recommended for faster boot and model loads).
-
-## Known Issues
-
-### Wake Word Stability (Network Mode)
-When using network Ollama for text chat, the wake word detection may become unresponsive after 2-3 interactions. **Workaround:** Restart the service:
-```bash
-sudo systemctl restart ai-chatbot
-```
-This is a threading/synchronization issue under investigation. Local ollama mode is stable.
-
-### Display Indicator Stuck
-The mic indicator on the QML display may occasionally remain visible after "no speech detected" events. **Workaround:** Restart the display service:
-```bash
-sudo systemctl restart shatrox-display
-```
+3D printable enclosure files are available in [shatrix/rpi5_robot_openscad](https://github.com/shatrix/rpi5_robot_openscad).
+
+---
+
+## Repository Layout
+
+| Path | Contents |
+|------|----------|
+| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `system_tools.py`, `filler_audio.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py` |
+| `qml/` | Tactile Amber robot face and display/touch/volume helpers |
+| `services/` | systemd units, `llama-server.service`, Ollama override drop-in |
+| `scripts/` | Setup steps `00`-`11` and state helper library |
+| `scripts-helpers/` | `speak`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh` |
+| `config/`, `configs/` | Default `ai-chatbot.ini`, logrotate config, tmpfiles config |
+| `tests/` | Unit, contract, privacy, and mocked-E2E suites |
+| `docs/` | Hardware wiring and pinout reference |
+| `.github/workflows/ci.yml` | Continuous integration |
+| `VERIFICATION_GUIDE.md` | Hands-on verification tests and expected log patterns |
 
 ---
 
@@ -482,80 +577,83 @@ sudo systemctl restart shatrox-display
 ### Display Not Working
 
 ```bash
-# Check config.txt
-cat /boot/firmware/config.txt | grep piscreen
-
-# Should show:
-# dtoverlay=piscreen,speed=18000000,drm,rotate=0
+grep -E 'piscreen|dtparam=spi|dtparam=i2c' /boot/firmware/config.txt
+sudo journalctl -u shatrox-display -n 50 --no-pager
 ```
+
+Expected overlay: `dtoverlay=piscreen,speed=18000000,drm,rotate=0,penirq_recheck_delay_usecs=100`
 
 ### Audio Not Working
 
 ```bash
-# List audio devices
 aplay -l
-
-# Test speaker
 /usr/local/bin/speak "Testing audio"
-
-# Check ALSA config
 cat /etc/asound.conf
+sudo systemctl status shatrox-volume-monitor
 ```
 
 ### Camera Not Working
 
 ```bash
-# Test camera
-libcamera-still -o /tmp/test.jpg --nopreview
-ls -lh /tmp/test.jpg
+rpicam-still -o ~/camera-test.jpg --rotation 180 --nopreview --width 336 --height 252
+sudo journalctl -u ai-chatbot -n 100 --no-pager | grep -i camera
 ```
 
-### Buttons Not Responding
+### Buttons or Ultrasonic Sensors Not Responding
 
 ```bash
-# Check GPIO chip (should be gpiochip4 on RPi OS)
-gpioinfo
-
-# Check button service
-sudo systemctl status shatrox-buttons
-sudo journalctl -u shatrox-buttons -n 50
+gpioinfo -c gpiochip4
+sudo systemctl status shatrox-buttons shatrox-motor-control
+sudo journalctl -u shatrox-buttons -n 50 --no-pager
 ```
 
-### Out of Memory
-
-If AI responses are slow or services crash:
+### Memory or Slow Responses
 
 ```bash
-# Check memory
 free -h
-
-# Restart Ollama to free memory
-sudo systemctl restart ollama
-
-# Consider using only one model at a time
-# Or use network Ollama for vision processing
-# Edit /etc/ai-chatbot/config.ini to configure network mode
+sudo systemctl status llama-server
+sudo journalctl -u llama-server -u ai-chatbot -n 100 --no-pager
 ```
+
+Only one LLM server should hold the model in RAM. When using the default `llamacpp` backend, `ollama.service` should be inactive; when using Ollama, `llama-server.service` should be inactive.
 
 ### Network Ollama Not Working
 
 ```bash
-# Check network connectivity
-ping 192.168.2.170
-
-# Test Ollama API
-curl http://192.168.2.170:11434/api/version
-
-# Check logs for fallback messages
-sudo journalctl -u ai-chatbot -n 100 | grep -i "network\|fallback"
-
-# Verify model exists on server
-# SSH to network server and run: ollama list
+ping <OLLAMA_HOST>
+curl http://<OLLAMA_HOST>:11434/api/version
+sudo journalctl -u ai-chatbot -n 100 --no-pager | grep -i "network\|fallback"
 ```
 
-## Upgrading VOSK Model
+Confirm the configured models exist on the Ollama server (`ollama list`), or leave `ollama_host = local`.
 
-For better accuracy, upgrade to the larger VOSK model:
+---
+
+## Known Issues
+
+### Wake Word Stability (Network Mode)
+
+When using network Ollama for text chat, wake word detection may become unresponsive after 2-3 interactions. Workaround:
+
+```bash
+sudo systemctl restart ai-chatbot
+```
+
+Local `llamacpp` and local Ollama modes are stable.
+
+### Display Indicator Stuck
+
+If the listening indicator remains visible after a "no speech detected" event, restart the display service:
+
+```bash
+sudo systemctl restart shatrox-display
+```
+
+---
+
+## Upgrading VOSK
+
+For better speech recognition accuracy, install the larger English model:
 
 ```bash
 cd /tmp
@@ -563,24 +661,26 @@ wget https://alphacephei.com/vosk/models/vosk-model-en-us-0.22.zip
 unzip vosk-model-en-us-0.22.zip
 sudo rm -rf /usr/share/vosk-models/vosk-model-small-en-us-0.15
 sudo mv vosk-model-en-us-0.22 /usr/share/vosk-models/
+sudo ln -sfn /usr/share/vosk-models/vosk-model-en-us-0.22 /usr/share/vosk-models/default
 sudo systemctl restart ai-chatbot
 ```
 
-**Note:** Larger model requires more RAM (~1.5GB vs 300MB).
+The larger model requires more RAM (~1.5 GB vs ~300 MB).
 
-## Reference
+---
 
-This project is based on a Yocto-based AI robot system. The original Yocto layer can be found at:
-- `/home/shatrix/yocto/rpi_yocto_shatrix/meta-shatrox-rpi/`
+## License and Credits
 
-## License
+Licensed under the [MIT License](LICENSE).
 
-MIT License - see individual component licenses for details.
+Originally ported from an internal Yocto-based robot stack (`meta-shatrox-rpi`).
 
-## Credits
+**Components and projects:**
 
-- **Ollama:** Local LLM runtime
-- **VOSK:** Offline speech recognition
-- **Piper:** Neural text-to-speech
-- **Llama 3.2:** Meta AI (text model)
-- **Moondream:** vikhyatk (vision model)
+- **llama.cpp** - native local LLM/VLM inference (`llama-server` + KleidiAI)
+- **Qwen3.5-0.8B / Unsloth** - unified local text, tool-calling, and vision model
+- **Ollama** - optional local/network LLM runtime
+- **VOSK** - offline speech recognition
+- **Piper** - neural text-to-speech
+- **OpenWakeWord** - offline wake word detection
+- **Qt / QtQuick** - robot face UI

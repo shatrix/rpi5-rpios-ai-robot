@@ -76,12 +76,15 @@ if [ "$BACKEND" = "llamacpp" ]; then
 
     apt-get install -y cmake ninja-build libcurl4-openssl-dev ccache
 
-    if [ -d /opt/llama.cpp/.git ]; then
-        git -C /opt/llama.cpp pull --ff-only
-    else
+    LLAMACPP_REF="${LLAMACPP_REF:-9b63a3c}"
+    echo "-> Using pinned llama.cpp ref: ${LLAMACPP_REF}"
+
+    if [ ! -d /opt/llama.cpp/.git ]; then
         rm -rf /opt/llama.cpp
-        git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /opt/llama.cpp
+        git clone --filter=blob:none --no-checkout https://github.com/ggml-org/llama.cpp.git /opt/llama.cpp
     fi
+    git -C /opt/llama.cpp fetch --depth 1 origin "${LLAMACPP_REF}"
+    git -C /opt/llama.cpp checkout --force FETCH_HEAD
 
     cmake -B /opt/llama.cpp/build -S /opt/llama.cpp -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
