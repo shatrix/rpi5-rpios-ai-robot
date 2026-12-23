@@ -86,6 +86,7 @@ LEFT_SPEED_COMPENSATION = 1.2  # 20% boost to left motors
 
 # Unix socket for external control
 MOTOR_SOCKET = "/tmp/shatrox-motor-control.sock"
+MOTION_STATE_FILE = "/tmp/shatrox-motion.json"
 
 # Logging
 LOG_FILE = "/var/log/shatrox-motor.log"
@@ -121,6 +122,10 @@ class MotorController:
         self.last_distance_left = MAX_SENSOR_DISTANCE
         self.last_distance_right = MAX_SENSOR_DISTANCE
         self._sensor_lock = threading.Lock()
+        self._motion_lock = threading.Lock()
+        self._motion_action = "stopped"
+        self._motion_obstacle = "none"
+        self._write_motion_state("stopped", "none", force=True)
         
         # Initialize logging
         self.log("Motor Controller initializing...")
@@ -195,6 +200,29 @@ class MotorController:
         self.log("Motor Controller ready")
     
     
+    def _write_motion_state(self, action=None, obstacle=None, force=False):
+        """Atomically publish current motion and obstacle state for QML face reflexes."""
+        with self._motion_lock:
+            new_action = self._motion_action if action is None else action
+            new_obstacle = self._motion_obstacle if obstacle is None else obstacle
+            if not force and new_action == self._motion_action and new_obstacle == self._motion_obstacle:
+                return
+            self._motion_action = new_action
+            self._motion_obstacle = new_obstacle
+            payload = {
+                "action": new_action,
+                "obstacle": new_obstacle,
+                "ts": time.time(),
+            }
+        try:
+            tmp_path = f"{MOTION_STATE_FILE}.tmp"
+            with open(tmp_path, 'w') as f:
+                json.dump(payload, f)
+            os.chmod(tmp_path, 0o666)
+            os.replace(tmp_path, MOTION_STATE_FILE)
+        except Exception:
+            pass
+
     def log(self, message: str, level: str = "INFO"):
         """Write to log file and stdout"""
         timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -335,6 +363,8 @@ class MotorController:
                 self.obstacle_right = right_obstacle
                 
                 if any_obstacle:
+                    obs_side = "both" if (left_obstacle and right_obstacle) else ("left" if left_obstacle else "right")
+                    self._write_motion_state(obstacle=obs_side)
                     if not self.obstacle_detected:
                         if left_obstacle and right_obstacle:
                             self.log(f"OBSTACLE DETECTED BOTH sides! L:{left_distance:.1f}cm R:{right_distance:.1f}cm", "WARNING")
@@ -351,6 +381,7 @@ class MotorController:
                     if self.obstacle_detected:
                         self.log(f"Obstacles cleared (L:{left_distance:.1f}cm R:{right_distance:.1f}cm)")
                         self.obstacle_detected = False
+                    self._write_motion_state(obstacle="none")
                 
                 time.sleep(SENSOR_READ_INTERVAL)
                 
@@ -431,6 +462,7 @@ class MotorController:
     
     def _raw_move_backward(self, speed: int, duration: float):
         """Internal: move backward without obstacle checks (for avoidance)"""
+        self._write_motion_state(action="moving_backward")
         self.set_motor_speed(0, speed)
         self.set_motor_speed(1, speed)
         self.set_motor_direction(0, 'backward')
@@ -442,6 +474,7 @@ class MotorController:
     def _raw_move_forward_continuous(self, speed: int):
         """Internal: start continuous forward without obstacle check (for explore resume)"""
         self.is_moving_forward = True
+        self._write_motion_state(action="exploring" if self.explore_mode else "moving_forward")
         self.log(f"FORWARD at {speed}% (explore resume)")
         self.set_motor_speed(0, speed)
         self.set_motor_speed(1, speed)
@@ -453,6 +486,7 @@ class MotorController:
         """Internal: turn left without clearing explore_mode (for avoidance)
         TANK STEERING: Left forward, Right backward - rotates left
         """
+        self._write_motion_state(action="turning_left")
         self.set_motor_speed(0, speed)
         self.set_motor_speed(1, speed)
         self.set_motor_direction(0, 'forward')   # Left forward
@@ -465,6 +499,7 @@ class MotorController:
         """Internal: turn right without clearing explore_mode (for avoidance)
         TANK STEERING: Left backward, Right forward - rotates right
         """
+        self._write_motion_state(action="turning_right")
         self.set_motor_speed(0, speed)
         self.set_motor_speed(1, speed)
         self.set_motor_direction(0, 'backward')  # Left backward
@@ -525,6 +560,7 @@ class MotorController:
     
     def _stop_motors(self):
         """Internal: Stop motors without clearing explore_mode (for avoidance routines)"""
+        self._write_motion_state(action="stopped")
         try:
             self.set_motor_speed(0, 0)  # Left
             self.set_motor_speed(1, 0)  # Right
@@ -556,6 +592,7 @@ class MotorController:
         
         # Set flag BEFORE starting movement (for obstacle detection)
         self.is_moving_forward = True
+        self._write_motion_state(action="exploring" if self.explore_mode else "moving_forward")
         
         self.log(f"FORWARD at {speed}%")
         self.set_motor_speed(0, speed)  # Left speed first
@@ -578,6 +615,7 @@ class MotorController:
         speed = speed or self.current_speed
         speed = max(MIN_SPEED, min(MAX_SPEED, speed))
         
+        self._write_motion_state(action="moving_backward")
         self.log(f"BACKWARD at {speed}%")
         self.set_motor_speed(0, speed)  # Left speed first
         self.set_motor_speed(1, speed)  # Right speed first
@@ -606,6 +644,7 @@ class MotorController:
         # Scale duration inversely with speed (100% = 1x, 50% = 2x time needed)
         duration = base_duration * (100.0 / max(speed, MIN_MOTOR_THRESHOLD))
         
+        self._write_motion_state(action="turning_left")
         self.log(f"TURN LEFT ~{angle}° at {speed}% duration:{duration:.1f}s")
         self.set_motor_speed(0, speed)
         self.set_motor_speed(1, speed)
@@ -633,6 +672,7 @@ class MotorController:
         # Scale duration inversely with speed (100% = 1x, 50% = 2x time needed)
         duration = base_duration * (100.0 / max(speed, MIN_MOTOR_THRESHOLD))
         
+        self._write_motion_state(action="turning_right")
         self.log(f"TURN RIGHT ~{angle}° at {speed}% duration:{duration:.1f}s")
         self.set_motor_speed(0, speed)
         self.set_motor_speed(1, speed)

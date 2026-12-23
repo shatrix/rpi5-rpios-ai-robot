@@ -113,6 +113,7 @@ RECORDINGS_DIR = "/tmp/ai-recordings"
 CAMERA_DIR = "/tmp/ai-camera"
 VOSK_MODEL_PATH = "/usr/share/vosk-models/default"
 QA_DISPLAY_FILE = "/tmp/ai-qa-display.txt"  # Clean Q&A for display only
+DISPLAY_STATE_FILE = "/tmp/shatrox-state.json"  # Atomic structured state for QML face
 
 class State(Enum):
     WAKE_LISTENING = "wake_listening"  # NEW: Listening for wake word
@@ -183,8 +184,15 @@ class AIChatBot:
             except Exception as e:
                 self.log(f"Failed to init audio enhancement: {e}", "WARN")
         
-        # Current Q&A for display
+        # Current Q&A and structured state for QML display
         self.current_question = None
+        self._display_lock = threading.Lock()
+        self._display_state = "idle"
+        self._display_text = ""
+        self._display_question = ""
+        self._display_answer = ""
+        self._display_event = ""
+        self._display_event_ts = 0.0
         
         self.shutdown_event = threading.Event()
         
@@ -208,6 +216,12 @@ class AIChatBot:
         try:
             with open(QA_DISPLAY_FILE, 'w') as f:
                 f.write("")  # Clear the file to prevent stale "LISTENING..." state
+            self._write_display_state(
+                state="wake_listening" if self.wake_word_enabled else "idle",
+                text="",
+                question="",
+                answer="",
+            )
             self.log("Cleared stale display state on startup", "INFO")
         except Exception as e:
             self.log(f"Failed to clear display state on startup: {e}", "WARN")
@@ -348,8 +362,52 @@ class AIChatBot:
         except Exception as e:
             print(f"Failed to write to log: {e}")
     
+    def _clean_display_text(self, text):
+        """Strip leading non-ASCII symbol prefixes for crisp embedded TFT rendering."""
+        if not text:
+            return ""
+        cleaned = re.sub(r'^[^\x20-\x7E]+\s*', '', str(text)).strip()
+        return cleaned
+
+    def _write_display_state(self, state=None, text=None, question=None, answer=None, event=None):
+        """Atomically persist structured display state for QML face UI."""
+        try:
+            with self._display_lock:
+                if state is not None:
+                    self._display_state = str(state)
+                if text is not None:
+                    self._display_text = self._clean_display_text(text)
+                if question is not None:
+                    self._display_question = self._clean_display_text(question)
+                if answer is not None:
+                    self._display_answer = self._clean_display_text(answer)
+                if event is not None:
+                    self._display_event = str(event)
+                    self._display_event_ts = time.time()
+                payload = {
+                    "state": self._display_state,
+                    "text": self._display_text,
+                    "question": self._display_question,
+                    "answer": self._display_answer,
+                    "event": self._display_event,
+                    "event_ts": self._display_event_ts,
+                    "ts": time.time(),
+                }
+            tmp_path = f"{DISPLAY_STATE_FILE}.tmp"
+            with open(tmp_path, 'w') as f:
+                json.dump(payload, f)
+            os.chmod(tmp_path, 0o666)
+            os.replace(tmp_path, DISPLAY_STATE_FILE)
+        except Exception as e:
+            self.log(f"Failed to write display state: {e}", "DEBUG")
+
+    def trigger_display_event(self, event_name):
+        """Emit a transient UI expression event (e.g. 'confused') that survives immediate idle return."""
+        self._write_display_state(event=event_name)
+
     def update_display(self, status, text=""):
-        """Send status update to QML display via log file"""
+        """Send status update to QML display via atomic state file and legacy log file"""
+        self._write_display_state(state=status, text=text)
         try:
             display_msg = {
                 "type": "chat_status",
@@ -384,8 +442,10 @@ class AIChatBot:
 
    LISTENING...
 """
+                    self._write_display_state(state="listening", text="Listening...", question="", answer="")
                 else:
                     content = ""
+                    self._write_display_state(question="", answer="")
                 with open(QA_DISPLAY_FILE, 'w') as f:
                     f.write(content)
                 return
@@ -396,6 +456,11 @@ class AIChatBot:
                 lines.append(f"❓ {question}")
             if answer:
                 lines.append(f"💬 {answer}")
+            
+            if question is not None and answer is None:
+                self._write_display_state(question=question, answer="")
+            else:
+                self._write_display_state(question=question, answer=answer)
             
             # Write to file (replaces previous content)
             with open(QA_DISPLAY_FILE, 'w') as f:
@@ -653,6 +718,7 @@ class AIChatBot:
                 self.answer_question(transcribed_text)
             else:
                 self.log("No speech detected", "WARN")
+                self.trigger_display_event("confused")
                 self.update_qa_display(clear=True)  # FIX: Clear listening indicator
                 # Return to wake listening if enabled, otherwise IDLE
                 if self.wake_word_enabled:
@@ -945,11 +1011,13 @@ class AIChatBot:
                         self.log(f"Executing: {func_name}({func_args})")
                         self.update_display("answering", f"Running {func_name}...")
                         
-                        # Special handling for camera
+                        # Special handling for camera and shutdown visual state
                         if func_name == 'take_picture':
                             self.log("Tool: take_picture - triggering camera")
                             self.capture_camera()
                             return  # Camera handles the rest
+                        if func_name == 'shutdown_system':
+                            self.update_display("shutdown", "Shutting down...")
                         
                         # Execute other tools
                         result = execute_tool(func_name, func_args)
@@ -1215,9 +1283,11 @@ class AIChatBot:
             
         except subprocess.TimeoutExpired:
             self.log("Camera capture timeout", "ERROR")
+            self.trigger_display_event("confused")
             self._return_to_idle_state()
         except Exception as e:
             self.log(f"Camera capture failed: {e}", "ERROR")
+            self.trigger_display_event("confused")
             self._return_to_idle_state()
     
     def describe_image(self, image_path):
@@ -1251,6 +1321,7 @@ class AIChatBot:
                 
         except Exception as e:
             self.log(f"Vision model failed: {e}", "ERROR")
+            self.trigger_display_event("confused")
             self._return_to_idle_state()
     
     def wake_word_detected_handler(self):

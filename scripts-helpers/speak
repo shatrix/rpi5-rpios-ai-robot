@@ -9,6 +9,8 @@ if [ $# -eq 0 ]; then
     exit 1
 fi
 
+TEXT="$1"
+
 # Get audio device
 AUDIO_DEVICE=$(detect-audio.sh)
 if [ -z "$AUDIO_DEVICE" ]; then
@@ -24,7 +26,58 @@ if [ ! -f "$VOICE_MODEL" ]; then
     exit 1
 fi
 
+# Update QML face speaking state unless caller already owns UI state or opted out
+OWNER_TS=""
+if [ "${SHATROX_SPEAK_SILENT_UI:-0}" != "1" ]; then
+    OWNER_TS=$(python3 - "$TEXT" << 'PYEOF' 2>/dev/null || true
+import json, os, sys, time
+path = "/tmp/shatrox-state.json"
+text = sys.argv[1].strip()
+active_states = {"speaking", "happy_speaking", "shutdown"}
+try:
+    with open(path, "r") as f:
+        cur = json.load(f)
+    if cur.get("state") in active_states:
+        sys.exit(0)
+except Exception:
+    pass
+ts = time.time()
+payload = {"state": "speaking", "text": text, "question": "", "answer": text, "ts": ts}
+tmp = path + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(payload, f)
+os.chmod(tmp, 0o666)
+os.replace(tmp, path)
+print(ts)
+PYEOF
+)
+fi
+
+restore_display_state() {
+    if [ -n "$OWNER_TS" ]; then
+        python3 - "$OWNER_TS" << 'PYEOF' 2>/dev/null || true
+import json, os, sys, time
+path = "/tmp/shatrox-state.json"
+owner_ts = float(sys.argv[1])
+try:
+    with open(path, "r") as f:
+        cur = json.load(f)
+    if cur.get("ts") != owner_ts:
+        sys.exit(0)
+except Exception:
+    pass
+payload = {"state": "wake_listening", "text": "", "question": "", "answer": "", "ts": time.time()}
+tmp = path + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(payload, f)
+os.chmod(tmp, 0o666)
+os.replace(tmp, path)
+PYEOF
+    fi
+}
+trap restore_display_state EXIT
+
 # Use Piper for TTS and play through aplay
-echo "$1" | piper --model "$VOICE_MODEL" --output_file - | aplay -D "$AUDIO_DEVICE" 2>/dev/null
+echo "$TEXT" | piper --model "$VOICE_MODEL" --output_file - | aplay -D "$AUDIO_DEVICE" 2>/dev/null
 
 exit 0

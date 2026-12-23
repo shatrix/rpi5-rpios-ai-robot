@@ -11,6 +11,7 @@ import time
 import subprocess
 import sys
 import os
+import json
 import threading
 import socket
 
@@ -40,12 +41,14 @@ INPUT_PINS = list(BUTTON_MAP.keys())
 CHIP_PATH = "/dev/gpiochip4"  # RPi 5 on Raspberry Pi OS uses gpiochip4
 DEBOUNCE_MS = 50  # 50ms is sufficient for mechanical bounce, 200ms is too long for quick clicks
 DISPLAY_LOG = "/tmp/shatrox-display.log"
+DISPLAY_STATE_FILE = "/tmp/shatrox-state.json"
 AI_CHATBOT_SOCKET = "/tmp/ai-chatbot.sock"
 
 last_press_time = {}
 k1_is_recording = False
 k1_recording_start_time = None  # RELIABILITY FIX: Track when K1 recording started
 K1_RECORDING_TIMEOUT = 15  # Seconds - force stop if stuck
+speak_lock = threading.Lock()
 
 # Track which buttons have active threads running
 # Only track K1 (long-running LLM task)
@@ -64,6 +67,53 @@ def display_print(msg, end='\n'):
             f.flush()
     except Exception as e:
         print(f"Warning: Could not write to display log: {e}", file=sys.stderr)
+
+
+def write_display_state(state, text="", question="", answer=""):
+    """Atomically update QML display state file and return written timestamp."""
+    ts = time.time()
+    payload = {
+        "state": state,
+        "text": text,
+        "question": question,
+        "answer": answer,
+        "ts": ts,
+    }
+    try:
+        tmp_path = f"{DISPLAY_STATE_FILE}.tmp"
+        with open(tmp_path, 'w') as f:
+            json.dump(payload, f)
+        os.chmod(tmp_path, 0o666)
+        os.replace(tmp_path, DISPLAY_STATE_FILE)
+    except Exception as e:
+        print(f"Warning: Could not write display state: {e}", file=sys.stderr)
+    return ts
+
+
+def restore_idle_if_owner(owner_ts):
+    """Return display to wake_listening only if no newer state took over."""
+    try:
+        with open(DISPLAY_STATE_FILE, 'r') as f:
+            current = json.load(f)
+        if current.get("ts") != owner_ts:
+            return
+    except Exception:
+        pass
+    write_display_state("wake_listening")
+
+
+def speak_with_display(spoken_text, display_text=None, question="", state="speaking", restore_idle=True):
+    """Speak text via Piper while updating the QML robot face state."""
+    shown = display_text if display_text is not None else spoken_text
+    with speak_lock:
+        owner_ts = write_display_state(state, text=shown, question=question, answer=shown)
+        try:
+            subprocess.run(["speak", spoken_text], timeout=30)
+        except Exception as e:
+            display_print(f"[SPEAK] TTS failed: {e}")
+        finally:
+            if restore_idle:
+                restore_idle_if_owner(owner_ts)
 
 
 def send_ai_command(command):
@@ -141,10 +191,13 @@ def _handle_button_press_impl(button_name, event_type):
         # ----------------------------------------------
         if button_name == "K8":
             display_print("[K8] System shutdown initiated...")
-            subprocess.Popen([
-                "speak",
-                "System is shutting down in 3 2 1  "
-            ]).wait()  # Wait for TTS to complete
+            speak_with_display(
+                "System is shutting down in 3 2 1",
+                display_text="System shutting down in 3, 2, 1...",
+                question="System",
+                state="shutdown",
+                restore_idle=False,
+            )
             display_print("[K8] Shutting down now...")
             subprocess.run(["shutdown", "-h", "now"])
             return
@@ -154,10 +207,11 @@ def _handle_button_press_impl(button_name, event_type):
         # ----------------------------------------------
         if button_name == "K4":
             display_print("[K4] Playing fun sound...")
-            subprocess.Popen([
-                "speak",
-                "zoozoo haii yaii yaii"
-            ])
+            speak_with_display(
+                "zoozoo haii yaii yaii",
+                display_text="Zoozoo haii yaii yaii!",
+                state="happy_speaking",
+            )
             return
 
         # ----------------------------------------------
@@ -165,10 +219,9 @@ def _handle_button_press_impl(button_name, event_type):
         # ----------------------------------------------
         if button_name == "K2":
             display_print("[K2] Speaking greeting message...")
-            subprocess.Popen([
-                "speak",
-                "Hi, I'm Jarvis — an AI-powered robot here to answer your questions"
-            ])
+            speak_with_display(
+                "Hi, I'm Jarvis, an AI-powered robot here to answer your questions",
+            )
             return
 
     finally:

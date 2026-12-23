@@ -27,8 +27,8 @@ while true; do
             echo "$(date +%s%N)" > "$TRIGGER_FILE"
             echo "Touch detected! IRQ delta: $IRQ_DELTA (count: $LAST_COUNT -> $CURRENT_COUNT)"
             
-            # Play laugh sound directly
-            speak "ha ha ha ha ha!" &
+            # Play laugh sound directly (keep face in laugh mode instead of Q&A drawer)
+            SHATROX_SPEAK_SILENT_UI=1 speak "ha ha ha ha ha!" &
             
             LAST_TRIGGER_TIME=$CURRENT_TIME
         fi
