@@ -66,6 +66,7 @@ smart_install 0755 "$SCRIPT_DIR/python/ai-chatbot.py" /usr/local/bin/ai-chatbot.
 smart_install 0644 "$SCRIPT_DIR/python/system_tools.py" /usr/local/bin/system_tools.py
 smart_install 0644 "$SCRIPT_DIR/python/filler_audio.py" /usr/local/bin/filler_audio.py
 smart_install 0644 "$SCRIPT_DIR/python/stop_control.py" /usr/local/bin/stop_control.py
+smart_install 0644 "$SCRIPT_DIR/python/voice_metrics.py" /usr/local/bin/voice_metrics.py
 smart_install 0755 "$SCRIPT_DIR/python/shatrox-buttons.py" /usr/local/bin/shatrox-buttons.py
 smart_install 0755 "$SCRIPT_DIR/python/motor_controller.py" /usr/local/bin/motor_controller.py
 
@@ -87,6 +88,8 @@ smart_install 0755 "$SCRIPT_DIR/scripts-helpers/speak" /usr/local/bin/speak
 smart_install 0755 "$SCRIPT_DIR/scripts-helpers/detect-audio.sh" /usr/local/bin/detect-audio.sh
 smart_install 0755 "$SCRIPT_DIR/scripts-helpers/startup-sound.sh" /usr/local/bin/startup-sound.sh
 smart_install 0755 "$SCRIPT_DIR/scripts-helpers/explore" /usr/local/bin/explore
+smart_install 0755 "$SCRIPT_DIR/scripts-helpers/voice-bench" /usr/local/bin/voice-bench
+smart_install 0644 "$SCRIPT_DIR/scripts-helpers/voice-bench-corpus.json" /usr/local/bin/voice-bench-corpus.json
 
 echo "✓ Helper scripts installed"
 
@@ -197,8 +200,8 @@ chmod 750 /run/ai-robot/recordings
 touch /run/ai-robot/display.log
 chmod 644 /run/ai-robot/display.log
 
-touch /var/log/robot-ai.log /var/log/shatrox-motor.log
-chmod 644 /var/log/robot-ai.log /var/log/shatrox-motor.log
+touch /var/log/robot-ai.log /var/log/shatrox-motor.log /var/log/robot-voice-metrics.jsonl
+chmod 644 /var/log/robot-ai.log /var/log/shatrox-motor.log /var/log/robot-voice-metrics.jsonl
 
 echo "✓ Runtime directories created"
 

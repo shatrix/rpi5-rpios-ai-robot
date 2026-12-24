@@ -8,6 +8,15 @@
     copytruncate
 }
 
+/var/log/robot-voice-metrics.jsonl {
+    weekly
+    rotate 4
+    compress
+    missingok
+    notifempty
+    copytruncate
+}
+
 /var/log/rpi5-ai-robot-setup.log {
     monthly
     rotate 6

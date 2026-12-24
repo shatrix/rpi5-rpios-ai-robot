@@ -385,6 +385,23 @@ Configured under `[fillers]`:
 | `cache_dir` | `/var/cache/ai-chatbot/fillers` | Persistent WAV cache |
 | `phrases` | pipe-delimited list | Phrases synthesized once with Piper on startup |
 
+### Voice Telemetry (Phase 0)
+
+Configured under `[telemetry]` (additive JSONL instrumentation; disable with `enabled = false`):
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `enabled` | `true` in template, `false` in code defaults | Write structured turn/latency events |
+| `events_file` | `/var/log/robot-voice-metrics.jsonl` | JSONL event destination (logrotated weekly) |
+| `include_text` | `false` | Keep false to log lengths/timings only, never raw transcripts |
+| `log_resources` | `true` | Attach CPU temp/frequency/throttle/RSS/swap snapshot to turn end |
+
+Inspect telemetry:
+
+```bash
+python3 /usr/local/bin/voice_metrics.py summarize /var/log/robot-voice-metrics.jsonl
+```
+
 ### Optional Motor Overrides
 
 `/etc/motor-control/config.ini` is optional; missing keys and file fall back to calibrated constants in `python/motor_controller.py`:
@@ -516,6 +533,17 @@ sudo bash scripts-helpers/verify-robot.sh --with-motion  # Floor-safe: brief pul
 
 Checks include active services, RAM headroom, boot error journal, `/run/ai-robot` IPC/sockets, state/motion JSON schemas, I2C PCA9685, GPIO consumers, camera capture, live llama-server health/SLA, tool-call JSON, vision, and optional motion transitions.
 
+### Phase 0 Voice Baseline
+
+The read-only baseline benchmark measures Pi 5 warm LLM/tool latency, Piper synthesis, VOSK transcription/router accuracy, OpenWakeWord inference, and thermal/resource conditions without executing robot actions:
+
+```bash
+sudo voice-bench --label phase0-baseline --repeats 3
+python3 /usr/local/bin/voice_metrics.py summarize /var/log/robot-voice-metrics.jsonl
+```
+
+Reports are saved under `/var/lib/ai-chatbot/voice-benchmark/`. Synthetic ASR fixtures are cached at `/var/lib/ai-chatbot/voice-corpus-synthetic/`; real recordings can be placed at `/var/lib/ai-chatbot/voice-corpus/<id>.wav` using the IDs in `scripts-helpers/voice-bench-corpus.json`. See [docs/VOICE_PHASE0_BASELINE.md](docs/VOICE_PHASE0_BASELINE.md) for measured baseline results.
+
 See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, LED/display, and log-pattern test cases.
 
 ---
@@ -599,14 +627,14 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 
 | Path | Contents |
 |------|----------|
-| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `system_tools.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py` |
+| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `voice_metrics.py`, `system_tools.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py` |
 | `qml/` | Tactile Amber robot face and display/touch/volume helpers |
 | `services/` | systemd units, `llama-server.service`, Ollama override drop-in |
 | `scripts/` | Setup steps `00`-`11` and state helper library |
-| `scripts-helpers/` | `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh` |
+| `scripts-helpers/` | `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, `voice-bench`, `voice-bench-corpus.json` |
 | `config/`, `configs/` | Default `ai-chatbot.ini`, logrotate config, tmpfiles config |
 | `tests/` | Unit, contract, privacy, and mocked-E2E suites |
-| `docs/` | Hardware wiring and pinout reference |
+| `docs/` | Hardware wiring/pinout reference and Phase 0 voice baseline |
 | `.github/workflows/ci.yml` | Continuous integration |
 | `VERIFICATION_GUIDE.md` | Hands-on verification tests and expected log patterns |
 

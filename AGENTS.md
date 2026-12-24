@@ -5,12 +5,12 @@ Guide for AI agents working on this repo: automated setup and runtime stack for 
 ## 1. Repo Shape & Docs To Read
 - **Source of truth is the repo**, not installed copies on the Pi. Edit repo files, deploy, and reinstall via step `08`.
 - `setup.sh` / `deploy-to-rpi.sh`: Stateful root installer (`scripts/00-..` through `11-..`, state lib `scripts/lib/setup-state.sh`) and rsync deploy helper.
-- `python/`: Runtime daemons (`robot_ipc.py`, `ai-chatbot.py`, `system_tools.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`) and `requirements.txt`.
+- `python/`: Runtime daemons (`robot_ipc.py`, `ai-chatbot.py`, `voice_metrics.py`, `system_tools.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`) and `requirements.txt`.
 - `qml/`: QtQuick 2.15 robot face (`shatrox-display.qml`, `shatrox-display-start`, `shatrox-touch-monitor`, `shatrox-volume-monitor`).
 - `services/`: 8 systemd unit files + `ollama-override.conf` installed to `/etc/systemd/system/`.
-- `scripts-helpers/`: `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, and deprecated `import-ollama-models.sh`.
+- `scripts-helpers/`: `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, `voice-bench`, `voice-bench-corpus.json`, and deprecated `import-ollama-models.sh`.
 - `config/` & `configs/`: Default `ai-chatbot.ini`, `logrotate-ai-robot`, and `tmpfiles-ai-robot.conf`.
-- **Docs:** `README.md` (overview), `docs/HARDWARE_CONNECTIONS.md` (wiring/pinout reference), `VERIFICATION_GUIDE.md` (hands-on test cases and expected log patterns), `models/model-urls.txt`.
+- **Docs:** `README.md` (overview), `docs/HARDWARE_CONNECTIONS.md` (wiring/pinout reference), `docs/VOICE_PHASE0_BASELINE.md` (measured Phase 0 baseline), `VERIFICATION_GUIDE.md` (hands-on test cases and expected log patterns), `models/model-urls.txt`.
 
 ## 2. Hardware & GPIO Pinout Rules
 Target: **RPi 5 (4GB+ RAM, `aarch64`)** + official Active Cooler. GPIO uses **`/dev/gpiochip4`** with `gpiod >= 2.0.0` (`gpiod.request_lines`).
@@ -45,7 +45,8 @@ Target: **RPi 5 (4GB+ RAM, `aarch64`)** + official Active Cooler. GPIO uses **`/
   - **`/run/ai-robot/shatrox-motor-control.sock`** (JSON, `system_tools.py` / `test-motors.sh` -> motor): `move_forward`, `move_backward`, `turn_left`, `turn_right`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior` (`stop_only`|`backup`|`backup_and_turn`), `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`.
   - **QML File-Polled IPC** (`XMLHttpRequest` `file://`, written via `python/robot_ipc.py` with `flock` + `mkstemp` atomic replace): `/run/ai-robot/state.json` (200ms, versioned `{version, state, text, question, answer, event, event_ts, owner, ts}` for speech/expression/Q&A drawer), `/run/ai-robot/motion.json` (150ms, versioned `{version, action, obstacle, ts}` from `motor_controller.py` for turn gaze & obstacle reflexes), `/run/ai-robot/qa-display.txt` (500ms legacy fallback), `/run/ai-robot/photo-trigger` + `/run/ai-robot/latest-photo.jpg` (200ms, 5s viewfinder overlay), `/run/ai-robot/touch-trigger` (100ms, laugh), `/run/ai-robot/volume-status` (500ms), `/sys/class/thermal/thermal_zone0/temp` (1000ms), `/run/ai-robot/display.log`.
   - **Work dirs:** `/run/ai-robot/recordings/` (`0750`), `/run/ai-robot/camera/` (`0755`).
-- **System Paths:** `/boot/firmware/config.txt`, `/etc/asound.conf`, `/etc/ai-chatbot/config.ini`, `/etc/tmpfiles.d/shatrox-robot.conf`, `/etc/logrotate.d/ai-robot`, `/etc/systemd/system/ai-chatbot.service.d/backend.conf`, `/etc/systemd/system/ollama.service.d/override.conf`, `/usr/share/llama-models/{model.gguf,mmproj.gguf}`, `/var/cache/ai-chatbot/fillers/`, `/usr/share/vosk-models/default`, `/usr/share/piper-voices/default.onnx`, `/usr/share/openwakeword-models/`, `/var/lib/rpi5-ai-robot/setup-state.json`.
+- **System Paths:** `/boot/firmware/config.txt`, `/etc/asound.conf`, `/etc/ai-chatbot/config.ini`, `/etc/tmpfiles.d/shatrox-robot.conf`, `/etc/logrotate.d/ai-robot`, `/etc/systemd/system/ai-chatbot.service.d/backend.conf`, `/etc/systemd/system/ollama.service.d/override.conf`, `/usr/share/llama-models/{model.gguf,mmproj.gguf}`, `/var/cache/ai-chatbot/fillers/`, `/var/cache/ai-chatbot/telemetry-context.json`, `/var/log/robot-voice-metrics.jsonl`, `/var/lib/ai-chatbot/voice-benchmark/`, `/var/lib/ai-chatbot/voice-corpus/`, `/var/lib/ai-chatbot/voice-corpus-synthetic/`, `/usr/share/vosk-models/default`, `/usr/share/piper-voices/default.onnx`, `/usr/share/openwakeword-models/`, `/var/lib/rpi5-ai-robot/setup-state.json`.
+- **Voice telemetry config (`[telemetry]`):** additive JSONL instrumentation; `include_text=false` by default so raw transcripts are never logged. `voice-bench` is read-only/side-effect-free (no actions executed) and uses the fixed corpus in `scripts-helpers/voice-bench-corpus.json`; real human recordings can override fixtures in `/var/lib/ai-chatbot/voice-corpus/<id>.wav`.
 
 ### Runtime Pipelines
 - **Voice & AI (`ai-chatbot.py` + `system_tools.py`):**
@@ -83,6 +84,10 @@ bash -n setup.sh deploy-to-rpi.sh scripts/*.sh scripts/lib/*.sh scripts-helpers/
 sudo bash scripts-helpers/verify-robot.sh           # Desk-safe (no motor motion)
 sudo bash scripts-helpers/verify-robot.sh --with-motion
 
+# On RPi 5 (Phase 0 read-only voice baseline + telemetry summary)
+sudo voice-bench --label phase0-baseline --repeats 3
+python3 /usr/local/bin/voice_metrics.py summarize /var/log/robot-voice-metrics.jsonl
+
 # Targeted Pi checks
 sudo systemctl status llama-server ai-chatbot shatrox-buttons shatrox-display shatrox-touch-monitor shatrox-volume-monitor shatrox-motor-control
 sudo journalctl -u <service> -f
@@ -92,7 +97,7 @@ cat /run/ai-robot/state.json        # Check structured display state
 cat /run/ai-robot/motion.json       # Check motor & obstacle reflex state
 sudo bash scripts-helpers/test-motors.sh
 ```
-Logs: `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/var/log/rpi5-ai-robot-setup.log`, `/run/ai-robot/display.log`.
+Logs: `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/var/log/robot-voice-metrics.jsonl`, `/var/log/rpi5-ai-robot-setup.log`, `/run/ai-robot/display.log`.
 
 ## 7. Core Rules, Git & Communication
 - **Verify first:** Read files before claiming facts. Do not infer behavior from names or README alone.
@@ -100,4 +105,14 @@ Logs: `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/var/log/rpi5-ai-r
 - **Keep docs in sync:** If changing GPIOs, IPC sockets/files, or systemd units, update `docs/HARDWARE_CONNECTIONS.md`, `README.md`, `scripts/08-install-services.sh`, and this `AGENTS.md`.
 - **Destructive actions (require explicit approval):** Deleting files outside scope, rewriting git history, force push, hard reset, hardware/firmware writes, or modifying system state outside the repo.
 - **Public repo & Git:** Never expose real LAN/WAN IPs, hostnames, credentials, tokens, or EXIF metadata (use `<RPI_IP>`, `<OLLAMA_HOST>:11434`). Never add `Co-authored-by` or AI attribution. Never commit, branch, tag, or push unless explicitly asked.
+- **Commit messages:** When a commit is explicitly requested, use a meaningful subject plus concise body explaining what changed, why, and how it was verified. Keep the complete message to **10 lines or fewer** including blank lines. No AI attribution.
 - **Communication:** Plain ASCII by default. No filler, apologies, or leading narration. State what changed, why, and how it was verified; separate facts from assumptions.
+- **Verify facts yourself first:** The robot Pi is reachable over SSH with passwordless sudo for deploy/verification; check repo files, config, hardware, logs, and live behavior directly before asking the user for facts that can be verified. Never write the real robot IP/hostname/secrets into repo files or docs.
+
+## 8. Voice Upgrade Project Rules (Phase-Gated)
+
+- **Production gates for every phase/sub-phase:** Additive or measurable upgrade only; preserve all existing capabilities. Use feature flags and a one-step rollback. Measure on the real Pi 5 under `llama-server` load with p50/p95/max, success counts, temperature/frequency/throttle/RSS/swap, artifact/config/model hashes, and sufficient repeats. Keep local `pytest`, `py_compile`/`bash -n`, Pi `verify-robot.sh` (`FAIL=0`, no new WARN), and 60-minute soak gates when applicable. Never lower a gate to pass.
+- **Measurement discipline:** Separate quiet controlled measurements from normal household/noisy measurements; record both. Synthetic TTS corpus WER/router accuracy is a smoke baseline only; true human WER and acoustic/end-turn/barge-in tests require real room/mic recordings. Real recordings go in `/var/lib/ai-chatbot/voice-corpus/<id>.wav`. `voice-bench` must remain read-only/side-effect-free. Do not mark background benchmarks complete until they finish.
+- **Locked product decisions:** Target is RPi 5 4 GB with the existing simple USB mic/speakers only (software AEC only; no hardware purchase assumed; if AEC fails its gate, keep K1 + follow-up and report). Keep pinned local `llama-server` `Qwen3.5-0.8B-UD-Q4_K_XL.gguf` + `mmproj-F16.gguf` as baseline unless a measured replacement is approved. English only for now. Web search uses Brave Search API (no LAN SearXNG/headless browser on the Pi). Follow-up listening defaults to every reply, 5 s timeout. Keep wake phrase "Hey Jarvis" for now; document custom OpenWakeWord training for later. Only shutdown requires spoken confirmation; explore does not.
+- **Secrets handling:** Brave API key lives on the Pi in `/etc/ai-chatbot/secrets.env` (`0600 root:root`). It currently contains the raw key without a `BRAVE_API_KEY=` prefix; loaders must accept either format. Never print, log, or commit it.
+- **Phase 0 artifacts:** Privacy-aware telemetry is in `python/voice_metrics.py` (`[telemetry]` config, `include_text=false` default, `/var/log/robot-voice-metrics.jsonl`); read-only baseline tool is `scripts-helpers/voice-bench` with `voice-bench-corpus.json`; measured baseline and methodology are in `docs/VOICE_PHASE0_BASELINE.md`.

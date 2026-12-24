@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "description": "Phase 0 deterministic baseline corpus. Statements are transcribed/classified only; no robot actions are executed.",
+  "asr_fixtures": [
+    {"id": "time_1", "text": "what time is it", "expected_category": "TIME_COMMAND"},
+    {"id": "time_2", "text": "tell me the time", "expected_category": "TIME_COMMAND"},
+    {"id": "date_1", "text": "what is the date today", "expected_category": "DATE_COMMAND"},
+    {"id": "date_2", "text": "what day is it today", "expected_category": "DATE_COMMAND"},
+    {"id": "volume_1", "text": "set volume to fifty percent", "expected_category": "VOLUME_COMMAND"},
+    {"id": "volume_2", "text": "change volume to thirty", "expected_category": "VOLUME_COMMAND"},
+    {"id": "camera_1", "text": "take a picture", "expected_category": "CAMERA_COMMAND"},
+    {"id": "camera_2", "text": "what do you see", "expected_category": "CAMERA_COMMAND"},
+    {"id": "stop_1", "text": "stop moving", "expected_category": "MOTOR_STOP"},
+    {"id": "stop_2", "text": "halt", "expected_category": "MOTOR_STOP"},
+    {"id": "shutdown_1", "text": "shut down", "expected_category": "SHUTDOWN_COMMAND"},
+    {"id": "shutdown_2", "text": "power off", "expected_category": "SHUTDOWN_COMMAND"},
+    {"id": "forward_1", "text": "go forward", "expected_category": "MOTOR_FORWARD"},
+    {"id": "forward_2", "text": "move ahead", "expected_category": "MOTOR_FORWARD"},
+    {"id": "backward_1", "text": "go backward", "expected_category": "MOTOR_BACKWARD"},
+    {"id": "backward_2", "text": "back up", "expected_category": "MOTOR_BACKWARD"},
+    {"id": "left_1", "text": "turn left", "expected_category": "MOTOR_LEFT"},
+    {"id": "left_2", "text": "rotate left", "expected_category": "MOTOR_LEFT"},
+    {"id": "right_1", "text": "turn right", "expected_category": "MOTOR_RIGHT"},
+    {"id": "right_2", "text": "rotate right", "expected_category": "MOTOR_RIGHT"},
+    {"id": "explore_1", "text": "explore", "expected_category": "MOTOR_EXPLORE"},
+    {"id": "explore_2", "text": "start exploring", "expected_category": "MOTOR_EXPLORE"},
+    {"id": "distance_1", "text": "how far is the obstacle", "expected_category": "DISTANCE_QUERY"},
+    {"id": "distance_2", "text": "what is the distance", "expected_category": "DISTANCE_QUERY"},
+    {"id": "search_1", "text": "find my phone", "expected_category": "VISION_SEARCH"},
+    {"id": "search_2", "text": "look for the red ball", "expected_category": "VISION_SEARCH"},
+    {"id": "come_1", "text": "come here", "expected_category": "VISION_COME_HERE"},
+    {"id": "come_2", "text": "follow me", "expected_category": "VISION_COME_HERE"},
+    {"id": "chat_1", "text": "what is the capital of egypt", "expected_category": null},
+    {"id": "chat_2", "text": "tell me a short joke", "expected_category": null}
+  ],
+  "compound_fixtures": [
+    {"id": "compound_1", "text": "turn left and then go forward"},
+    {"id": "compound_2", "text": "set volume to fifty and tell me the time"},
+    {"id": "compound_3", "text": "stop moving and take a picture"},
+    {"id": "compound_4", "text": "what time is it and what day is today"},
+    {"id": "compound_5", "text": "find my phone and then come here"},
+    {"id": "compound_6", "text": "go forward for two seconds and then turn right"},
+    {"id": "compound_7", "text": "explore then stop"},
+    {"id": "compound_8", "text": "take a picture and tell me what you see"}
+  ],
+  "correction_fixtures": [
+    {"id": "correction_1", "text": "no I meant turn right"},
+    {"id": "correction_2", "text": "turn right instead"},
+    {"id": "correction_3", "text": "do that again"},
+    {"id": "correction_4", "text": "a little slower"},
+    {"id": "correction_5", "text": "stop that"},
+    {"id": "correction_6", "text": "never mind"}
+  ],
+  "web_intent_fixtures": [
+    {"id": "web_1", "text": "search the web for Raspberry Pi 5 price"},
+    {"id": "web_2", "text": "what is the weather in Berlin tomorrow"},
+    {"id": "web_3", "text": "are you online"},
+    {"id": "web_4", "text": "look up the latest Raspberry Pi news"},
+    {"id": "web_5", "text": "where did you find that"},
+    {"id": "web_6", "text": "don't use the internet"}
+  ],
+  "endpointing_fixtures": [
+    {"id": "pause_300_finished", "text": "what time is it", "pause_ms": 300, "expect_turn_end": true},
+    {"id": "pause_500_finished", "text": "what time is it", "pause_ms": 500, "expect_turn_end": true},
+    {"id": "pause_800_finished", "text": "turn right", "pause_ms": 800, "expect_turn_end": true},
+    {"id": "pause_500_mid_phrase", "text": "turn left and then go forward", "pause_ms": 500, "expect_turn_end": false},
+    {"id": "pause_800_trailing_and", "text": "turn left and then", "pause_ms": 800, "expect_turn_end": false}
+  ],
+  "tts_fixtures": [
+    "The current time is two thirty in the afternoon.",
+    "Okay, moving forward for two seconds.",
+    "I could not find the red ball nearby.",
+    "Volume set to fifty percent.",
+    "The quick brown fox jumps over the lazy dog."
+  ],
+  "llm_chat_fixtures": [
+    {"id": "llm_chat_1", "prompt": "Reply with one short sentence: what is the capital of Egypt?"},
+    {"id": "llm_chat_2", "prompt": "Reply with one short sentence: why is the sky blue?"},
+    {"id": "llm_chat_3", "prompt": "Reply with one short sentence: what can you do as a robot?"}
+  ],
+  "llm_tool_fixtures": [
+    {
+      "id": "llm_tool_volume",
+      "prompt": "set volume too fifty",
+      "expected_tool": "set_volume",
+      "tool": {
+        "type": "function",
+        "function": {
+          "name": "set_volume",
+          "description": "Set the speaker volume percentage",
+          "parameters": {
+            "type": "object",
+            "properties": {"percent": {"type": "integer", "description": "0-100"}},
+            "required": ["percent"]
+          }
+        }
+      }
+    },
+    {
+      "id": "llm_tool_forward",
+      "prompt": "go forward for two seconds",
+      "expected_tool": "motor_forward",
+      "tool": {
+        "type": "function",
+        "function": {
+          "name": "motor_forward",
+          "description": "Move the robot forward",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "speed": {"type": "integer", "description": "0-100"},
+              "duration": {"type": "number", "description": "seconds"}
+            }
+          }
+        }
+      }
+    }
+  ]
+}

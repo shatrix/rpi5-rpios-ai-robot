@@ -1,0 +1,816 @@
+#!/usr/bin/env python3
+"""
+Phase 0 voice-pipeline baseline benchmark for SHATROX RPi 5 robot.
+
+Read-only / side-effect-free:
+- Does not execute robot actions (no volume change, no motor, no camera).
+- Measures local llama-server warm text/tool latency, Piper synthesis,
+  VOSK transcription + current router accuracy on a fixed corpus,
+  OpenWakeWord inference, and system/resource/thermal conditions.
+- Writes raw samples and summaries as JSON for reproducibility.
+
+Usage:
+  sudo voice-bench --label phase0-baseline --repeats 3
+  sudo voice-bench --label quick --repeats 1 --skip-asr --skip-wake
+"""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+for _candidate in (HERE, HERE.parent / "python"):
+    if (_candidate / "voice_metrics.py").is_file():
+        if str(_candidate) not in sys.path:
+            sys.path.insert(0, str(_candidate))
+
+try:
+    import voice_metrics
+except Exception as exc:  # pragma: no cover - dependency error on bad install
+    print(f"ERROR: cannot import voice_metrics.py: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+try:
+    import requests
+except Exception:
+    requests = None
+
+DEFAULT_CONFIG = "/etc/ai-chatbot/config.ini"
+DEFAULT_CORPUS = HERE / "voice-bench-corpus.json"
+DEFAULT_VOICE_MODEL = "/usr/share/piper-voices/default.onnx"
+DEFAULT_VOSK_MODEL = "/usr/share/vosk-models/default"
+DEFAULT_WAKE_MODEL = "/usr/share/openwakeword-models/hey_jarvis_v0.1.onnx"
+DEFAULT_MODEL_CACHE = "/var/cache/ai-chatbot/telemetry-context.json"
+DEFAULT_CORPUS_AUDIO_DIR = "/var/lib/ai-chatbot/voice-corpus"
+DEFAULT_SYNTH_CACHE_DIR = "/var/lib/ai-chatbot/voice-corpus-synthetic"
+
+
+def _read_config(path):
+    parser = configparser.ConfigParser()
+    parser.read(path)
+    return parser
+
+
+def _cfg(config, section, key, fallback=""):
+    try:
+        if config.has_section(section):
+            return config.get(section, key, fallback=fallback).strip()
+    except Exception:
+        pass
+    return fallback
+
+
+def _run(cmd, timeout=5.0, input_bytes=None):
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=input_bytes,
+            capture_output=True,
+            timeout=timeout,
+        )
+        return {
+            "ok": proc.returncode == 0,
+            "returncode": proc.returncode,
+            "stdout": (proc.stdout or b"").decode("utf-8", "replace"),
+            "stderr": (proc.stderr or b"").decode("utf-8", "replace"),
+            "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": type(exc).__name__,
+            "stdout": "",
+            "stderr": "",
+            "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+        }
+
+
+def _pct(values, p):
+    value = voice_metrics.percentile(values, p)
+    return round(value, 2) if value is not None else None
+
+
+def _summarize(samples, key, ok_predicate=None):
+    values = []
+    for sample in samples:
+        if not isinstance(sample, dict):
+            continue
+        if ok_predicate is not None and not ok_predicate(sample):
+            continue
+        value = sample.get(key)
+        if isinstance(value, (int, float)):
+            values.append(float(value))
+    if not values:
+        return {"count": 0, "p50_ms": None, "p95_ms": None, "max_ms": None}
+    return {
+        "count": len(values),
+        "p50_ms": _pct(values, 50),
+        "p95_ms": _pct(values, 95),
+        "max_ms": round(max(values), 2),
+    }
+
+
+def _service_state(name):
+    result = _run(["systemctl", "is-active", name], timeout=2.0)
+    text = result.get("stdout", "").strip()
+    return text or "unknown"
+
+
+def _llama_pid():
+    result = _run(["systemctl", "show", "llama-server", "-p", "MainPID", "--value"], timeout=2.0)
+    try:
+        pid = int(result.get("stdout", "0").strip() or "0")
+        return pid if pid > 0 else None
+    except Exception:
+        return None
+
+
+def _pid_rss_mb(pid):
+    if not pid:
+        return None
+    try:
+        with open(f"/proc/{pid}/status", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return round(int(line.split()[1]) / 1024.0, 1)
+    except Exception:
+        pass
+    return None
+
+
+def _collect_conditions(config, config_path, corpus_path):
+    now = datetime.now(timezone.utc).isoformat()
+    services = [
+        "ai-chatbot", "llama-server", "shatrox-buttons", "shatrox-display",
+        "shatrox-touch-monitor", "shatrox-volume-monitor",
+        "shatrox-motor-control", "startup-sound",
+    ]
+    llama_pid = _llama_pid()
+    audio_output = _run(["aplay", "-l"], timeout=3.0)
+    audio_input = _run(["arecord", "-l"], timeout=3.0)
+    return {
+        "collected_at": now,
+        "system": voice_metrics.snapshot_system_info(),
+        "resources": voice_metrics.snapshot_resources(),
+        "services": {name: _service_state(name) for name in services},
+        "llama_server_pid": llama_pid,
+        "llama_server_rss_mb": _pid_rss_mb(llama_pid),
+        "audio_output": [ln for ln in audio_output.get("stdout", "").splitlines() if ln.startswith("card ")][:4],
+        "audio_input": [ln for ln in audio_input.get("stdout", "").splitlines() if ln.startswith("card ")][:4],
+        "config_path": config_path,
+        "config_sha256": voice_metrics.file_sha256(config_path) if os.path.isfile(config_path) else None,
+        "corpus_path": str(corpus_path),
+        "corpus_sha256": voice_metrics.file_sha256(corpus_path) if os.path.isfile(corpus_path) else None,
+        "backend": _cfg(config, "llm", "backend", "llamacpp"),
+        "llamacpp_url": _cfg(config, "llamacpp", "server_url", "http://127.0.0.1:8080").rstrip("/"),
+        "llamacpp_model": _cfg(config, "llamacpp", "model_name", "qwen3.5"),
+        "vosk_model_path": _cfg(config, "vosk", "model_path", DEFAULT_VOSK_MODEL),
+        "wake_word_model_path": _cfg(config, "wake_word", "model_path", DEFAULT_WAKE_MODEL),
+        "telemetry": {
+            "enabled": _cfg(config, "telemetry", "enabled", "false"),
+            "events_file": _cfg(config, "telemetry", "events_file", voice_metrics.DEFAULT_EVENTS_FILE),
+            "include_text": _cfg(config, "telemetry", "include_text", "false"),
+        },
+    }
+
+
+def _warmup_llm(url, model):
+    if requests is None:
+        return {"ok": False, "error": "requests_missing"}
+    try:
+        health = requests.get(f"{url}/health", timeout=5.0)
+        result = {
+            "health_status": health.status_code,
+            "health_ms": None,
+        }
+        t0 = time.monotonic()
+        response = requests.post(
+            f"{url}/v1/chat/completions",
+            json={
+                "model": model,
+                "messages": [{"role": "user", "content": "Reply with one word: hello"}],
+                "max_tokens": 12,
+                "temperature": 0.1,
+            },
+            timeout=60.0,
+        )
+        response.raise_for_status()
+        result.update({
+            "ok": True,
+            "health_ms": round((time.monotonic() - t0) * 1000.0, 2),
+        })
+        return result
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def bench_llm(url, model, corpus, repeats):
+    out = {"warmup": _warmup_llm(url, model), "chat": [], "tool": []}
+    if requests is None:
+        out["skipped"] = "requests package not installed"
+        return out
+    if not out["warmup"].get("ok"):
+        out["skipped"] = "llama-server warmup failed"
+        return out
+
+    for fixture in corpus.get("llm_chat_fixtures", []):
+        for attempt in range(repeats):
+            sample = {"id": fixture["id"], "attempt": attempt + 1, "ok": False}
+            t0 = time.monotonic()
+            try:
+                response = requests.post(
+                    f"{url}/v1/chat/completions",
+                    json={
+                        "model": model,
+                        "messages": [
+                            {"role": "system", "content": "You are a concise robot assistant. Answer in one short sentence."},
+                            {"role": "user", "content": fixture["prompt"]},
+                        ],
+                        "max_tokens": 60,
+                        "temperature": 0.7,
+                    },
+                    timeout=60.0,
+                )
+                response.raise_for_status()
+                data = response.json()
+                content = (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
+                sample.update({
+                    "ok": bool(content),
+                    "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                    "content_chars": len(content),
+                    "completion_tokens": (data.get("usage") or {}).get("completion_tokens"),
+                    "timings": data.get("timings") if isinstance(data.get("timings"), dict) else None,
+                })
+                if not content:
+                    sample["error"] = "empty_content"
+            except Exception as exc:
+                sample.update({
+                    "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+            out["chat"].append(sample)
+
+    for fixture in corpus.get("llm_tool_fixtures", []):
+        for attempt in range(repeats):
+            sample = {"id": fixture["id"], "attempt": attempt + 1, "ok": False}
+            t0 = time.monotonic()
+            try:
+                response = requests.post(
+                    f"{url}/v1/chat/completions",
+                    json={
+                        "model": model,
+                        "messages": [
+                            {"role": "system", "content": "Use the available tool for the command."},
+                            {"role": "user", "content": fixture["prompt"]},
+                        ],
+                        "tools": [fixture["tool"]],
+                        "max_tokens": 80,
+                        "temperature": 0.2,
+                    },
+                    timeout=60.0,
+                )
+                response.raise_for_status()
+                data = response.json()
+                calls = data.get("choices", [{}])[0].get("message", {}).get("tool_calls") or []
+                call_name = calls[0].get("function", {}).get("name") if calls else None
+                raw_args = calls[0].get("function", {}).get("arguments") if calls else None
+                if isinstance(raw_args, str):
+                    try:
+                        args = json.loads(raw_args)
+                    except Exception:
+                        args = None
+                else:
+                    args = raw_args
+                sample.update({
+                    "ok": call_name == fixture["expected_tool"],
+                    "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                    "tool_name": call_name,
+                    "expected_tool": fixture["expected_tool"],
+                    "args_keys": sorted(args.keys()) if isinstance(args, dict) else [],
+                    "completion_tokens": (data.get("usage") or {}).get("completion_tokens"),
+                    "timings": data.get("timings") if isinstance(data.get("timings"), dict) else None,
+                })
+                if not sample["ok"]:
+                    sample["error"] = "tool_mismatch"
+            except Exception as exc:
+                sample.update({
+                    "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+            out["tool"].append(sample)
+
+    out["summary"] = {
+        "chat": _summarize(
+            out["chat"], "elapsed_ms",
+            ok_predicate=lambda s: s.get("ok") and "elapsed_ms" in s,
+        ),
+        "tool": _summarize(
+            out["tool"], "elapsed_ms",
+            ok_predicate=lambda s: s.get("ok") and "elapsed_ms" in s,
+        ),
+        "chat_success": f"{sum(1 for s in out['chat'] if s.get('ok'))}/{len(out['chat'])}",
+        "tool_success": f"{sum(1 for s in out['tool'] if s.get('ok'))}/{len(out['tool'])}",
+    }
+    return out
+
+
+def _find_piper():
+    found = shutil.which("piper")
+    if found:
+        return found
+    for candidate in ("/usr/local/bin/piper", "/usr/bin/piper"):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _wav_info(path):
+    try:
+        with wave.open(str(path), "rb") as wf:
+            frames = wf.getnframes()
+            rate = wf.getframerate()
+            channels = wf.getnchannels()
+            width = wf.getsampwidth()
+        return {
+            "frames": frames,
+            "rate": rate,
+            "channels": channels,
+            "sampwidth": width,
+            "duration_ms": round((frames / rate) * 1000.0, 2) if rate else None,
+        }
+    except Exception:
+        return {}
+
+
+def bench_piper(piper_bin, voice_model, phrases, repeats):
+    out = {"samples": [], "skipped": None}
+    if not piper_bin or not os.path.isfile(voice_model):
+        out["skipped"] = "piper or voice model missing"
+        return out
+    with tempfile.TemporaryDirectory(prefix="voice-bench-piper-") as tmp:
+        for idx, phrase in enumerate(phrases):
+            for attempt in range(repeats):
+                out_path = Path(tmp) / f"piper-{idx}-{attempt}.wav"
+                sample = {"id": f"tts_{idx}", "attempt": attempt + 1, "ok": False}
+                t0 = time.monotonic()
+                try:
+                    proc = subprocess.run(
+                        [piper_bin, "--model", voice_model, "--output_file", str(out_path)],
+                        input=phrase.encode("utf-8"),
+                        capture_output=True,
+                        timeout=60.0,
+                    )
+                    elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+                    info = _wav_info(out_path) if proc.returncode == 0 else {}
+                    audio_ms = info.get("duration_ms")
+                    sample.update({
+                        "ok": proc.returncode == 0 and bool(audio_ms),
+                        "elapsed_ms": elapsed_ms,
+                        "audio_ms": audio_ms,
+                        "rtf": round(elapsed_ms / audio_ms, 4) if audio_ms else None,
+                        "text_chars": len(phrase),
+                    })
+                    if not sample["ok"]:
+                        sample["error"] = f"returncode={proc.returncode}"
+                except Exception as exc:
+                    sample.update({
+                        "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                        "error": f"{type(exc).__name__}: {exc}",
+                    })
+                finally:
+                    try:
+                        out_path.unlink()
+                    except OSError:
+                        pass
+                out["samples"].append(sample)
+    out["summary"] = {
+        "synthesis": _summarize(out["samples"], "elapsed_ms", ok_predicate=lambda s: s.get("ok")),
+        "audio_duration": _summarize(out["samples"], "audio_ms", ok_predicate=lambda s: s.get("ok")),
+        "rtf_samples": [s.get("rtf") for s in out["samples"] if s.get("rtf") is not None],
+        "success": f"{sum(1 for s in out['samples'] if s.get('ok'))}/{len(out['samples'])}",
+    }
+    rtfs = [s["rtf"] for s in out["samples"] if isinstance(s.get("rtf"), (int, float))]
+    if rtfs:
+        out["summary"]["rtf_p50"] = round(float(voice_metrics.percentile(rtfs, 50)), 4)
+        out["summary"]["rtf_p95"] = round(float(voice_metrics.percentile(rtfs, 95)), 4)
+    return out
+
+
+def _synthesize_wav16k(piper_bin, voice_model, text, dest_path):
+    with tempfile.TemporaryDirectory(prefix="voice-bench-synth-") as tmp:
+        raw_wav = Path(tmp) / "raw.wav"
+        proc = subprocess.run(
+            [piper_bin, "--model", voice_model, "--output_file", str(raw_wav)],
+            input=text.encode("utf-8"),
+            capture_output=True,
+            timeout=60.0,
+        )
+        if proc.returncode != 0 or not raw_wav.is_file():
+            raise RuntimeError(f"piper failed: rc={proc.returncode}")
+        with wave.open(str(raw_wav), "rb") as wf:
+            channels = wf.getnchannels()
+            width = wf.getsampwidth()
+            rate = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+        if width != 2 or channels != 1:
+            raise RuntimeError(f"unsupported wav format {channels}ch/{width*8}bit")
+        if rate == 16000:
+            pcm = raw
+        else:
+            try:
+                import numpy as np
+                from scipy.signal import resample_poly
+                samples = np.frombuffer(raw, dtype=np.int16)
+                down = 16000
+                up = rate
+                from math import gcd
+                g = gcd(up, down)
+                resampled = resample_poly(samples, down // g, up // g)
+                pcm = resampled.astype(np.int16).tobytes()
+            except Exception as exc:
+                raise RuntimeError(f"resample_failed: {type(exc).__name__}") from exc
+        with wave.open(str(dest_path), "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(16000)
+            out.writeframes(pcm)
+
+
+def _load_wav_16k(wav_path, dest_path):
+    with wave.open(str(wav_path), "rb") as wf:
+        channels = wf.getnchannels()
+        width = wf.getsampwidth()
+        rate = wf.getframerate()
+        raw = wf.readframes(wf.getnframes())
+    if width != 2:
+        raise RuntimeError(f"unsupported wav width {width}")
+    if channels == 1 and rate == 16000:
+        with wave.open(str(dest_path), "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(16000)
+            out.writeframes(raw)
+        return
+    try:
+        import numpy as np
+        from scipy.signal import resample_poly
+        samples = np.frombuffer(raw, dtype=np.int16)
+        if channels > 1:
+            samples = samples.reshape(-1, channels)[:, 0]
+        from math import gcd
+        g = gcd(rate, 16000)
+        resampled = resample_poly(samples, 16000 // g, rate // g)
+        pcm = resampled.astype(np.int16).tobytes()
+    except Exception as exc:
+        raise RuntimeError(f"resample_failed: {type(exc).__name__}") from exc
+    with wave.open(str(dest_path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(16000)
+        out.writeframes(pcm)
+
+
+def _normalize_words(text):
+    return re.findall(r"[a-z0-9']+", (text or "").lower())
+
+
+def _wer(expected, actual):
+    ref = _normalize_words(expected)
+    hyp = _normalize_words(actual)
+    if not ref:
+        return 0.0 if not hyp else 1.0
+    prev = list(range(len(hyp) + 1))
+    for i, rword in enumerate(ref, 1):
+        cur = [i] + [0] * len(hyp)
+        for j, hword in enumerate(hyp, 1):
+            cost = 0 if rword == hword else 1
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+        prev = cur
+    return prev[-1] / len(ref)
+
+
+def bench_vosk(corpus, config, piper_bin, voice_model, repeats):
+    out = {"samples": [], "skipped": None}
+    vosk_model_path = _cfg(config, "vosk", "model_path", DEFAULT_VOSK_MODEL)
+    if not os.path.isdir(vosk_model_path):
+        out["skipped"] = f"vosk model missing: {vosk_model_path}"
+        return out
+    if not piper_bin or not os.path.isfile(voice_model):
+        out["skipped"] = "piper/voice model required for synthetic fixtures"
+        return out
+    try:
+        from vosk import KaldiRecognizer, Model, SetLogLevel
+        SetLogLevel(-1)
+    except Exception as exc:
+        out["skipped"] = f"vosk unavailable: {type(exc).__name__}"
+        return out
+    try:
+        import system_tools
+        detect_category = getattr(system_tools, "detect_command_category", None)
+    except Exception:
+        detect_category = None
+
+    t0 = time.monotonic()
+    try:
+        vosk_model = Model(vosk_model_path)
+    except Exception as exc:
+        out["skipped"] = f"vosk model load failed: {type(exc).__name__}"
+        return out
+    out["model_load_ms"] = round((time.monotonic() - t0) * 1000.0, 2)
+
+    audio_dir = Path(os.environ.get("VOICE_CORPUS_DIR", DEFAULT_CORPUS_AUDIO_DIR))
+    synth_cache_dir = Path(os.environ.get("VOICE_CORPUS_SYNTHETIC_DIR", DEFAULT_SYNTH_CACHE_DIR))
+    with tempfile.TemporaryDirectory(prefix="voice-bench-asr-") as tmp:
+        tmp_path = Path(tmp)
+        for fixture in corpus.get("asr_fixtures", []):
+            fixture_id = fixture["id"]
+            sample_wav = tmp_path / f"{fixture_id}.wav"
+            source = "piper_synthetic"
+            try:
+                recorded = audio_dir / f"{fixture_id}.wav"
+                cached_synth = synth_cache_dir / f"{fixture_id}.wav"
+                if recorded.is_file():
+                    _load_wav_16k(recorded, sample_wav)
+                    source = "recorded"
+                elif cached_synth.is_file():
+                    _load_wav_16k(cached_synth, sample_wav)
+                    source = "piper_synthetic_cached"
+                else:
+                    synth_cache_dir.mkdir(parents=True, exist_ok=True)
+                    fd, tmp_synth = tempfile.mkstemp(prefix=".tmp-", suffix=".wav", dir=str(synth_cache_dir))
+                    os.close(fd)
+                    tmp_synth_path = Path(tmp_synth)
+                    try:
+                        _synthesize_wav16k(piper_bin, voice_model, fixture["text"], tmp_synth_path)
+                        os.chmod(tmp_synth_path, 0o644)
+                        os.replace(tmp_synth_path, cached_synth)
+                    finally:
+                        if tmp_synth_path.exists():
+                            try:
+                                tmp_synth_path.unlink()
+                            except OSError:
+                                pass
+                    _load_wav_16k(cached_synth, sample_wav)
+                    source = "piper_synthetic_new"
+            except Exception as exc:
+                for attempt in range(repeats):
+                    out["samples"].append({
+                        "id": fixture_id,
+                        "attempt": attempt + 1,
+                        "ok": False,
+                        "source": source,
+                        "error": f"fixture_prepare_failed: {type(exc).__name__}: {exc}",
+                    })
+                continue
+
+            for attempt in range(repeats):
+                sample = {
+                    "id": fixture_id,
+                    "attempt": attempt + 1,
+                    "ok": False,
+                    "source": source,
+                    "expected_category": fixture.get("expected_category"),
+                }
+                t1 = time.monotonic()
+                try:
+                    with wave.open(str(sample_wav), "rb") as wf:
+                        rec = KaldiRecognizer(vosk_model, wf.getframerate())
+                        rec.SetWords(False)
+                        while True:
+                            data = wf.readframes(4000)
+                            if not data:
+                                break
+                            rec.AcceptWaveform(data)
+                    result = json.loads(rec.FinalResult())
+                    transcript = (result.get("text") or "").strip()
+                    elapsed_ms = round((time.monotonic() - t1) * 1000.0, 2)
+                    predicted = detect_category(transcript) if detect_category else None
+                    expected_category = fixture.get("expected_category")
+                    sample.update({
+                        "ok": bool(transcript),
+                        "latency_ms": elapsed_ms,
+                        "transcript": transcript,
+                        "wer": round(_wer(fixture["text"], transcript), 4),
+                        "predicted_category": predicted,
+                        "category_match": predicted == expected_category,
+                    })
+                    if not transcript:
+                        sample["error"] = "empty_transcript"
+                except Exception as exc:
+                    sample.update({
+                        "latency_ms": round((time.monotonic() - t1) * 1000.0, 2),
+                        "error": f"{type(exc).__name__}: {exc}",
+                    })
+                out["samples"].append(sample)
+
+    oks = [s for s in out["samples"] if s.get("ok")]
+    out["summary"] = {
+        "transcription": _summarize(oks, "latency_ms", ok_predicate=lambda s: s.get("ok")),
+        "wer_mean": round(sum(s["wer"] for s in oks) / len(oks), 4) if oks else None,
+        "category_accuracy": (
+            f"{sum(1 for s in oks if s.get('category_match'))}/{len(oks)}" if oks else "0/0"
+        ),
+        "success": f"{len(oks)}/{len(out['samples'])}",
+        "sources": {
+            "recorded": sum(1 for s in oks if s.get("source") == "recorded"),
+            "piper_synthetic_cached": sum(1 for s in oks if s.get("source") == "piper_synthetic_cached"),
+            "piper_synthetic_new": sum(1 for s in oks if s.get("source") == "piper_synthetic_new"),
+        },
+        "note": "WER/category are component smoke baselines; recorded corpus is required for true human-speech WER.",
+    }
+    return out
+
+
+def bench_wakeword(config):
+    out = {"samples": [], "skipped": None}
+    model_path = _cfg(config, "wake_word", "model_path", DEFAULT_WAKE_MODEL)
+    if not os.path.isfile(model_path):
+        out["skipped"] = f"wake model missing: {model_path}"
+        return out
+    try:
+        import numpy as np
+        from openwakeword.model import Model as WakeWordModel
+    except Exception as exc:
+        out["skipped"] = f"openwakeword unavailable: {type(exc).__name__}"
+        return out
+    t0 = time.monotonic()
+    try:
+        model = WakeWordModel(wakeword_models=[model_path], inference_framework="onnx")
+    except Exception as exc:
+        out["skipped"] = f"wake model load failed: {type(exc).__name__}"
+        return out
+    out["model_load_ms"] = round((time.monotonic() - t0) * 1000.0, 2)
+    silence = np.zeros(1280, dtype=np.int16)
+    try:
+        model.predict(silence)  # warmup
+        for attempt in range(10):
+            t1 = time.monotonic()
+            pred = model.predict(silence)
+            max_score = max(pred.values()) if pred else 0.0
+            out["samples"].append({
+                "attempt": attempt + 1,
+                "ok": True,
+                "latency_ms": round((time.monotonic() - t1) * 1000.0, 2),
+                "max_score_silence": round(float(max_score), 4),
+            })
+    except Exception as exc:
+        out["skipped"] = f"wake predict failed: {type(exc).__name__}: {exc}"
+    out["summary"] = {
+        "inference": _summarize(out["samples"], "latency_ms", ok_predicate=lambda s: s.get("ok")),
+    }
+    return out
+
+
+def _slug(text):
+    value = re.sub(r"[^a-zA-Z0-9_.-]+", "-", str(text or "baseline")).strip("-")
+    return value or "baseline"
+
+
+def _default_output(label):
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    base = Path("/var/lib/ai-chatbot/voice-benchmark") if os.geteuid() == 0 else Path.home() / ".local/state/shatrox-voice-benchmark"
+    return base / f"{_slug(label)}-{stamp}.json"
+
+
+def _write_json_atomic(path, payload):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, sort_keys=True)
+            f.write("\n")
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _print_summary(report):
+    conditions = report["conditions"]
+    results = report["results"]
+    print("=== SHATROX Voice Bench Summary ===")
+    print(f"label: {report['label']}  collected_at: {conditions['collected_at']}")
+    print(f"system: {conditions['system'].get('board', 'unknown')} | {conditions['system'].get('os', 'unknown')} | {conditions['system'].get('kernel', 'unknown')}")
+    resources = conditions.get("resources", {})
+    print(f"resources: temp={resources.get('temp_c')}C freq={resources.get('cpu_freq_mhz')}MHz throttled={resources.get('throttled', resources.get('throttled_raw'))} mem_avail={resources.get('mem_available_mb')}MB")
+    print(f"llama-server: pid={conditions.get('llama_server_pid')} rss={conditions.get('llama_server_rss_mb')}MB")
+    for key, result in results.items():
+        if key == "telemetry" or not isinstance(result, dict):
+            continue
+        if result.get("skipped"):
+            print(f"{key}: SKIPPED ({result['skipped']})")
+            continue
+        summary = result.get("summary") or {}
+        print(f"{key}: {json.dumps(summary, sort_keys=True)}")
+    telemetry = results.get("telemetry")
+    if isinstance(telemetry, dict):
+        print(f"telemetry: {json.dumps(telemetry, sort_keys=True)}")
+    print(f"json: {report['output_path']}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Phase 0 voice-pipeline baseline benchmark")
+    parser.add_argument("--label", default="phase0-baseline")
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--config", default=os.environ.get("SHATROX_CONFIG_FILE", DEFAULT_CONFIG))
+    parser.add_argument("--corpus", default=str(DEFAULT_CORPUS))
+    parser.add_argument("--output", default=None)
+    parser.add_argument("--skip-llm", action="store_true")
+    parser.add_argument("--skip-tts", action="store_true")
+    parser.add_argument("--skip-asr", action="store_true")
+    parser.add_argument("--skip-wake", action="store_true")
+    args = parser.parse_args(argv)
+    repeats = max(1, min(10, int(args.repeats)))
+    started = time.monotonic()
+
+    config_path = args.config
+    config = _read_config(config_path)
+    corpus_path = Path(args.corpus)
+    with open(corpus_path, "r", encoding="utf-8") as f:
+        corpus = json.load(f)
+
+    conditions = _collect_conditions(config, config_path, corpus_path)
+    model_path = "/usr/share/llama-models/model.gguf"
+    if os.path.exists(model_path):
+        conditions["model"] = voice_metrics.resolve_model_context(
+            model_path, cache_path=DEFAULT_MODEL_CACHE, compute_hash=True,
+        )
+    else:
+        conditions["model"] = None
+    script_paths = [Path("/usr/local/bin/ai-chatbot.py"), HERE.parent / "python/ai-chatbot.py"]
+    for candidate in script_paths:
+        if candidate.is_file():
+            conditions["service_artifact"] = {
+                "path": str(candidate),
+                "sha256": voice_metrics.file_sha256(candidate),
+            }
+            break
+    git_result = _run(["git", "-C", str(HERE.parent), "rev-parse", "HEAD"], timeout=2.0)
+    conditions["git_commit"] = git_result.get("stdout", "").strip() if git_result.get("ok") else None
+
+    results = {}
+    llm_url = conditions["llamacpp_url"]
+    llm_model = conditions["llamacpp_model"]
+    if conditions["backend"] != "llamacpp":
+        results["llm"] = {"skipped": f"backend={conditions['backend']}; llama.cpp benchmark not applicable"}
+    elif args.skip_llm:
+        results["llm"] = {"skipped": "requested"}
+    else:
+        results["llm"] = bench_llm(llm_url, llm_model, corpus, repeats)
+
+    piper_bin = _find_piper()
+    voice_model = DEFAULT_VOICE_MODEL
+    if args.skip_tts:
+        results["piper"] = {"skipped": "requested"}
+    else:
+        results["piper"] = bench_piper(piper_bin, voice_model, corpus.get("tts_fixtures", []), repeats)
+
+    if args.skip_asr:
+        results["vosk"] = {"skipped": "requested"}
+    else:
+        results["vosk"] = bench_vosk(corpus, config, piper_bin, voice_model, repeats)
+
+    if args.skip_wake:
+        results["wakeword"] = {"skipped": "requested"}
+    else:
+        results["wakeword"] = bench_wakeword(config)
+
+    events_file = _cfg(config, "telemetry", "events_file", voice_metrics.DEFAULT_EVENTS_FILE)
+    results["telemetry"] = voice_metrics.summarize_events(events_file)
+
+    output_path = Path(args.output) if args.output else _default_output(args.label)
+    report = {
+        "schema": 1,
+        "label": args.label,
+        "repeats": repeats,
+        "started_at": datetime.fromtimestamp(started, timezone.utc).isoformat(),
+        "duration_ms": round((time.monotonic() - started) * 1000.0, 2),
+        "conditions": conditions,
+        "results": results,
+        "output_path": str(output_path),
+    }
+    _write_json_atomic(output_path, report)
+    _print_summary(report)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

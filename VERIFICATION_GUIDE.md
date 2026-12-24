@@ -165,3 +165,22 @@ To manually clear (if needed):
 ssh <USER>@<RPI_IP>
 sudo systemctl restart ai-chatbot
 ```
+
+---
+
+## Phase 0 Voice Telemetry and Baseline Verification
+
+Phase 0 telemetry is additive and privacy-aware (`include_text=false` by default; raw transcripts are never written). Check it on the Pi:
+
+```bash
+# Confirm service startup context and model hash were recorded
+sudo tail -n 5 /var/log/robot-voice-metrics.jsonl
+
+# Summarize event counts and p50/p95 durations
+python3 /usr/local/bin/voice_metrics.py summarize /var/log/robot-voice-metrics.jsonl
+
+# Read-only baseline benchmark (no volume/motor/camera actions executed)
+sudo voice-bench --label phase0-baseline --repeats 3
+```
+
+Expected after a voice interaction: `turn_started`, `recording_started`, `recording_stopped`, `transcription_completed`, `route_selected`, `llm_request_started`/`llm_request_completed`, `tts_started`/`tts_completed`, and `turn_ended` events in `/var/log/robot-voice-metrics.jsonl`, with zero malformed lines. `voice-bench` writes JSON reports including raw samples under `/var/lib/ai-chatbot/voice-benchmark/`. See `docs/VOICE_PHASE0_BASELINE.md` for measured results and methodology.
