@@ -164,7 +164,7 @@ fi
 
 if command -v gpioinfo >/dev/null 2>&1; then
     GPIO_OUT=$(gpioinfo -c gpiochip4 2>/dev/null || gpioinfo gpiochip4 2>/dev/null || true)
-    if echo "$GPIO_OUT" | grep -q "shatrox-buttons" && echo "$GPIO_OUT" | grep -q "motor-sensor"; then
+    if grep -q "shatrox-buttons" <<< "$GPIO_OUT" && grep -q "motor-sensor" <<< "$GPIO_OUT"; then
         pass "gpiochip4 consumers active: shatrox-buttons & motor-sensor"
     else
         warn "Expected gpiochip4 consumers (shatrox-buttons, motor-sensor) not all found"

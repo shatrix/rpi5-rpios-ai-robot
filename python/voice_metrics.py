@@ -23,7 +23,6 @@ import tempfile
 import threading
 import time
 import uuid
-from pathlib import Path
 
 SCHEMA_VERSION = 1
 DEFAULT_EVENTS_FILE = "/var/log/robot-voice-metrics.jsonl"

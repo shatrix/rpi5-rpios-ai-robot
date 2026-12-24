@@ -1734,7 +1734,7 @@ class AIChatBot:
                 enqueue_chunk(chunk)
 
         try:
-            response = self.ollama_chat(
+            self.ollama_chat(
                 chat_messages,
                 model_type='text',
                 num_predict=max_tokens,

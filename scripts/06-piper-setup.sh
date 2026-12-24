@@ -35,7 +35,7 @@ else
     # Install espeak-ng data
     if [ -d "piper/espeak-ng-data" ]; then
         mkdir -p /usr/share/espeak-ng-data
-        cp -r piper/espeak-ng-data/* /usr/share/espeak-ng-data/
+        cp -R piper/espeak-ng-data/* /usr/share/espeak-ng-data/
     fi
     
     # Add library path to ldconfig
