@@ -1,15 +1,20 @@
-# Shatrox Voice Pipeline Architecture (Phase 1)
+# Shatrox Voice Pipeline Architecture (Phase 1 + Pulse)
 
 This document is the source of truth for the runtime voice flow after Phase 0
-(telemetry/baseline) and Phase 1 (follow-up, streaming LLM -> Piper, unified
-cancellation, non-blocking actions, audio hygiene). It complements the code in
-`python/ai-chatbot.py`, `python/tts_stream.py`, `python/motor_controller.py`,
-`python/voice_metrics.py`, and `qml/shatrox-display.qml`.
+(telemetry/baseline), Phase 1 (follow-up, streaming LLM -> Piper, unified
+cancellation, non-blocking actions, audio hygiene), and the pre-Phase-2 Pulse
+deterministic self-awareness/diagnostics layer. It complements the code in
+`python/ai-chatbot.py`, `python/system_diagnostics.py`,
+`python/system_tools.py`, `python/tts_stream.py`,
+`python/motor_controller.py`, `python/voice_metrics.py`, and
+`qml/shatrox-display.qml`.
 
 Related docs:
 - [VOICE_PHASE0_BASELINE.md](VOICE_PHASE0_BASELINE.md) - measured pre-Phase-1 baseline
 - [VOICE_PHASE1_RESULTS.md](VOICE_PHASE1_RESULTS.md) - Phase 1 measured results, evidence, and passed gate status
 - [VOICE_PHASE1_GATE_CLOSURE.md](VOICE_PHASE1_GATE_CLOSURE.md) - gate-closure runbook (all gates passed 2026-12-24)
+- [PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) - Pulse design/decisions
+- [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) - Pulse live measurements and validation
 
 ## 1. Component / Process Overview
 
@@ -24,40 +29,46 @@ flowchart LR
     TTS["TTSStreamer<br/>piper synth prefetch<br/>aplay process groups<br/>spoken ledger"]
     SPK["USB speaker card 0"]
     ACT["Action layer<br/>system_tools + motor_controller<br/>generation-checked async motion"]
+    PULSE["Pulse system_diagnostics.py<br/>deterministic parser + read-only collectors"]
     QML["QML Tactile Amber face<br/>state.json / motion.json"]
     MET["VoiceMetrics<br/>/var/log/robot-voice-metrics.jsonl"]
-    CFG["/etc/ai-chatbot/config.ini<br/>[conversation] [streaming] [telemetry]"]
+    CFG["/etc/ai-chatbot/config.ini<br/>[conversation] [streaming] [telemetry] [diagnostics]"]
 
     MIC --> WAKE
     WAKE --> ASR
     ASR --> ROUTER
     ROUTER -->|"direct commands"| ACT
+    ROUTER -->|"SYSTEM_DIAGNOSTICS direct"| PULSE
     ROUTER -->|"chat / tools"| LLM
     LLM -->|"SSE deltas"| CHUNK
     CHUNK --> TTS
     ROUTER -->|"direct reply text"| TTS
+    PULSE -->|"direct reply text"| TTS
     TTS --> SPK
     ACT --> QML
     WAKE --> QML
     ROUTER --> QML
     WAKE --> MET
     ROUTER --> MET
+    PULSE --> MET
     TTS --> MET
     ACT --> MET
     CFG -.-> ROUTER
     CFG -.-> WAKE
     CFG -.-> TTS
+    CFG -.-> PULSE
 ```
 
 Key processes:
 
 | Process / file | Owns | Notes |
 |---|---|---|
-| `ai-chatbot.py` | Audio stream, wake loop, recording, ASR, router, turn state, cancellation, follow-up | Single audio thread reads 48 kHz chunks; post-recording worker runs transcribe/route/LLM/TTS under `_processing_lock` |
+| `ai-chatbot.py` | Audio stream, wake loop, recording, ASR, router, turn state, cancellation, follow-up | Single audio thread reads 48 kHz chunks; post-recording worker runs transcribe/route/LLM/TTS under `_processing_lock`; direct `SYSTEM_DIAGNOSTICS` handler bypasses LLM |
+| `system_diagnostics.py` | Pulse deterministic parser, read-only collectors, formatter, full diagnostic | Normalizes transcripts, compiled regex/keyword rules with general-knowledge/negative guards, fixed subprocess timeouts/no shell, warning-first <=2-sentence output, safe miss-hint telemetry |
 | `tts_stream.py` | `SentenceChunker` and `TTSStreamer` synthesis/playback threads | Per-sentence Piper prefetch while previous sentence plays; process-group cancel; only fully played sentences enter history |
 | `motor_controller.py` | PCA9685 motors, ultrasonic safety, motion JSON, motor Unix socket | Timed socket moves/turns ACK immediately (`async: true`); generation-checked stop timer |
-| `system_tools.py` | Tool functions, command regex category detection, motor socket client | Naturalized response text before TTS; vision cancel events |
-| `voice_metrics.py` | Privacy-aware JSONL telemetry and summarizer | `include_text=false` by default |
+| `system_tools.py` | Tool functions, command regex category detection, Pulse Stage 1 category, motor socket client | Naturalized response text before TTS; Pulse checked last so explicit action commands keep precedence; vision cancel events |
+| `voice_metrics.py` | Privacy-aware JSONL telemetry and summarizer | `include_text=false` by default; text/secret fields redacted |
 | `qml/shatrox-display.qml` | Robot face and Q&A drawer | Boots with the Rox app-icon badge (fades into the live face); `follow_up` renders as listening |
 
 ## 2. Turn State Machine
@@ -286,7 +297,66 @@ sequenceDiagram
 Direct Python `move_forward()` / `turn_left()` methods remain blocking for
 tests and `test-motors.sh`; only the Unix socket path is non-blocking.
 
-## 7. Telemetry Flow
+## 7. Pulse Deterministic System Diagnostics
+
+Pulse is a Stage 1 deterministic direct-command path implemented in
+`python/system_diagnostics.py` and wired in `python/system_tools.py` and
+`python/ai-chatbot.py`. Matched queries answer from read-only collectors with
+no `llama-server` call. Feature flag: `[diagnostics] enabled` (production
+template `true`, code fallback `false`; set `false` for one-step rollback).
+
+```mermaid
+flowchart LR
+    T["Completed VOSK transcript"] --> N["Normalize:<br/>contractions, aliases, wake/filler prefixes"]
+    N --> G{"Negative / general-knowledge<br/>guards pass?"}
+    G -->|no| F["Existing router / LLM path"]
+    G -->|yes| R["Compiled Pulse rule ladder<br/>weights + per-intent focus"]
+    R -->|no match| F
+    R -->|full/deep phrase| FT["full_test = true"]
+    R -->|"1..N intents"| C["Read-only collector pool:<br/>vitals / storage / network / ip / devices / info"]
+    FT --> C
+    C --> W["Aggregate unique warnings<br/>(warning-first ordering)"]
+    W --> S["Natural formatter <=2 sentences<br/>ASCII, no raw command output/paths"]
+    S --> TTS["Existing TTS / history / follow-up"]
+    C --> M["Telemetry: route_selected, diagnostic_completed,<br/>direct_command_completed (no IP/hostname/text)"]
+```
+
+- **Category/sub-intents:** `SYSTEM_DIAGNOSTICS` with `vitals`, `storage`,
+  `network`, `ip`, `devices`, `self_check`, `system_info`; combined requests
+  collect multiple intents and compact to <=2 spoken sentences. Offline/general
+  questions (`what is the internet`, `how does memory work`,
+  `what is an IP address`) fall through; existing action categories
+  (`MOTOR_STOP`, `SHUTDOWN_COMMAND`, `CAMERA_COMMAND`, etc.) retain precedence.
+- **Collectors (all read-only, fixed args, no shell, bounded timeouts):**
+  - `vitals`: `/sys/class/thermal`, `/proc/meminfo`, `/proc/loadavg`,
+    `/proc/uptime`, `vcgencmd measure_temp/get_throttled/measure_clock` (with
+    sysfs fallback), Pi 5 PMIC `EXT5V_V`. Motor battery voltage is reported
+    unavailable (no sensor).
+  - `storage`: `shutil.disk_usage('/')` with 85% warn / 90% critical thresholds.
+  - `network`/`ip`: `ip -j route/addr`, `nmcli` device/type/state (connection
+    name/SSID not read), short TCP probe to configurable `1.1.1.1:443` (0.8 s);
+    IP replies are private LAN IPv4 only.
+  - `devices`: one batched `systemctl is-active` call for the 8 services,
+    `llama-server /health`, motor socket `get_status` only (cached ultrasonic
+    distances, never motion), `aplay -l`/`arecord -l`/`amixer` USB audio
+    presence (busy mic `Subdevices: 0/N` is normal while `ai-chatbot` runs),
+    `rpicam-hello --list-cameras` (fallback `libcamera-hello`), IPC JSON
+    readability, `lsusb`.
+  - `system_info`: `/proc/device-tree/model`, `/etc/os-release`, kernel,
+    architecture, hostname (hostname only spoken on explicit request; never
+    logged in telemetry).
+- **`run full diagnostic`:** explicit `full_test` path runs all base checks
+  plus one temporary `rpicam-still` (fallback `libcamera-still`) 336x252
+  upside-down JPEG capture that is validated and deleted. It never moves
+  motors, changes volume/mixer, saves user photos, or shuts down. Camera
+  missing skips capture with a warning.
+- **Observability/privacy:** `diagnostic_completed` carries intent names,
+  `intent_count`/`multi_intent`, `full_test`, `ok`, warning count, parse/collect
+  timings, `matched_rules`, and confidence. Suspected unmatched diagnostics may
+  emit `diagnostic_route_missed` with only a low-cardinality `hint` enum and
+  `question_chars`; no raw transcript/IP/hostname/data is logged.
+
+## 8. Telemetry Flow
 
 ```mermaid
 flowchart LR
@@ -309,14 +379,19 @@ Cancellation adds `turn_cancelled`, `tts_cancelled` (when active),
 `llm_request_cancelled` or `answer_interrupted`, and `turn_cancel_completed`
 (with cancellation latency); follow-up adds `follow_up_started`,
 `follow_up_timeout`, `follow_up_exit`, `follow_up_skipped`; waiting audio adds
-`filler_started`/`filler_finished`.
+`filler_started`/`filler_finished`. Pulse direct commands add
+`diagnostic_completed` (plus `route_selected`/`direct_command_completed` with
+`category=SYSTEM_DIAGNOSTICS`) and replace the LLM chain — no
+`llm_request_started`/`llm_first_delta` events occur. Suspected diagnostic
+misses may add `diagnostic_route_missed(hint, question_chars)` only.
 
-## 8. Module Ownership / Change Map
+## 9. Module Ownership / Change Map
 
 | Concern | Owner | Tests |
 |---|---|---|
 | Chat router / Stage 1 categories / tools | `python/system_tools.py` | `tests/unit/test_system_tools.py` |
-| Turn state, follow-up, cancellation, LLM/VLM client, TTS integration | `python/ai-chatbot.py` | `tests/unit/test_chatbot_client.py`, `tests/e2e/test_chatbot_e2e.py`, `tests/unit/test_phase1_voice.py` |
+| Pulse deterministic parser, collectors, formatter, full diagnostic | `python/system_diagnostics.py` | `tests/unit/test_system_diagnostics.py`, `tests/unit/test_voice_metrics.py` corpus invariant |
+| Turn state, follow-up, cancellation, LLM/VLM client, TTS integration, Pulse direct handler/telemetry | `python/ai-chatbot.py` | `tests/unit/test_chatbot_client.py`, `tests/e2e/test_chatbot_e2e.py`, `tests/unit/test_phase1_voice.py`, `tests/unit/test_system_diagnostics.py` |
 | Sentence chunking, Piper prefetch, process-group cancel | `python/tts_stream.py` | `tests/unit/test_phase1_voice.py` |
 | Async motor socket + generation timers | `python/motor_controller.py` | `tests/unit/test_motor_controller.py`, `tests/e2e/test_motor_e2e.py`, `tests/unit/test_phase1_voice.py` |
 | Telemetry schema/privacy/summary | `python/voice_metrics.py` | `tests/unit/test_voice_metrics.py` |
@@ -326,7 +401,7 @@ Cancellation adds `turn_cancelled`, `tts_cancelled` (when active),
 | Install/config migration + sysctl | `scripts/08-install-services.sh`, `configs/sysctl-ai-robot.conf` | `tests/unit/test_contracts.py` |
 | llama-server memory safety | `services/llama-server.service` (`--cache-ram 0`) | `tests/unit/test_contracts.py`, 60-min soak evidence |
 
-## 9. Feature Flags and Rollback
+## 10. Feature Flags and Rollback
 
 | Flag | Production value | Off behavior |
 |---|---|---|
@@ -335,18 +410,19 @@ Cancellation adds `turn_cancelled`, `tts_cancelled` (when active),
 | `[streaming] llm_stream` | `true` | Non-streaming `_llamacpp_chat` for chat |
 | `[streaming] tts_streaming` | `true` | Legacy `speak` wrapper subprocess path |
 | `[telemetry] enabled` | `true` | No JSONL events written (`include_text=false` always default) |
+| `[diagnostics] enabled` | `true` (template; code fallback `false`) | Pulse parsing skipped; diagnostic phrases follow existing chat/tool path |
 
 Rollback procedure: edit `/etc/ai-chatbot/config.ini`, set the flags to false,
 and `sudo systemctl restart ai-chatbot`; no schema/database migration is
 required.
 
-## 10. Deployment, Config Migration, and Memory Safety
+## 11. Deployment, Config Migration, and Memory Safety
 
 ```mermaid
 flowchart LR
     REPO["repo source of truth"] -->|"./deploy-to-rpi.sh"| PI["~/rpi5-rpios-ai-robot on Pi"]
     PI -->|"sudo ./setup.sh --force --step 08"| INST["Install runtime code, QML, services, helpers"]
-    INST --> CFG["Config migration: old prompts -> final spoken prompt<br/>threshold 0.3 -> 0.5<br/>audio_auto_gain 15 -> 0; audio_noise_suppression 2 -> 0"]
+    INST --> CFG["Config migration: old prompts -> final spoken prompt<br/>threshold 0.3 -> 0.5<br/>audio_auto_gain 15 -> 0; audio_noise_suppression 2 -> 0<br/>adds [diagnostics] keys (enabled=true)"]
     INST --> SVC["llama-server.service:<br/>--cache-ram 0; drop --cache-reuse 256"]
     INST --> SYS["/etc/sysctl.d/99-ai-robot.conf:<br/>vm.swappiness = 10"]
     CFG --> RUN["Restart affected services; verify-robot.sh"]
@@ -368,6 +444,10 @@ flowchart LR
 - **Audio defaults:** verified baseline uses `audio_auto_gain = 0` and
   `audio_noise_suppression = 0`; step 08 migrates legacy template values
   `15`/`2` to `0`/`0`.
+- **Pulse diagnostics:** step 08 installs `system_diagnostics.py` and adds
+  missing `[diagnostics]` keys (preserving an explicit `enabled=false`
+  rollback); results and package assessment are in
+  [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md).
 - **Evidence and reproducible helpers:** `scripts-helpers/record-human-corpus`
   records the 30-phrase human corpus; `scripts-helpers/voice-bench` produces
   true-human WER/router results; phone acoustic session/K1 calibration and

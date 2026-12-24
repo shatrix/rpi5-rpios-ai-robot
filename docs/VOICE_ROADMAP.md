@@ -7,7 +7,11 @@ This document preserves the next voice-pipeline phases and their locked
 constraints before implementation starts. Phase 0 (baseline/telemetry) and
 Phase 1 (conversational voice pipeline) are complete; see
 [VOICE_PHASE1_RESULTS.md](VOICE_PHASE1_RESULTS.md) and
-[VOICE_PHASE1_GATE_CLOSURE.md](VOICE_PHASE1_GATE_CLOSURE.md).
+[VOICE_PHASE1_GATE_CLOSURE.md](VOICE_PHASE1_GATE_CLOSURE.md). The pre-Phase-2
+Pulse deterministic self-awareness/diagnostics feature is also implemented and
+validated; see
+[PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) and
+[PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md).
 
 **Scope:** Phase 2 = acoustic robustness (software AEC/echo handling, wake/stop
 reliability, ASR/endpointing quality). Phase 3 = Brave web search. Nothing here
@@ -71,6 +75,13 @@ Known gaps entering Phase 2/3:
   and not implemented.
 - Brave web search is not implemented; a Brave API key is stored on the Pi in
   `/etc/ai-chatbot/secrets.env` (`0600 root:root`).
+
+Pre-Phase-2 Pulse boundary (implemented): deterministic direct answers cover
+own vitals/storage/network/IP/devices/self-check/system info and explicit
+`run full diagnostic` without LLM calls. Connectivity questions such as
+"are you online" route to Pulse; actual web search intents ("search the web
+for ...", "look up ...", weather/news questions) remain Phase 3 and must not be
+hijacked by Pulse. Phase 2 acoustic work below is unchanged and still planned.
 
 ---
 
@@ -271,4 +282,5 @@ flowchart LR
 - [../tools/phase1-gates/README.md](../tools/phase1-gates/README.md) - reusable
   regression harnesses
 - [../AGENTS.md](../AGENTS.md) - locked product decisions and project rules
-- [PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) - planned pre-Phase-2 self-awareness/system diagnostics feature
+- [PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) - implemented pre-Phase-2 self-awareness/system diagnostics design and confirmed decisions
+- [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) - Pulse local/Pi validation results and package assessment

@@ -88,6 +88,8 @@ try:
         get_current_time,
         get_current_date,
         get_distance,
+        run_system_diagnostics,
+        diagnostic_miss_hint,
     )
 except ImportError:
     print("ERROR: system_tools.py not found. Function calling will not work.")
@@ -98,6 +100,8 @@ except ImportError:
     get_current_time = None
     get_current_date = None
     get_distance = None
+    run_system_diagnostics = None
+    diagnostic_miss_hint = None
 
 # Pre-cached filler audio player for long LLM/VLM waits
 try:
@@ -347,6 +351,11 @@ class AIChatBot:
         self._tts_streamer_lock = threading.Lock()
         self._speaker_device_cache = None
         self._wake_chime_proc = None
+
+        # Pulse read-only system diagnostics (feature-flagged; production template on)
+        diagnostics = self.config['diagnostics'] if self.config.has_section('diagnostics') else {}
+        self.diagnostics_enabled = self.config['diagnostics'].getboolean('enabled', fallback=False)
+        self.diagnostics_config = dict(diagnostics.items()) if diagnostics else {}
 
     def _init_metrics(self):
         """Initialize optional JSONL telemetry from [telemetry] config."""
@@ -657,6 +666,22 @@ class AIChatBot:
             'sentence_max_chars': '160',
             'piper_bin': '/usr/local/bin/piper',
             'voice_model': '/usr/share/piper-voices/default.onnx',
+        }
+        # Pulse diagnostics defaults off in code so existing tests/configs opt in;
+        # production template enables it and setup migration adds missing keys.
+        config['diagnostics'] = {
+            'enabled': 'false',
+            'confidence_threshold': '0.75',
+            'temp_warn_c': '70',
+            'temp_critical_c': '80',
+            'mem_warn_mb': '300',
+            'storage_warn_percent': '85',
+            'storage_critical_percent': '90',
+            'internet_probe_host': '1.1.1.1',
+            'internet_probe_port': '443',
+            'internet_probe_timeout': '0.8',
+            'pmic_min_voltage': '4.75',
+            'llama_health_url': 'http://127.0.0.1:8080/health',
         }
         
         # Load from file if exists
@@ -1845,10 +1870,88 @@ class AIChatBot:
             # STAGE 1: Detect command CATEGORY using regex (loose matching)
             command_category = None
             if detect_command_category:
-                command_category = detect_command_category(question)
+                try:
+                    command_category = detect_command_category(
+                        question,
+                        diagnostics_enabled=self.diagnostics_enabled,
+                        diagnostics_config=self.diagnostics_config,
+                    )
+                except TypeError:
+                    # Backward-compatible call shape if an older system_tools is present
+                    command_category = detect_command_category(question)
             
             if command_category:
                 self._metric_event("route_selected", category=command_category, route="command")
+
+                # OPTIMIZATION: Pulse deterministic diagnostics bypass LLM entirely
+                if command_category == 'SYSTEM_DIAGNOSTICS':
+                    self.log("SYSTEM_DIAGNOSTICS command - executing directly (no LLM needed)")
+                    self.update_display("answering", "Checking systems...")
+                    diag_t0 = time.monotonic()
+                    diag_result = None
+                    if run_system_diagnostics:
+                        try:
+                            diag_result = run_system_diagnostics(
+                                question, config=self.diagnostics_config
+                            )
+                        except Exception as e:
+                            self.log(f"System diagnostics failed: {e}", "WARN")
+                    diag_elapsed = round((time.monotonic() - diag_t0) * 1000.0, 2)
+                    if cancel_event.is_set() or not self._turn_is_current(turn_id):
+                        return
+                    if not diag_result or not diag_result.get("spoken_text"):
+                        diag_result = {
+                            "ok": False,
+                            "intents": [],
+                            "full_test": False,
+                            "warnings_count": 1,
+                            "latency_ms": diag_elapsed,
+                            "parse_latency_ms": 0.0,
+                            "collector_timings_ms": {},
+                            "matched_rules": [],
+                            "confidence": 0.0,
+                            "spoken_text": "I could not read my system diagnostics right now.",
+                        }
+                    diag_intents = list(diag_result.get("intents") or [])
+                    diag_full = bool(diag_result.get("full_test"))
+                    diag_ok = bool(diag_result.get("ok"))
+                    diag_warnings = int(
+                        diag_result.get("warnings_count", len(diag_result.get("warnings") or []))
+                    )
+                    self._metric_event(
+                        "diagnostic_completed",
+                        intents=diag_intents,
+                        intent_count=len(diag_intents),
+                        multi_intent=len(diag_intents) > 1,
+                        full_test=diag_full,
+                        ok=diag_ok,
+                        warnings_count=diag_warnings,
+                        latency_ms=round(float(diag_result.get("latency_ms", diag_elapsed)), 2),
+                        parse_latency_ms=round(float(diag_result.get("parse_latency_ms", 0.0)), 2),
+                        collector_timings_ms=diag_result.get("collector_timings_ms") or {},
+                        matched_rules=list(diag_result.get("matched_rules") or []),
+                        confidence=float(diag_result.get("confidence", 0.0)),
+                    )
+                    self.log(
+                        f"Diagnostics completed: intents={','.join(diag_intents) or 'none'} "
+                        f"full_test={diag_full} ok={diag_ok} warnings={diag_warnings} "
+                        f"latency_ms={diag_elapsed}"
+                    )
+                    self._metric_event(
+                        "direct_command_completed",
+                        category=command_category,
+                        latency_ms=round((time.monotonic() - answer_t0) * 1000.0, 2),
+                        intents=diag_intents,
+                        full_test=diag_full,
+                        ok=diag_ok,
+                        warnings_count=diag_warnings,
+                    )
+                    result = self._naturalize_response(diag_result["spoken_text"])
+                    self.conversation_history.append({"role": "assistant", "content": result})
+                    self.update_qa_display(question=self.current_question, answer=result)
+                    self.speak_answer(result)
+                    return
+
                 # OPTIMIZATION: Camera command can bypass LLM (no parameters, instant trigger)
                 if command_category == 'CAMERA_COMMAND':
                     self.log("Camera command - executing directly (no LLM needed)")
@@ -2036,6 +2139,17 @@ class AIChatBot:
             
             else:
                 # NOT a command - regular question, use AI WITHOUT tools (with recent conversation history)
+                if self.diagnostics_enabled and diagnostic_miss_hint:
+                    try:
+                        miss_hint = diagnostic_miss_hint(question)
+                    except Exception:
+                        miss_hint = None
+                    if miss_hint:
+                        self._metric_event(
+                            "diagnostic_route_missed",
+                            hint=miss_hint,
+                            question_chars=len(question or ""),
+                        )
                 self.log("Regular question detected (no command category)")
                 self._metric_event("route_selected", category="CHAT", route="chat")
                 

@@ -1,21 +1,22 @@
-# Pulse - System Self-Awareness & Diagnostics Plan
+# Pulse - System Self-Awareness & Diagnostics
 
-Status: **planned / not implemented**  
-Drafted: 2026-12-24
+Status: **implemented and validated** (2026-12-24)
+Measured results: [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md)
 
 **Pulse** is a fast, deterministic, read-only self-awareness layer for Shatrox.
 It lets Jarvis answer questions about its own health, connected hardware,
 network, local IP, storage, services, and runtime state as **Stage 1 system
 commands** — without a `llama-server` round-trip for the common phrasings.
 
-This is a new feature planned before Phase 2 of the voice roadmap. It is
-additive to existing direct commands (time/date/distance/stop/camera/motor) and
-does not replace Phase 2 acoustic work or Phase 3 Brave web search.
+This is an implemented pre-Phase-2 feature. It is additive to existing direct
+commands (time/date/distance/stop/camera/motor) and does not replace Phase 2
+acoustic work or Phase 3 Brave web search.
 
 Related documents:
 - [VOICE_ARCHITECTURE.md](VOICE_ARCHITECTURE.md) - current routing/runtime flow
 - [VOICE_PHASE1_RESULTS.md](VOICE_PHASE1_RESULTS.md) - measured baseline
 - [VOICE_ROADMAP.md](VOICE_ROADMAP.md) - planned Phase 2/3 voice work
+- [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) - Pi live measurements, gates, and package notes
 - [VERIFICATION_GUIDE.md](../VERIFICATION_GUIDE.md) - on-device verification
 
 ---
@@ -141,17 +142,18 @@ flowchart LR
     G --> J["Telemetry: route/diagnostic timing<br/>no secrets/IP values"]
 ```
 
-### Proposed files
+### Files as implemented
 
 | File | Change |
 |---|---|
-| `python/system_diagnostics.py` (new) | Pure read-only collectors, safe subprocess wrappers, intent parser/formatter helpers, structured results |
-| `python/system_tools.py` | Add `SYSTEM_DIAGNOSTICS` Stage 1 category + export parser/collector functions; keep existing category precedence untouched |
-| `python/ai-chatbot.py` | Direct handler for `SYSTEM_DIAGNOSTICS` before Stage 2 LLM tool path, records `direct_command_completed`; naturalized spoken reply + follow-up |
-| `config/ai-chatbot.ini` | Add `[diagnostics]` feature flag/threshold/probe settings; code default safe/off or template on |
-| `scripts-helpers/voice-bench-corpus.json` | Add diagnostic fixtures + negative examples for regression coverage |
-| `tests/unit/test_system_tools.py`, new `tests/unit/test_system_diagnostics.py` | Parser, collector, formatter, privacy, timeout, no-LLM tests |
-| `docs/VOICE_ARCHITECTURE.md`, `VERIFICATION_GUIDE.md`, `README.md`, `AGENTS.md` | Flow diagram, config keys, examples, verification commands; keep docs in sync |
+| `python/system_diagnostics.py` (new) | Deterministic parser (`parse_command`), safe read-only collectors, spoken formatter, `run_command`, `diagnostic_miss_hint`, tool-ready `get_system_status` |
+| `python/system_tools.py` | Add `SYSTEM_DIAGNOSTICS` Stage 1 category (checked last so action commands keep precedence), config-aware diagnostics threshold, wrappers |
+| `python/ai-chatbot.py` | Direct handler for `SYSTEM_DIAGNOSTICS` before Stage 2 LLM/tool path; `diagnostic_completed` + `direct_command_completed` telemetry; privacy-safe missed-route hint; naturalized reply + existing TTS/follow-up |
+| `config/ai-chatbot.ini` | Add `[diagnostics]` section (template `enabled = true`; code defaults off for tests/CI); setup migration adds missing keys |
+| `scripts/08-install-services.sh` | Installs `/usr/local/bin/system_diagnostics.py` (0644) and migrates `[diagnostics]` keys |
+| `scripts-helpers/voice-bench-corpus.json` | 147 positive diagnostic fixtures, 70 negative/guard fixtures, 3 privacy-safe miss-hint fixtures |
+| `tests/unit/test_system_diagnostics.py`, `tests/e2e/test_chatbot_e2e.py`, `tests/unit/test_contracts.py` | Parser/gate, collector, formatter, privacy, timeout, no-LLM, telemetry, rollback, install/migration tests |
+| `docs/VOICE_ARCHITECTURE.md`, `VERIFICATION_GUIDE.md`, `README.md`, `AGENTS.md`, `docs/VOICE_ROADMAP.md` | Flow diagram, config keys, examples, verification commands, package notes; kept in sync |
 
 No new external Python packages are required. Use stdlib plus existing
 `requests` only if needed for an optional HTTP health check; prefer
@@ -398,17 +400,24 @@ Add a fixed corpus to `scripts-helpers/voice-bench-corpus.json` (or a new
 - Existing 30 ASR fixtures and 30-turn 1E rubric must have no new command
   hijacks.
 
-**Targets (proposed, confirm before implementation):**
+**Confirmed gates and measured outcomes (see results doc):**
 - Deterministic catch rate **>=95%** of core system-diagnostic phrasing
-  fixtures (excluding deliberately ambiguous/fallback cases) via Stage 1.
-- **0** false positives on existing fixture corpus + negative corpus.
+  fixtures (excluding deliberately ambiguous/fallback cases) via Stage 1 —
+  **147/147 (100%)**.
+- **0** false positives on existing fixture corpus + negative corpus —
+  **0/70 negatives**, all existing ASR categories unchanged.
 - Routing decision p95 **<5 ms**; no `llm_request_started` and no
-  `llm_first_delta` events on matched queries.
+  `llm_first_delta` events on matched queries — passed locally and on Pi
+  (Pi parse 0.10-0.33 ms).
 - direct_command_completed latency p95 **<300 ms** for vitals/IP/storage/
   network; device check p95 **<1.5 s**; end-to-end first-audio improvement
-  versus LLM chat path measured on Pi.
+  versus LLM chat path measured on Pi — Pi p95: vitals **13.0 ms**,
+  storage **0.0 ms**, IP **16.7 ms**, network **87.3 ms**, devices
+  **139.8 ms**; full diagnostic **665-847 ms**. No-LLM path is structural
+  (direct handler returns before LLM calls; verified by unit/E2E tests).
 - Combined intent tests (vitals+IP, storage+network, devices+internet) return
-  both values in <=2 spoken sentences (or warning priority).
+  both values in <=2 spoken sentences (or warning priority) — verified by
+  fixture/integration tests and Pi live outputs.
 
 ### 8.2 Collector tests
 
@@ -466,22 +475,66 @@ Add a fixed corpus to `scripts-helpers/voice-bench-corpus.json` (or a new
 
 ---
 
-## 10. Open Decisions to Confirm Before Coding
+## 10. Confirmed Decisions (2026-12-24) and Implementation Notes
 
-1. Feature name **Pulse** and category `SYSTEM_DIAGNOSTICS` (or another name if
-   preferred).
-2. Default scope of "do a test/check for connected devices": quick read-only
-   inventory/health (recommended) vs automatic deep capture/test (slower;
-   recommended only on explicit "run full diagnostic").
-3. Internet probe policy/target (`1.1.1.1:443` TCP + optional DNS, 0.8 s
-   timeout) and whether to speak Wi-Fi SSID/signal or only "online/offline".
-4. Storage warning thresholds (proposed 85% warn / 90% critical) and whether to
-   include app-directory breakdown in the first release.
-5. Frequency of spoken detail: keep <=2 short sentences with warnings first,
-   or allow compact 3-sentence multi-topic reports? (recommended <=2, fallback
-   to follow-up "more").
-6. Motor battery behavior: report unavailable until a voltage sensor exists
-   (recommended) vs add hardware sensor later.
-7. Whether to include a low-confidence LLM tool fallback for missed diagnostic
-   phrasings in the first release (recommended: try deterministic only first,
-   add scoped tool only if measured miss rate warrants it).
+All seven open decisions were confirmed before implementation:
+
+1. **Name/category:** **Pulse**, Stage 1 category `SYSTEM_DIAGNOSTICS`.
+2. **Device check scope:** "check/test your connected devices" is the quick
+   read-only inventory/health path. **"run full diagnostic"** is the explicit
+   deeper read-only pass: adds a temporary camera capture test (validated then
+   deleted) while keeping vitals/storage/network/devices/llama-health checks.
+   It never moves motors, changes volume, saves user photos, or shuts down.
+3. **Internet probe:** configurable TCP handshake to `1.1.1.1:443`, default
+   0.8 s timeout, no HTTP payload/data. Wi-Fi SSID/connection name is not read
+   into results or speech; only "online/offline" and interface type are spoken.
+   Local IP replies are private LAN IPv4 only.
+4. **Storage thresholds:** `storage_warn_percent = 85`,
+   `storage_critical_percent = 90`. No app-directory breakdown in v1; the
+   structured data already has used/total/free and is easy to extend.
+5. **Spoken detail:** at most two short sentences, warnings first; combined
+   intents are compacted/semicolon-joined into <=2 sentences.
+6. **Motor battery:** reported honestly as unavailable (no voltage sensor);
+   power answers include the Pi 5 5-volt input rail and the caveat.
+7. **Fallback policy:** deterministic-only in v1. `get_system_status()` is
+   exposed as a tool-ready structured Python entry point, but not registered
+   in the LLM `TOOL_DEFINITIONS` schema yet. Miss observability uses the
+   privacy-safe `diagnostic_route_missed` event with a low-cardinality `hint`
+   enum and `question_chars` only (no raw transcripts); add a scoped LLM tool
+   only if measured real-world misses warrant it.
+
+### Actual implementation details
+
+- **Config:** `[diagnostics]` has `enabled`, `confidence_threshold`,
+  `temp_warn_c`, `temp_critical_c`, `mem_warn_mb`, `storage_warn_percent`,
+  `storage_critical_percent`, `internet_probe_host`, `internet_probe_port`,
+  `internet_probe_timeout`, `pmic_min_voltage`, `llama_health_url`.
+  Production template `enabled = true`; code fallback `false` matches the
+  Phase 0/1 pattern (setup step 08 migrates missing keys and preserves an
+  explicit `false` rollback). Rollback: set `enabled = false` and restart
+  `ai-chatbot`; Pulse parsing is skipped and phrases follow the existing path.
+- **Telemetry:** `route_selected(category=SYSTEM_DIAGNOSTICS, route=command)`,
+  `diagnostic_completed(intents, intent_count, multi_intent, full_test, ok,
+  warnings_count, latency_ms, parse_latency_ms, collector_timings_ms,
+  matched_rules, confidence)`, `direct_command_completed(category,
+  latency_ms, intents, full_test, ok, warnings_count)`, and
+  `diagnostic_route_missed(hint, question_chars)`. No IP, hostname, SSID,
+  spoken text, raw question, or collector data is logged.
+- **Read-only safety:** fixed command arrays, no shell, 0.6-8.0 s bounded
+  timeouts, per-check fail-soft handling; services checked with a single
+  `systemctl is-active <units...>` call; motor checked only via
+  `get_status`; audio checks presence/mixer only and treats
+  `Subdevices: 0/N` as "in use by assistant" when `ai-chatbot` holds the mic.
+- **No new runtime packages:** Pi already had `vcgencmd` (`raspi-utils-core`),
+  `ip` (`iproute2`), `nmcli` (`network-manager`), `rpicam-hello`/`rpicam-still`
+  (`rpicam-apps-core`), `aplay`/`arecord`/`amixer` (`alsa-utils`), `lsusb`
+  (`usbutils`), `systemctl`, procfs/sysfs, and `iw`/`ethtool` installed.
+  Optional future package: `smartmontools` (`smartctl`) would add NVMe SMART
+  wear/error health to a later full-diagnostic revision; not required now.
+
+### Remaining manual check
+
+Human microphone phrasing/acoustic validation (speaking the Pulse phrases into
+the real room mic) is a hands-on check in `VERIFICATION_GUIDE.md`; automated
+validation covers deterministic parser fixtures, mocked E2E with real HTTP
+stub/telemetry, and live Pi collector execution. No gate was lowered.

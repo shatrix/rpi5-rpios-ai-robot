@@ -42,6 +42,20 @@ def test_config_ini_required_sections_and_keys():
         "wake_word": {"enabled", "model_path", "threshold"},
         "audio": {"speaker_device"},
         "behavior": {"chat_history_timeout"},
+        "diagnostics": {
+            "enabled",
+            "confidence_threshold",
+            "temp_warn_c",
+            "temp_critical_c",
+            "mem_warn_mb",
+            "storage_warn_percent",
+            "storage_critical_percent",
+            "internet_probe_host",
+            "internet_probe_port",
+            "internet_probe_timeout",
+            "pmic_min_voltage",
+            "llama_health_url",
+        },
         "stop_control": {
             "voice_stop_enabled",
             "stop_phrases",
@@ -123,6 +137,60 @@ def test_setup_config_migration_aligns_phase1_defaults(tmp_path):
     assert migrated.get("wake_word", "audio_auto_gain").strip() == "0"
     assert migrated.get("wake_word", "audio_noise_suppression").strip() == "0"
     assert migrated.get("llm", "system_prompt") == default_cfg.get("llm", "system_prompt")
+
+
+def test_pulse_diagnostics_config_migration_and_install_contract(tmp_path):
+    script = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    assert "python/system_diagnostics.py" in script
+    assert "/usr/local/bin/system_diagnostics.py" in script
+
+    m = re.search(
+        r"python3 - \"\$SCRIPT_DIR/config/ai-chatbot\.ini\" /etc/ai-chatbot/config\.ini << 'PYEOF'\n(.*?)\nPYEOF",
+        script,
+        re.S,
+    )
+    assert m, "Could not locate inline config migration in step 08"
+
+    default_cfg = configparser.ConfigParser()
+    default_cfg.read(REPO_ROOT / "config" / "ai-chatbot.ini")
+    old = configparser.ConfigParser()
+    old.read_dict({section: dict(default_cfg.items(section)) for section in default_cfg.sections()})
+    old.remove_section("diagnostics")
+    target = tmp_path / "target.ini"
+    with target.open("w", encoding="utf-8") as f:
+        old.write(f)
+
+    res = subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    migrated = configparser.ConfigParser()
+    migrated.read(target)
+    assert migrated.has_section("diagnostics")
+    assert migrated.get("diagnostics", "enabled").strip() == "true"
+    assert migrated.get("diagnostics", "confidence_threshold").strip() == "0.75"
+    assert migrated.get("diagnostics", "storage_warn_percent").strip() == "85"
+    assert migrated.get("diagnostics", "storage_critical_percent").strip() == "90"
+    assert migrated.get("diagnostics", "internet_probe_host").strip() == "1.1.1.1"
+    assert migrated.get("diagnostics", "internet_probe_port").strip() == "443"
+
+    # Existing explicit rollback choice is preserved across migration reruns.
+    migrated.set("diagnostics", "enabled", "false")
+    with target.open("w", encoding="utf-8") as f:
+        migrated.write(f)
+    res2 = subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+    )
+    assert res2.returncode == 0, res2.stderr
+    rerun = configparser.ConfigParser()
+    rerun.read(target)
+    assert rerun.get("diagnostics", "enabled").strip() == "false"
 
 
 def test_brand_assets_readme_header_and_boot_badge_contract():

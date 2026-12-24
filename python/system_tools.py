@@ -14,11 +14,39 @@ import time
 import threading
 import robot_ipc
 
+try:
+    import system_diagnostics
+except ImportError:
+    system_diagnostics = None
+
 # Motor control socket path
 MOTOR_SOCKET = robot_ipc.MOTOR_SOCKET
 
 
-def detect_command_category(text):
+def run_system_diagnostics(text, config=None):
+    """Run Pulse deterministic diagnostics for text (None when unavailable)."""
+    if system_diagnostics is None:
+        return None
+    return system_diagnostics.run_command(text, config=config)
+
+
+def diagnostic_miss_hint(text):
+    """Return a privacy-safe miss hint for telemetry (None when unavailable)."""
+    if system_diagnostics is None:
+        return None
+    return system_diagnostics.diagnostic_miss_hint(text)
+
+
+def get_system_status(checks=None, config=None, full_test=False):
+    """Structured tool-ready Pulse entry point (deterministic, no LLM)."""
+    if system_diagnostics is None:
+        return None
+    return system_diagnostics.get_system_status(
+        checks=checks, config=config, full_test=full_test
+    )
+
+
+def detect_command_category(text, diagnostics_enabled=True, diagnostics_config=None):
     """
     STAGE 1: Detect if user input is a command CATEGORY (loose matching).
     Returns command category name or None.
@@ -117,6 +145,18 @@ def detect_command_category(text):
     # Come here / follow me - "come here", "come to me", "follow me"
     if re.search(r'come\s+(?:here|to\s+me|over)|follow\s+me', text_lower):
         return 'VISION_COME_HERE'
+
+    # Pulse: deterministic read-only self-awareness/system diagnostics.
+    # Checked last so explicit action commands keep precedence; Pulse itself
+    # guards general-knowledge and negated phrases.
+    if diagnostics_enabled and system_diagnostics is not None:
+        threshold = (
+            system_diagnostics.config_threshold(diagnostics_config)
+            if diagnostics_config is not None
+            else None
+        )
+        if system_diagnostics.parse_command(text, threshold=threshold) is not None:
+            return 'SYSTEM_DIAGNOSTICS'
     
     return None
 

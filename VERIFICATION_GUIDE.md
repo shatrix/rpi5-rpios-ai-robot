@@ -145,6 +145,10 @@ State transition: transcribing -> wake_listening
 | Camera | "take a picture" | Instant (<0.5s) |
 | Time | "what time is it" | Instant (<0.5s, direct) |
 | Volume + typo | "set volume too fifty" | Works, sets to 50% |
+| Pulse vitals | "check your vitals" | Instant direct reply (<=2 sentences, no LLM) |
+| Pulse devices | "check your connected devices" | Quick read-only services/devices summary |
+| Pulse full diagnostic | "run full diagnostic" | Read-only full pass incl. temporary camera capture (no motor motion) |
+| Pulse internet/IP/storage | "do you have internet connection" / "what is your local IP address" / "what's the current used storage" | Instant honest answer |
 | Mic cleanup | Silent for 10s | Mic icon clears |
 
 ---
@@ -215,3 +219,61 @@ Hands-on checks:
 4. Check logs for `Streaming LLM response into sentence-chunked TTS`, `Follow-up listening window`, `K1 interrupting active state`, and no leftover `aplay`/`piper` processes after cancellation.
 
 Expected phase telemetry events: `follow_up_started`, `follow_up_timeout` or `follow_up_exit`, `llm_first_delta`, `tts_completed.first_audio_ms`, `tts_cancelled`, `turn_cancelled`. See `docs/VOICE_PHASE1_RESULTS.md` for measured Phase 1 results and evidence (all gates passed 2026-12-24, including human WER and phone acoustic calibration), `docs/VOICE_ARCHITECTURE.md` for Mermaid architecture/flow/deployment diagrams, `docs/VOICE_PHASE1_GATE_CLOSURE.md` for the gate-closure runbook, and `tools/phase1-gates/README.md` for the curated regression harnesses (useful after microphone/model/motor changes; not runtime code).
+
+---
+
+## Pulse System Diagnostics Verification
+
+Automated coverage lives in `tests/unit/test_system_diagnostics.py`, the mocked HTTP-stub E2E test `test_chatbot_e2e_direct_diagnostic_bypasses_http_llm`, and config/install contracts in `tests/unit/test_contracts.py`. Fixtures are in `scripts-helpers/voice-bench-corpus.json` (`diagnostics_fixtures`, `diagnostics_negative_fixtures`, `diagnostics_miss_fixtures`).
+
+Local checks:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 pytest -v
+python3 -m py_compile python/*.py
+```
+
+On the Pi after deploy + step 08 + restart:
+
+```bash
+sudo grep -A16 '^\[diagnostics\]' /etc/ai-chatbot/config.ini
+# Read-only direct checks (sudo needed for motor socket access)
+sudo python3 /usr/local/bin/system_diagnostics.py "check your vitals"
+sudo python3 /usr/local/bin/system_diagnostics.py "do you have internet connection"
+sudo python3 /usr/local/bin/system_diagnostics.py "what is your local IP address"
+sudo python3 /usr/local/bin/system_diagnostics.py "what is the current used storage"
+sudo python3 /usr/local/bin/system_diagnostics.py "check your devices"
+sudo python3 /usr/local/bin/system_diagnostics.py "run full diagnostic"
+sudo journalctl -u ai-chatbot -f | grep -E "SYSTEM_DIAGNOSTICS|Diagnostics completed"
+```
+
+Expected logs for a matched voice query:
+
+```text
+SYSTEM_DIAGNOSTICS command - executing directly (no LLM needed)
+Diagnostics completed: intents=vitals full_test=False ok=True warnings=0 latency_ms=...
+```
+
+Expected telemetry in `/var/log/robot-voice-metrics.jsonl`:
+
+- `route_selected` with `category=SYSTEM_DIAGNOSTICS`, `route=command`
+- `diagnostic_completed` with `intents`, `intent_count`, `multi_intent`, `full_test`, `ok`, `warnings_count`, `latency_ms`, `parse_latency_ms`, `collector_timings_ms`, `matched_rules`
+- `direct_command_completed` with category/intents/timing
+- **No** `llm_request_started` / `llm_first_delta` for matched Pulse queries
+
+Privacy check: run a Pulse query, then confirm telemetry/log lines do not contain the robot's local IP, hostname, Wi-Fi SSID, raw question, or collector data. Only `include_text=false` counts/timings/enums/rules are logged. Full diagnostic must leave no `/tmp/pulse-camera-*.jpg` behind and must not change `motion.json` or speaker volume.
+
+Hands-on voice checks (speak each after "Hey Jarvis"; follow-up window stays open):
+
+1. **"check your vitals"** -> short warning-first health reply (temp, RAM, uptime; no "let me think" filler/LLM delay).
+2. **"do a test for the connected devices"** / **"check your devices"** -> 8 services + motor/ultrasonic/camera/audio/display summary.
+3. **"is your camera working"**, **"is the microphone working"**, **"is your speaker working"** -> targeted status; microphone may say it is in use by the assistant.
+4. **"do you have internet connection"** / **"what is your local IP address"** -> online state / private local address; SSID is never spoken.
+5. **"what's the current used storage"** / **"is your disk full"** -> usage/free space.
+6. **"check your devices and internet"** / **"check storage and network"** -> both answers in <=2 sentences.
+7. **"run full diagnostic"** -> full read-only summary; camera capture test passes without moving motors or saving a user photo. If camera is unavailable, it reports the issue and skips capture.
+8. **Negative check:** **"what is the internet"** / **"what is an IP address"** -> falls through to normal chat (not a Pulse diagnostic).
+9. **Battery honesty:** **"what is your battery voltage"** -> reports Pi 5 input rail and says motor battery voltage is not sensed.
+10. **Rollback check:** set `[diagnostics] enabled = false`, `sudo systemctl restart ai-chatbot`, say "check your vitals" -> normal chat path; restore `true` and restart afterwards.
+
+See [docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) and [docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) for decisions, measured latencies, package notes, and validation evidence.

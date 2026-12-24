@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 import filler_audio
 import pytest
 import robot_ipc
+import system_diagnostics
 
 
 class StubLlamaState:
@@ -251,3 +252,81 @@ def test_chatbot_e2e_text_filler_tool_vision_error_and_socket(
             srv = bot.socket_server
             bot.socket_server = None
             srv.close()
+
+
+def test_chatbot_e2e_direct_diagnostic_bypasses_http_llm(
+    chatbot_module, isolated_runtime, tmp_path, monkeypatch, stub_llama_server
+):
+    server_url, stub = stub_llama_server
+    events = tmp_path / "diag-events.jsonl"
+    config = tmp_path / "diag-e2e.ini"
+    config.write_text(
+        "[diagnostics]\n"
+        "enabled = true\n"
+        "confidence_threshold = 0.75\n"
+        "[telemetry]\n"
+        "enabled = true\n"
+        f"events_file = {events}\n"
+        "include_text = false\n"
+        "log_resources = false\n"
+        "[conversation]\n"
+        "follow_up_enabled = false\n"
+        "[streaming]\n"
+        "llm_stream = false\n"
+        "tts_streaming = false\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(chatbot_module, "CONFIG_FILE", str(config))
+    monkeypatch.setattr(
+        system_diagnostics,
+        "collect_vitals",
+        lambda cfg=None: {
+            "temp_c": 44.4,
+            "cpu_freq_mhz": 2400.0,
+            "loadavg": [0.4, 0.3, 0.2],
+            "mem_total_mb": 4048,
+            "mem_available_mb": 2300,
+            "swap_total_mb": 2048,
+            "swap_free_mb": 2048,
+            "uptime_s": 3360,
+            "throttle_mask": "0x0",
+            "throttle_current": [],
+            "throttle_occurred": [],
+            "throttle_current_flags": [],
+            "throttle_occurred_flags": [],
+            "pmic_ext5v": 4.95,
+            "battery_supported": False,
+            "warnings": [],
+        },
+    )
+    bot = _build_e2e_bot(chatbot_module, isolated_runtime, tmp_path, monkeypatch, server_url)
+    bot.wake_word_enabled = False
+    bot.set_state(chatbot_module.State.IDLE)
+    spoken = []
+
+    def fake_speak_run(cmd, **kwargs):
+        if cmd and cmd[0] == "speak":
+            spoken.append(cmd[1])
+        m = MagicMock()
+        m.returncode = 0
+        return m
+
+    monkeypatch.setattr(chatbot_module.subprocess, "run", fake_speak_run)
+    bot.answer_question("check your vitals")
+
+    assert stub.requests == [], "Pulse direct command must not call llama-server"
+    assert len(spoken) == 1
+    assert "44.4 degrees Celsius" in spoken[0]
+    rows = [
+        json.loads(line)
+        for line in events.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    names = [row["event"] for row in rows]
+    assert "route_selected" in names
+    assert "diagnostic_completed" in names
+    assert "llm_request_started" not in names
+    completed = next(row for row in rows if row["event"] == "diagnostic_completed")
+    assert completed["intents"] == ["vitals"] and completed["ok"] is True
+    route = next(row for row in rows if row["event"] == "route_selected")
+    assert route["category"] == "SYSTEM_DIAGNOSTICS"

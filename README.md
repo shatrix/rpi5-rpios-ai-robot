@@ -232,9 +232,13 @@ measured results and evidence are in
 gate-closure procedure is in
 [docs/VOICE_PHASE1_GATE_CLOSURE.md](docs/VOICE_PHASE1_GATE_CLOSURE.md).
 Planned Phase 2 (acoustic robustness) and Phase 3 (Brave web search) are
-recorded in [docs/VOICE_ROADMAP.md](docs/VOICE_ROADMAP.md). The planned
-pre-Phase-2 Pulse self-awareness/diagnostics system commands are in
-[docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md).
+recorded in [docs/VOICE_ROADMAP.md](docs/VOICE_ROADMAP.md). The pre-Phase-2
+**Pulse** deterministic self-awareness/diagnostics commands are implemented:
+ask "check your vitals", "how much storage is used", "do you have internet
+connection", "what is your local IP address", "check your connected devices",
+or "run full diagnostic" for fast read-only answers without an LLM call. See
+[docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md)
+and [docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md).
 
 ### Runtime Services
 
@@ -434,6 +438,23 @@ Configured under `[conversation]` and `[streaming]` (feature-flagged; code defau
 | `streaming.piper_bin` / `voice_model` | `/usr/local/bin/piper`, `/usr/share/piper-voices/default.onnx` | Streaming TTS binaries/model |
 
 Follow-up is skipped while the robot is moving/exploring (stop controls stay active), and `follow_up` is shown as a listening state on the QML face. K1/STOP_MOTION cancels active work with process-group cleanup and one-step config rollback (`follow_up_enabled=false`, `llm_stream=false`, `tts_streaming=false`).
+
+### Pulse System Diagnostics (pre-Phase-2)
+
+Configured under `[diagnostics]` (Stage 1 `SYSTEM_DIAGNOSTICS` direct commands; code fallback off for tests, production template on):
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `enabled` | `true` in template, `false` in code defaults | Enable deterministic Pulse parsing/direct answers; `false` rolls back all Pulse phrases to the existing chat path |
+| `confidence_threshold` | `0.75` | Minimum weighted rule confidence |
+| `temp_warn_c` / `temp_critical_c` | `70` / `80` | CPU temperature warning thresholds (C) |
+| `mem_warn_mb` | `300` | Low available-memory warning threshold |
+| `storage_warn_percent` / `storage_critical_percent` | `85` / `90` | Root filesystem warnings |
+| `internet_probe_host` / `internet_probe_port` / `internet_probe_timeout` | `1.1.1.1` / `443` / `0.8` | Minimal TCP connectivity probe (no payload; SSID never spoken/logged) |
+| `pmic_min_voltage` | `4.75` | Pi 5 5V input-rail warning threshold |
+| `llama_health_url` | `http://127.0.0.1:8080/health` | Local model health check for device/full diagnostics |
+
+Supported intents: `vitals` (temp/CPU/RAM/swap/throttle/PMIC rail; motor battery honestly unavailable), `storage` (used/free), `network` (online/offline, interface type), `ip` (private LAN IPv4 only), `devices` (services, motor controller/ultrasonic via socket `get_status`, USB audio, camera, display/buttons, runtime IPC, USB), `self_check`, `system_info`, and explicit `run full diagnostic` (adds a temporary validated/deleted camera capture; never moves motors, changes volume, saves user photos, or shuts down). Replies are <=2 warning-first sentences; telemetry logs only intents/counts/timings/rules (never IP, hostname, SSID, or raw text). See [docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) and [docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md).
 
 ### Voice Telemetry (Phase 0)
 
@@ -683,7 +704,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 
 | Path | Contents |
 |------|----------|
-| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py` |
+| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py` |
 | `qml/` | Tactile Amber robot face and display/touch/volume helpers |
 | `services/` | systemd units, `llama-server.service`, Ollama override drop-in |
 | `scripts/` | Setup steps `00`-`11` and state helper library |
@@ -692,7 +713,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 | `tools/phase1-gates/` | Curated Phase 1 gate/soak/acoustic regression harnesses; not installed at runtime (see its `README.md`) |
 | `brand/` | Visual identity: Rox mascot, Shatrox lockups, app icon, brand sheet, SIL OFL fonts, vector sources, build script, and usage rules |
 | `tests/` | Unit, contract, privacy, and mocked-E2E suites |
-| `docs/` | Hardware wiring/pinout, Phase 0 baseline, Phase 1 architecture (Mermaid diagrams), results, gate-closure runbook, Phase 2/3 roadmap, and Pulse diagnostics plan |
+| `docs/` | Hardware wiring/pinout, Phase 0 baseline, Phase 1 architecture (Mermaid diagrams), results, gate-closure runbook, Phase 2/3 roadmap, Pulse diagnostics design/decisions, and Pulse validation results |
 | `.github/workflows/ci.yml` | Continuous integration |
 | `VERIFICATION_GUIDE.md` | Hands-on verification tests and expected log patterns |
 
