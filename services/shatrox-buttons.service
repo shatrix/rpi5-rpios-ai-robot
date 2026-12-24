@@ -1,5 +1,5 @@
 [Unit]
-Description=SHATROX Button Monitor Service
+Description=Shatrox Button Monitor Service
 After=network.target ai-chatbot.service
 Wants=ai-chatbot.service
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Streaming, cancellable Piper TTS playback for SHATROX AI Robot.
+Streaming, cancellable Piper TTS playback for Shatrox AI Robot.
 
 Synthesizes queued sentences in order with a prefetch thread while playing
 completed WAVs through aplay. Cancellation kills active process groups and

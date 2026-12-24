@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Structured, privacy-aware voice-pipeline telemetry for SHATROX AI Robot.
+Structured, privacy-aware voice-pipeline telemetry for Shatrox AI Robot.
 
 Writes one JSON object per line with monotonic timestamps and turn IDs so
 latency and reliability can be measured without changing robot behavior.
@@ -489,7 +489,7 @@ class VoiceMetrics:
 
 
 def _cli(argv):
-    parser = argparse.ArgumentParser(description="SHATROX voice telemetry tools")
+    parser = argparse.ArgumentParser(description="Shatrox voice telemetry tools")
     subparsers = parser.add_subparsers(dest="command")
 
     summarize = subparsers.add_parser("summarize", help="Summarize a JSONL metrics file")

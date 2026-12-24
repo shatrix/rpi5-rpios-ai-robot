@@ -7,7 +7,7 @@
 set -e
 
 echo "╔═══════════════════════════════════════════════════════════╗"
-echo "║        SHATROX Motor Control Test Utility                ║"
+echo "║        Shatrox Motor Control Test Utility                ║"
 echo "╚═══════════════════════════════════════════════════════════╝"
 echo ""
 

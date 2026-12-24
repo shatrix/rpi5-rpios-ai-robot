@@ -1,5 +1,5 @@
 [Unit]
-Description=SHATROX Touch Monitor (ADS7846 IRQ watcher)
+Description=Shatrox Touch Monitor (ADS7846 IRQ watcher)
 After=shatrox-display.service
 Wants=shatrox-display.service
 

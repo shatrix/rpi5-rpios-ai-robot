@@ -1,6 +1,6 @@
 #!/bin/bash
 ################################################################################
-# SHATROX AI Robot On-Device Live Verification Suite
+# Shatrox AI Robot On-Device Live Verification Suite
 # Run on the Raspberry Pi 5 after deploy or reboot:
 #   sudo bash scripts-helpers/verify-robot.sh [--with-motion]
 ################################################################################
@@ -53,7 +53,7 @@ PYEOF
 }
 trap cleanup EXIT INT TERM
 
-echo "=== SHATROX RPi 5 Live Verification ==="
+echo "=== Shatrox RPi 5 Live Verification ==="
 
 # 1. Read backend config
 LLM_BACKEND=$(awk -F'=' '/^\[llm\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*backend[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}' "$CONFIG_FILE" 2>/dev/null || true)

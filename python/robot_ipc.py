@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Shared atomic runtime IPC helper for SHATROX AI Robot services.
+Shared atomic runtime IPC helper for Shatrox AI Robot services.
 
 Centralizes all runtime paths under /run/ai-robot (overridable via
 SHATROX_RUNTIME_DIR), enforces a unified JSON schema for state.json and

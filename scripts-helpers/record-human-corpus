@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guided human-speech corpus recorder for SHATROX voice-bench.
+"""Guided human-speech corpus recorder for Shatrox voice-bench.
 
 Stops ai-chatbot to free the USB microphone, speaks each corpus phrase via
 Piper, plays a beep, records the user's repeat as 16 kHz mono WAV into

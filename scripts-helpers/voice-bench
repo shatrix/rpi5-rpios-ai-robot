@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Phase 0 voice-pipeline baseline benchmark for SHATROX RPi 5 robot.
+Phase 0 voice-pipeline baseline benchmark for Shatrox RPi 5 robot.
 
 Read-only / side-effect-free:
 - Does not execute robot actions (no volume change, no motor, no camera).
@@ -793,7 +793,7 @@ def _write_json_atomic(path, payload):
 def _print_summary(report):
     conditions = report["conditions"]
     results = report["results"]
-    print("=== SHATROX Voice Bench Summary ===")
+    print("=== Shatrox Voice Bench Summary ===")
     print(f"label: {report['label']}  collected_at: {conditions['collected_at']}")
     print(f"system: {conditions['system'].get('board', 'unknown')} | {conditions['system'].get('os', 'unknown')} | {conditions['system'].get('kernel', 'unknown')}")
     resources = conditions.get("resources", {})

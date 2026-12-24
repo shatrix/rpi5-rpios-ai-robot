@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Stop-control helpers for SHATROX AI Robot.
+Stop-control helpers for Shatrox AI Robot.
 
 Provides a lightweight voice phrase matcher and an adaptive double-clap
 detector. Both operate on the existing 16 kHz mono audio frames in

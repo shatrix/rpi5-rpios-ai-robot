@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SHATROX Button Monitor Service
+Shatrox Button Monitor Service
 Monitors 8 GPIO buttons and triggers LLM queries with TTS responses
 """
 
@@ -273,7 +273,7 @@ def run():
         ) as request:
 
             display_print("╔═══════════════════════════════════════════════════════════╗")
-            display_print("║        SHATROX Button Service Active                      ║")
+            display_print("║        Shatrox Button Service Active                      ║")
             display_print(f"║        Monitoring: {', '.join(BUTTON_MAP.values())}                            ║")
             display_print("╚═══════════════════════════════════════════════════════════╝")
             display_print("")

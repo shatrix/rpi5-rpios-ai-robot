@@ -102,6 +102,8 @@ smart_install 0644 "$SCRIPT_DIR/qml/shatrox-display.qml" /usr/share/shatrox/shat
 smart_install 0755 "$SCRIPT_DIR/qml/shatrox-display-start" /usr/local/bin/shatrox-display-start
 smart_install 0755 "$SCRIPT_DIR/qml/shatrox-touch-monitor" /usr/local/bin/shatrox-touch-monitor
 smart_install 0755 "$SCRIPT_DIR/qml/shatrox-volume-monitor" /usr/local/bin/shatrox-volume-monitor
+mkdir -p /usr/share/shatrox/brand
+smart_install 0644 "$SCRIPT_DIR/brand/logo/shatrox-app-icon-512.png" /usr/share/shatrox/brand/shatrox-app-icon-512.png
 
 echo "✓ QML app installed"
 
@@ -131,6 +133,7 @@ OLD_PROMPTS = (
     "You are a helpful robot. Answer in 1 sentence maximum. Be direct and concise.",
     "You are Jarvis, SHATROX, a friendly home robot assistant. Answer in 1-2 short spoken sentences. Put the answer first. Use plain speech with no markdown, lists, or URLs. Ask at most one question.",
     "You are Jarvis, SHATROX, a friendly home robot assistant. Answer in one or two short spoken sentences. Put the answer first. Use plain speech with no markdown, lists, links, or emojis. Do not ask follow-up questions unless you need clarification.",
+    "You are Jarvis, SHATROX, a friendly home robot assistant. Reply in at most two short spoken sentences total. Put the answer first. Use plain speech with no markdown, lists, links, emojis, or extra questions. Never add an offer to help or a closing question.",
 )
 NEW_PROMPT = default_cfg.get("llm", "system_prompt", fallback=OLD_PROMPTS[0])
 if target_cfg.has_option("llm", "system_prompt") and target_cfg.get("llm", "system_prompt") in OLD_PROMPTS:

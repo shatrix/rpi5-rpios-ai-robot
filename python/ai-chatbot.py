@@ -571,7 +571,7 @@ class AIChatBot:
         }
         config['llm'] = {
             'backend': 'llamacpp',
-            'system_prompt': 'You are Jarvis, SHATROX, a friendly home robot assistant. Reply in at most two short spoken sentences total. Put the answer first. Use plain speech with no markdown, lists, links, emojis, or extra questions. Never add an offer to help or a closing question.',
+            'system_prompt': 'You are Jarvis, Shatrox, a friendly home robot assistant. Reply in at most two short spoken sentences total. Put the answer first. Use plain speech with no markdown, lists, links, emojis, or extra questions. Never add an offer to help or a closing question.',
             'text_model': 'qwen3.5:0.8b-q8_0',
             'vision_model': 'qwen3.5:0.8b-q8_0',
             'keep_alive': '-1',
@@ -2041,7 +2041,7 @@ class AIChatBot:
                 
                 system_prompt = self.config['llm'].get(
                     'system_prompt',
-                    'You are Jarvis, SHATROX, a friendly home robot assistant. Answer in 1-2 short spoken sentences. Put the answer first. Use plain speech with no markdown, lists, or URLs. Ask at most one question.'
+                    'You are Jarvis, Shatrox, a friendly home robot assistant. Answer in 1-2 short spoken sentences. Put the answer first. Use plain speech with no markdown, lists, or URLs. Ask at most one question.'
                 )
                 max_tokens = int(self.config['llm'].get('max_tokens', 60))
                 chat_messages = [{'role': 'system', 'content': system_prompt}] + self.conversation_history[-6:]

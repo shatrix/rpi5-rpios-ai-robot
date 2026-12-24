@@ -1,5 +1,5 @@
 [Unit]
-Description=SHATROX Robot Face Display (QML)
+Description=Shatrox Robot Face Display (QML)
 After=network.target
 
 [Service]

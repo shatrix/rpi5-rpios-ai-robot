@@ -1,4 +1,4 @@
-# SHATROX Voice Pipeline Architecture (Phase 1)
+# Shatrox Voice Pipeline Architecture (Phase 1)
 
 This document is the source of truth for the runtime voice flow after Phase 0
 (telemetry/baseline) and Phase 1 (follow-up, streaming LLM -> Piper, unified
@@ -58,7 +58,7 @@ Key processes:
 | `motor_controller.py` | PCA9685 motors, ultrasonic safety, motion JSON, motor Unix socket | Timed socket moves/turns ACK immediately (`async: true`); generation-checked stop timer |
 | `system_tools.py` | Tool functions, command regex category detection, motor socket client | Naturalized response text before TTS; vision cancel events |
 | `voice_metrics.py` | Privacy-aware JSONL telemetry and summarizer | `include_text=false` by default |
-| `qml/shatrox-display.qml` | Robot face and Q&A drawer | `follow_up` renders as listening |
+| `qml/shatrox-display.qml` | Robot face and Q&A drawer | Boots with the Rox app-icon badge (fades into the live face); `follow_up` renders as listening |
 
 ## 2. Turn State Machine
 

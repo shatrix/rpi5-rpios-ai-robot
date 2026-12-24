@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SHATROX Motor Control Service
+Shatrox Motor Control Service
 Controls Waveshare Motor Driver HAT with obstacle detection
 Uses PCA9685 PWM driver and TB6612FNG H-bridge motor driver
 """
@@ -1089,7 +1089,7 @@ if __name__ == "__main__":
     else:
         # Service mode: run continuously
         print("╔═══════════════════════════════════════════════════════════╗")
-        print("║        SHATROX Motor Control Service                     ║")
+        print("║        Shatrox Motor Control Service                     ║")
         print("║        Waveshare Motor Driver HAT + HC-SR04-P            ║")
         print("╚═══════════════════════════════════════════════════════════╝")
         print()

@@ -1,10 +1,10 @@
-# SHATROX Arm Upgrade Plan
+# Shatrox Arm Upgrade Plan
 
 Status: **planned / not implemented**  
 Date: 2026-12-23
 
 This document captures the current design direction for adding a simple arm and
-two-finger gripper to the SHATROX RPi 5 robot. It is intentionally a first
+two-finger gripper to the Shatrox RPi 5 robot. It is intentionally a first
 prototype plan, not a full dual-arm manipulator.
 
 ## 1. Goal

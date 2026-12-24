@@ -70,6 +70,8 @@ def test_phase1_verified_runtime_defaults_contract():
     assert cfg.get("wake_word", "audio_auto_gain").strip() == "0"
     assert cfg.get("wake_word", "audio_noise_suppression").strip() == "0"
     assert "at most two short spoken sentences total" in cfg.get("llm", "system_prompt")
+    assert "Shatrox" in cfg.get("llm", "system_prompt")
+    assert "SHATROX" not in cfg.get("llm", "system_prompt")
 
     service = (REPO_ROOT / "services" / "llama-server.service").read_text(encoding="utf-8")
     assert "--cache-ram 0" in service
@@ -102,7 +104,7 @@ def test_setup_config_migration_aligns_phase1_defaults(tmp_path):
     old.set(
         "llm",
         "system_prompt",
-        "You are Jarvis, SHATROX, a friendly home robot assistant. Answer in one or two short spoken sentences. Put the answer first. Use plain speech with no markdown, lists, links, or emojis. Do not ask follow-up questions unless you need clarification.",
+        "You are Jarvis, SHATROX, a friendly home robot assistant. Reply in at most two short spoken sentences total. Put the answer first. Use plain speech with no markdown, lists, links, emojis, or extra questions. Never add an offer to help or a closing question.",
     )
     target = tmp_path / "target.ini"
     with target.open("w", encoding="utf-8") as f:
@@ -121,6 +123,53 @@ def test_setup_config_migration_aligns_phase1_defaults(tmp_path):
     assert migrated.get("wake_word", "audio_auto_gain").strip() == "0"
     assert migrated.get("wake_word", "audio_noise_suppression").strip() == "0"
     assert migrated.get("llm", "system_prompt") == default_cfg.get("llm", "system_prompt")
+
+
+def test_brand_assets_readme_header_and_boot_badge_contract():
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "brand/logo/shatrox-logo-tagline-dark.svg" in readme
+    assert "brand/logo/shatrox-logo-tagline-light.svg" in readme
+    assert "prefers-color-scheme: dark" in readme
+    assert "prefers-color-scheme: light" in readme
+    assert "brand/brand-sheet.png" in readme
+    assert "brand/README.md" in readme
+    assert "SHATROX" not in readme
+
+    required = [
+        "brand/README.md",
+        "brand/brand-sheet.png",
+        "brand/brand-sheet.pdf",
+        "brand/logo/shatrox-logo-dark.svg",
+        "brand/logo/shatrox-logo-light.svg",
+        "brand/logo/shatrox-logo-tagline-dark.svg",
+        "brand/logo/shatrox-logo-tagline-light.svg",
+        "brand/logo/shatrox-logo-mono-white.svg",
+        "brand/logo/shatrox-logo-mono-black.svg",
+        "brand/logo/shatrox-mark-dark.svg",
+        "brand/logo/shatrox-mark-light.svg",
+        "brand/logo/shatrox-app-icon.svg",
+        "brand/logo/shatrox-app-icon-512.png",
+        "brand/src/fonts/OFL-Sora.txt",
+        "brand/src/fonts/OFL-IBMPlexMono.txt",
+        "brand/src/build_brand.py",
+    ]
+    for rel in required:
+        assert (REPO_ROOT / rel).is_file(), f"Missing brand asset: {rel}"
+
+    for svg in sorted((REPO_ROOT / "brand" / "logo").glob("*.svg")):
+        svg_text = svg.read_text(encoding="utf-8")
+        assert "<text" not in svg_text, f"Brand SVG must be outlined: {svg.name}"
+        assert "<image" not in svg_text, f"Brand SVG must not embed raster images: {svg.name}"
+
+    step08 = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    assert "brand/logo/shatrox-app-icon-512.png" in step08
+    assert "/usr/share/shatrox/brand/shatrox-app-icon-512.png" in step08
+
+    qml = (REPO_ROOT / "qml" / "shatrox-display.qml").read_text(encoding="utf-8")
+    assert 'title: "Shatrox"' in qml
+    assert "file:///usr/share/shatrox/brand/shatrox-app-icon-512.png" in qml
+    assert "brandSplashTimer" in qml
+    assert "SHATROX" not in qml
 
 
 def test_systemd_execstart_targets_installed_by_setup_scripts():

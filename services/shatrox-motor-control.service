@@ -1,5 +1,5 @@
 [Unit]
-Description=SHATROX Motor Control Service
+Description=Shatrox Motor Control Service
 Documentation=https://github.com/shatrix/rpi5-rpios-ai-robot
 After=network.target
 

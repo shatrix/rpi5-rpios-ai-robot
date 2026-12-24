@@ -1,5 +1,5 @@
 [Unit]
-Description=SHATROX Volume Monitor (Speaker volume watcher)
+Description=Shatrox Volume Monitor (Speaker volume watcher)
 After=shatrox-display.service
 Wants=shatrox-display.service
 

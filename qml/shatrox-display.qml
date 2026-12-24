@@ -6,10 +6,13 @@ ApplicationWindow {
     visible: true
     width: 480
     height: 320
-    title: "SHATROX AI Robot"
+    title: "Shatrox"
     color: "#000000"
 
-    // Palette: Tactile Amber (matched to yellow mecanum wheels + slate-navy shell)
+    // Brand boot badge (Rox app icon) fades out into the live face
+    property real splashOpacity: 1.0
+
+    // Palette: Tactile Amber (brand palette sourced from brand/README.md)
     readonly property color colBg: "#000000"
     readonly property color colAmber: "#F5B82E"
     readonly property color colAmberBright: "#FFE08A"
@@ -1352,6 +1355,40 @@ ApplicationWindow {
         }
     }
 
+    // Brand boot badge: Rox app icon on Obsidian background, then live face
+    Timer {
+        id: brandSplashTimer
+        interval: 1500
+        running: true
+        repeat: false
+        onTriggered: root.splashOpacity = 0.0
+    }
+
+    Rectangle {
+        id: brandSplash
+        anchors.fill: parent
+        color: "#000000"
+        opacity: root.splashOpacity
+        visible: root.splashOpacity > 0.01
+        z: 1000
+
+        Behavior on opacity {
+            NumberAnimation { duration: 350; easing.type: Easing.OutCubic }
+        }
+
+        Image {
+            anchors.centerIn: parent
+            source: "file:///usr/share/shatrox/brand/shatrox-app-icon-512.png"
+            sourceSize.width: 176
+            sourceSize.height: 176
+            width: 176
+            height: 176
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            mipmap: true
+        }
+    }
+
     // Synchronous local file reader (requires QML_XHR_ALLOW_FILE_READ=1)
     QtObject {
         id: fileReader
@@ -1372,7 +1409,7 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
-        console.log("SHATROX Tactile Amber Robot Face Started")
+        console.log("Shatrox Tactile Amber Robot Face Started")
         // Seed existing trigger timestamps so restarts do not replay stale events
         touchMonitor.lastTouch = fileReader.readFile(touchMonitor.touchFile)
         photoMonitor.lastTrigger = fileReader.readFile(photoMonitor.triggerFile)

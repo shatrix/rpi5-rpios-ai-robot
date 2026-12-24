@@ -1,5 +1,5 @@
 [Unit]
-Description=SHATROX llama.cpp Local Multimodal Server (Qwen3.5)
+Description=Shatrox llama.cpp Local Multimodal Server (Qwen3.5)
 Documentation=https://github.com/shatrix/rpi5-rpios-ai-robot
 After=network.target
 

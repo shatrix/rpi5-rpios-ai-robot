@@ -1,4 +1,10 @@
-# SHATROX AI Robot
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/logo/shatrox-logo-tagline-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="brand/logo/shatrox-logo-tagline-light.svg">
+    <img src="brand/logo/shatrox-logo-tagline-light.svg" alt="Shatrox - Local-first Robot OS" width="720">
+  </picture>
+</p>
 
 **A fully offline, voice-first AI robot platform for Raspberry Pi 5.**
 
@@ -8,11 +14,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Raspberry%20Pi%205-C51A4A?logo=raspberrypi&logoColor=white)
 ![Inference](https://img.shields.io/badge/Inference-llama.cpp%20%2B%20Qwen3.5--0.8B-111111)
 
-<p align="center">
-  <img src="images/hardware/shatrox-robot-hero.jpg" alt="SHATROX AI Robot" width="460">
-</p>
-
-SHATROX turns a Raspberry Pi 5 into a self-contained robot with natural voice interaction, on-device multimodal vision, an expressive touch display, and autonomous mobility. Everything - speech recognition, LLM reasoning, vision, text-to-speech, display UI, and motor control - runs locally without cloud services.
+Shatrox turns a Raspberry Pi 5 into a self-contained robot with natural voice interaction, on-device multimodal vision, an expressive touch display, and autonomous mobility. Everything - speech recognition, LLM reasoning, vision, text-to-speech, display UI, and motor control - runs locally without cloud services.
 
 The repository includes a stateful installer, systemd services, hardware wiring references, automated tests, CI checks, and an on-device verification suite so the robot can be reproduced and maintained reliably.
 
@@ -34,6 +36,7 @@ The repository includes a stateful installer, systemd services, hardware wiring 
 - [Testing and Verification](#testing-and-verification)
 - [Hardware Gallery](#hardware-gallery)
 - [Repository Layout](#repository-layout)
+- [Brand and Identity](#brand-and-identity)
 - [Troubleshooting](#troubleshooting)
 - [Known Issues](#known-issues)
 - [Upgrading VOSK](#upgrading-vosk)
@@ -43,7 +46,7 @@ The repository includes a stateful installer, systemd services, hardware wiring 
 
 ## Highlights
 
-| Area | What SHATROX delivers |
+| Area | What Shatrox delivers |
 |------|------------------------|
 | **Offline AI** | Native `llama.cpp` (`llama-server`) running `Qwen3.5-0.8B-UD-Q4_K_XL` + `mmproj-F16` for text, tool calling, and vision on Raspberry Pi 5 |
 | **Voice Interface** | OpenWakeWord wake phrase ("Hey Jarvis"), Silero VAD end-of-speech detection, offline VOSK ASR, and Piper neural TTS |
@@ -595,6 +598,10 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 
 ## Hardware Gallery
 
+<p align="center">
+  <img src="images/hardware/shatrox-robot-hero.jpg" alt="Shatrox AI Robot" width="460">
+</p>
+
 <table>
 <tr>
 <td width="50%">
@@ -679,10 +686,23 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 | `scripts-helpers/` | `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, `voice-bench`, `voice-bench-corpus.json`, `record-human-corpus` |
 | `config/`, `configs/` | Default `ai-chatbot.ini`, logrotate config, tmpfiles config, `sysctl-ai-robot.conf` (`vm.swappiness = 10`) |
 | `tools/phase1-gates/` | Curated Phase 1 gate/soak/acoustic regression harnesses; not installed at runtime (see its `README.md`) |
+| `brand/` | Visual identity: Rox mascot, Shatrox lockups, app icon, brand sheet, SIL OFL fonts, vector sources, build script, and usage rules |
 | `tests/` | Unit, contract, privacy, and mocked-E2E suites |
 | `docs/` | Hardware wiring/pinout, Phase 0 baseline, Phase 1 architecture (Mermaid diagrams), results, and gate-closure runbook |
 | `.github/workflows/ci.yml` | Continuous integration |
 | `VERIFICATION_GUIDE.md` | Hands-on verification tests and expected log patterns |
+
+---
+
+## Brand and Identity
+
+<p align="center">
+  <a href="brand/README.md">
+    <img src="brand/brand-sheet.png" alt="Shatrox visual identity - Rox the Rover Kid and Shatrox lockup" width="700">
+  </a>
+</p>
+
+The Shatrox identity centers on **Rox the Rover Kid** and the complete `[Rox] + Shatrox` lockup. Rox is the small mark for the app icon and live QML boot badge; the full identity board is linked above. See [brand/README.md](brand/README.md) for the complete asset inventory, palette, typography, clear-space/minimum-size rules, usage guidelines, and rebuild instructions.
 
 ---
 
@@ -805,4 +825,5 @@ Originally ported from an internal Yocto-based robot stack (`meta-shatrox-rpi`).
 - **VOSK** - offline speech recognition
 - **Piper** - neural text-to-speech
 - **OpenWakeWord** - offline wake word detection
-- **Qt / QtQuick** - robot face UI
+- **Qt / QtQuick** - robot face UI, including the Rox boot badge
+- **Sora & IBM Plex Mono** - Shatrox visual identity typography (SIL Open Font License 1.1; license texts in `brand/src/fonts/`)
