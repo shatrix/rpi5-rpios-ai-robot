@@ -232,7 +232,9 @@ measured results and evidence are in
 gate-closure procedure is in
 [docs/VOICE_PHASE1_GATE_CLOSURE.md](docs/VOICE_PHASE1_GATE_CLOSURE.md).
 Planned Phase 2 (acoustic robustness) and Phase 3 (Brave web search) are
-recorded in [docs/VOICE_ROADMAP.md](docs/VOICE_ROADMAP.md).
+recorded in [docs/VOICE_ROADMAP.md](docs/VOICE_ROADMAP.md). The planned
+pre-Phase-2 Pulse self-awareness/diagnostics system commands are in
+[docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md).
 
 ### Runtime Services
 
@@ -690,7 +692,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 | `tools/phase1-gates/` | Curated Phase 1 gate/soak/acoustic regression harnesses; not installed at runtime (see its `README.md`) |
 | `brand/` | Visual identity: Rox mascot, Shatrox lockups, app icon, brand sheet, SIL OFL fonts, vector sources, build script, and usage rules |
 | `tests/` | Unit, contract, privacy, and mocked-E2E suites |
-| `docs/` | Hardware wiring/pinout, Phase 0 baseline, Phase 1 architecture (Mermaid diagrams), results, gate-closure runbook, and Phase 2/3 roadmap |
+| `docs/` | Hardware wiring/pinout, Phase 0 baseline, Phase 1 architecture (Mermaid diagrams), results, gate-closure runbook, Phase 2/3 roadmap, and Pulse diagnostics plan |
 | `.github/workflows/ci.yml` | Continuous integration |
 | `VERIFICATION_GUIDE.md` | Hands-on verification tests and expected log patterns |
 

@@ -271,3 +271,4 @@ flowchart LR
 - [../tools/phase1-gates/README.md](../tools/phase1-gates/README.md) - reusable
   regression harnesses
 - [../AGENTS.md](../AGENTS.md) - locked product decisions and project rules
+- [PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) - planned pre-Phase-2 self-awareness/system diagnostics feature
