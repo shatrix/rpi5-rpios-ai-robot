@@ -134,14 +134,15 @@ See [docs/HARDWARE_CONNECTIONS.md](docs/HARDWARE_CONNECTIONS.md) for the complet
 
 ### Voice and AI
 
-- **Hands-free conversation:** "Hey Jarvis" wake word followed by natural speech; VAD detects the end of the utterance automatically.
-- **Push-to-talk fallback:** Hold K1 to speak; press K1 again to stop if release detection is missed.
+- **Hands-free conversation:** "Hey Jarvis" wake word followed by natural speech; VAD detects the end of the utterance automatically. After every reply the robot opens a 5 s follow-up window without requiring the wake word again; say "that's all", "thank you", or "stop listening" to end the conversation.
+- **Push-to-talk fallback and barge-in:** Hold K1 to speak; press K1 again to stop if release detection is missed. Pressing K1 while the robot is thinking or speaking cancels the active LLM/TTS/action and starts listening immediately (with pre-roll capture).
 - **Emergency stop while moving:** When exploring or vision-navigating, K1 immediately stops the robot and cancels the motion task; the next K1 press talks normally. While moving, always-listening stop phrases (`stop`, `halt`, `cancel`, ...) also work without the wake word, with an optional double-clap trigger.
-- **Offline ASR:** VOSK `vosk-model-small-en-us-0.15` at `/usr/share/vosk-models/default`.
-- **Offline TTS:** Piper neural voice at `/usr/share/piper-voices/default.onnx` via `/usr/local/bin/speak`.
-- **Unified multimodal model:** `llama-server` serves text, tool calling, and vision from one pinned model, avoiding model swaps on 4 GB RAM.
+- **Offline ASR:** VOSK `vosk-model-small-en-us-0.15` at `/usr/share/vosk-models/default`; wake word detection uses filtered 48 kHz -> 16 kHz decimation.
+- **Offline streaming TTS:** `llama-server` responses stream token-by-token into sentence-chunked Piper voice output (`tts_stream.py`) at `/usr/share/piper-voices/default.onnx`; playback is process-group cancellable and only completed spoken sentences are kept in history. Legacy `/usr/local/bin/speak` remains as fallback.
+- **Unified multimodal model:** `llama-server` serves text, tool calling, and vision from one pinned model, avoiding model swaps on 4 GB RAM. `llama-server.service` disables llama.cpp's prompt cache (`--cache-ram 0`), and setup installs `vm.swappiness = 10` (`/etc/sysctl.d/99-ai-robot.conf`) so RSS and swap stay flat under continuous use.
 - **Optional Ollama backend:** Switch `[llm] backend = ollama` for local `qwen3.5:0.8b-q8_0` or a network Ollama server with automatic fallback.
-- **Waiting filler audio:** Pre-cached short phrases play non-blocking during longer LLM/VLM waits and stop cleanly before final TTS.
+- **Waiting filler audio:** Pre-cached short phrases play non-blocking during longer LLM/VLM waits and stop cleanly before final TTS; only triggered after the configured delay (default 1.5 s).
+- **Non-blocking motion:** Timed motor commands are acknowledged immediately by the motor controller (`async: true`) and stopped by generation-checked timer threads, so voice replies are not blocked by motion duration.
 
 ### Command Routing and Tools
 
@@ -206,6 +207,27 @@ flowchart LR
     MOTOR --> SONAR
     MOTOR -->|"motion.json"| FACE
 ```
+
+```mermaid
+stateDiagram-v2
+    [*] --> WAKE_LISTENING
+    WAKE_LISTENING --> LISTENING: "Hey Jarvis" or K1
+    LISTENING --> TRANSCRIBING: end of speech
+    TRANSCRIBING --> ANSWERING: VOSK text
+    ANSWERING --> SPEAKING: streaming LLM -> Piper
+    SPEAKING --> FOLLOW_UP: reply + 0.4 s (new turn, no wake word)
+    FOLLOW_UP --> ANSWERING: follow-up speech
+    FOLLOW_UP --> WAKE_LISTENING: 5 s silence or exit phrase
+    SPEAKING --> LISTENING: K1 barge-in cancels turn
+```
+
+Detailed Phase 1 component, state, streaming/cancellation sequence, async motor,
+deployment/config-migration, and telemetry diagrams are in
+[docs/VOICE_ARCHITECTURE.md](docs/VOICE_ARCHITECTURE.md). All Phase 1 gates passed;
+measured results and evidence are in
+[docs/VOICE_PHASE1_RESULTS.md](docs/VOICE_PHASE1_RESULTS.md), and the exact
+gate-closure procedure is in
+[docs/VOICE_PHASE1_GATE_CLOSURE.md](docs/VOICE_PHASE1_GATE_CLOSURE.md).
 
 ### Runtime Services
 
@@ -318,11 +340,11 @@ Setup state is stored in `/var/lib/rpi5-ai-robot/setup-state.json` (requires `jq
 ssh <user>@<RPI_IP>
 cd ~/rpi5-rpios-ai-robot
 sudo ./setup.sh --force --step 08   # reinstall services/scripts/config migrations
-sudo systemctl restart ai-chatbot shatrox-buttons shatrox-display shatrox-motor-control
+sudo systemctl restart llama-server ai-chatbot shatrox-buttons shatrox-display shatrox-motor-control
 sudo bash scripts-helpers/verify-robot.sh
 ```
 
-Restart `llama-server` (or `ollama`) only if backend/model configuration changed.
+Restart `llama-server` (or `ollama`) when backend/model configuration or `llama-server.service` flags change (for example `--cache-ram 0`).
 
 ---
 
@@ -355,7 +377,8 @@ Key runtime defaults:
 
 - `[llm] think = false`, `keep_alive = -1`, `num_ctx = 2048`, `max_tokens = 60`
 - `[camera] vision_resolution = 336x252`, `nav_vision_resolution = 280x210`
-- `[wake_word] model_path = /usr/share/openwakeword-models/hey_jarvis_v0.1.onnx`
+- `[wake_word] model_path = /usr/share/openwakeword-models/hey_jarvis_v0.1.onnx`, `threshold = 0.5`, `audio_auto_gain = 0`, `audio_noise_suppression = 0`
+- Wake threshold 0.5 replaces old 0.3 default (old 0.3 produced false wake triggers in noisy baseline; 0 false wakes in the 60-min noisy-household soak); setup step 08 migrates legacy `0.3`/`15`/`2` values to these verified defaults.
 
 ### Stop Controls While Moving
 
@@ -384,6 +407,26 @@ Configured under `[fillers]`:
 | `max_count` | `3` | Maximum clips per request |
 | `cache_dir` | `/var/cache/ai-chatbot/fillers` | Persistent WAV cache |
 | `phrases` | pipe-delimited list | Phrases synthesized once with Piper on startup |
+
+### Conversation, Streaming, and Cancellation (Phase 1)
+
+Configured under `[conversation]` and `[streaming]` (feature-flagged; code defaults are off for tests, production template enables them):
+
+| Section / Key | Default | Description |
+|---|---|---|
+| `conversation.follow_up_enabled` | `true` (template) | Open a follow-up listening window after every reply |
+| `conversation.follow_up_timeout` | `5.0` | Seconds to wait for follow-up speech before returning to wake mode |
+| `conversation.post_tts_listen_delay` | `0.4` | Guard delay after TTS before opening the follow-up window |
+| `conversation.pre_roll_seconds` | `0.3` | Ring-buffer audio prepended to K1 button recordings |
+| `conversation.wake_chime_mode` | `blocking` | `blocking`, `async`, or `off` wake feedback chime |
+| `conversation.exit_phrases` | `that's all \| thank you \| stop listening` | Phrases that end the follow-up conversation |
+| `streaming.llm_stream` | `true` (template) | Stream SSE tokens from local `llama-server` for chat |
+| `streaming.tts_streaming` | `true` (template) | Sentence-chunked prefetch Piper synthesis/playback via `tts_stream.py` |
+| `streaming.clause_split_enabled` | `true` | Allow clause-level chunks before full sentence end |
+| `streaming.sentence_max_chars` | `160` | Maximum TTS chunk length |
+| `streaming.piper_bin` / `voice_model` | `/usr/local/bin/piper`, `/usr/share/piper-voices/default.onnx` | Streaming TTS binaries/model |
+
+Follow-up is skipped while the robot is moving/exploring (stop controls stay active), and `follow_up` is shown as a listening state on the QML face. K1/STOP_MOTION cancels active work with process-group cleanup and one-step config rollback (`follow_up_enabled=false`, `llm_stream=false`, `tts_streaming=false`).
 
 ### Voice Telemetry (Phase 0)
 
@@ -468,6 +511,8 @@ send_motor_command({"action": "stop"})
 
 Supported actions: `move_forward`, `move_backward`, `turn_left`, `turn_right`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`.
 
+Timed move/turn responses return immediately with `"async": true`; the motor controller finishes motion after the requested duration using a generation-checked timer, and `stop` invalidates any pending timer. The 10 Hz ultrasonic monitor and obstacle avoidance remain active.
+
 ### Obstacle Avoidance
 
 Avoidance triggers only while moving forward and requires two consecutive close readings per sensor (20 cm default):
@@ -542,7 +587,7 @@ sudo voice-bench --label phase0-baseline --repeats 3
 python3 /usr/local/bin/voice_metrics.py summarize /var/log/robot-voice-metrics.jsonl
 ```
 
-Reports are saved under `/var/lib/ai-chatbot/voice-benchmark/`. Synthetic ASR fixtures are cached at `/var/lib/ai-chatbot/voice-corpus-synthetic/`; real recordings can be placed at `/var/lib/ai-chatbot/voice-corpus/<id>.wav` using the IDs in `scripts-helpers/voice-bench-corpus.json`. See [docs/VOICE_PHASE0_BASELINE.md](docs/VOICE_PHASE0_BASELINE.md) for measured baseline results.
+Reports are saved under `/var/lib/ai-chatbot/voice-benchmark/`. Synthetic ASR fixtures are cached at `/var/lib/ai-chatbot/voice-corpus-synthetic/`; real human recordings can be guided-recorded into `/var/lib/ai-chatbot/voice-corpus/<id>.wav` with `sudo record-human-corpus` (30 phrases from `scripts-helpers/voice-bench-corpus.json`) and benchmarked with `sudo voice-bench --label phase1-human --repeats 1 --skip-llm --skip-tts --skip-wake`. See [docs/VOICE_PHASE0_BASELINE.md](docs/VOICE_PHASE0_BASELINE.md) for Phase 0 baseline results and [docs/VOICE_PHASE1_RESULTS.md](docs/VOICE_PHASE1_RESULTS.md) for Phase 1 human WER and acoustic results.
 
 See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, LED/display, and log-pattern test cases.
 
@@ -627,14 +672,15 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 
 | Path | Contents |
 |------|----------|
-| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `voice_metrics.py`, `system_tools.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py` |
+| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py` |
 | `qml/` | Tactile Amber robot face and display/touch/volume helpers |
 | `services/` | systemd units, `llama-server.service`, Ollama override drop-in |
 | `scripts/` | Setup steps `00`-`11` and state helper library |
-| `scripts-helpers/` | `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, `voice-bench`, `voice-bench-corpus.json` |
-| `config/`, `configs/` | Default `ai-chatbot.ini`, logrotate config, tmpfiles config |
+| `scripts-helpers/` | `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, `voice-bench`, `voice-bench-corpus.json`, `record-human-corpus` |
+| `config/`, `configs/` | Default `ai-chatbot.ini`, logrotate config, tmpfiles config, `sysctl-ai-robot.conf` (`vm.swappiness = 10`) |
+| `tools/phase1-gates/` | Curated Phase 1 gate/soak/acoustic regression harnesses; not installed at runtime (see its `README.md`) |
 | `tests/` | Unit, contract, privacy, and mocked-E2E suites |
-| `docs/` | Hardware wiring/pinout reference and Phase 0 voice baseline |
+| `docs/` | Hardware wiring/pinout, Phase 0 baseline, Phase 1 architecture (Mermaid diagrams), results, and gate-closure runbook |
 | `.github/workflows/ci.yml` | Continuous integration |
 | `VERIFICATION_GUIDE.md` | Hands-on verification tests and expected log patterns |
 

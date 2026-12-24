@@ -184,3 +184,34 @@ sudo voice-bench --label phase0-baseline --repeats 3
 ```
 
 Expected after a voice interaction: `turn_started`, `recording_started`, `recording_stopped`, `transcription_completed`, `route_selected`, `llm_request_started`/`llm_request_completed`, `tts_started`/`tts_completed`, and `turn_ended` events in `/var/log/robot-voice-metrics.jsonl`, with zero malformed lines. `voice-bench` writes JSON reports including raw samples under `/var/lib/ai-chatbot/voice-benchmark/`. See `docs/VOICE_PHASE0_BASELINE.md` for measured results and methodology.
+
+---
+
+## Phase 1 Verification (Follow-up, Streaming, Cancellation, Async Actions)
+
+Automated local coverage lives in `tests/unit/test_phase1_voice.py` (`SentenceChunker`, `TTSStreamer` playback/cancel, follow-up schedule/timeout, K1 barge-in, SSE streaming, async motor ack). On the Pi:
+
+```bash
+# Confirm Phase 1 config is migrated and service is healthy
+sudo grep -E '^(follow_up_enabled|follow_up_timeout|llm_stream|tts_streaming)' /etc/ai-chatbot/config.ini
+sudo bash scripts-helpers/verify-robot.sh
+
+# Confirm telemetry records streaming/follow-up/cancel events
+python3 /usr/local/bin/voice_metrics.py summarize /var/log/robot-voice-metrics.jsonl | grep -E 'follow_up|tts_cancelled|llm_first_delta|first_audio_ms|streaming'
+
+# Optional guided human-speech corpus + true human WER/router benchmark
+sudo record-human-corpus
+sudo voice-bench --label phase1-human --repeats 1 --skip-llm --skip-tts --skip-wake
+
+# Floor gate (only with clear space and batteries connected)
+sudo bash scripts-helpers/verify-robot.sh --with-motion
+```
+
+Hands-on checks:
+
+1. Say **"Hey Jarvis, what time is it?"**. After the reply, the face should enter `follow_up` listening for 5 s without another wake word. Say a follow-up command (for example **"what is the date today?"**) within that window; it should answer. Then say **"that's all"** to end follow-up. If nothing is said, it should return to `wake_listening` after ~5 s.
+2. While the robot is speaking, press **K1** (or send `START_RECORDING` to `/run/ai-robot/ai-chatbot.sock`). TTS should stop immediately, no `aplay`/`piper` child processes should remain, and the robot should enter `listening` for a new K1 request. Release/stop recording as normal.
+3. Run a timed motor command (desk-safe: `turn_left` 90° at low power or check `get_status`/logs) and confirm the motor socket returns immediately with `"async": true`, `motion.json` shows the active action, and `stop` ends it immediately. The motor controller timer is generation-checked so a new command or obstacle avoidance supersedes older timers.
+4. Check logs for `Streaming LLM response into sentence-chunked TTS`, `Follow-up listening window`, `K1 interrupting active state`, and no leftover `aplay`/`piper` processes after cancellation.
+
+Expected phase telemetry events: `follow_up_started`, `follow_up_timeout` or `follow_up_exit`, `llm_first_delta`, `tts_completed.first_audio_ms`, `tts_cancelled`, `turn_cancelled`. See `docs/VOICE_PHASE1_RESULTS.md` for measured Phase 1 results and evidence (all gates passed 2026-12-24, including human WER and phone acoustic calibration), `docs/VOICE_ARCHITECTURE.md` for Mermaid architecture/flow/deployment diagrams, `docs/VOICE_PHASE1_GATE_CLOSURE.md` for the gate-closure runbook, and `tools/phase1-gates/README.md` for the curated regression harnesses (useful after microphone/model/motor changes; not runtime code).

@@ -327,6 +327,93 @@ def bench_llm(url, model, corpus, repeats):
     return out
 
 
+def bench_llm_stream(url, model, corpus, repeats):
+    """Measure streaming SSE first-token and total completion latency."""
+    out = {"samples": [], "skipped": None}
+    if requests is None:
+        out["skipped"] = "requests package not installed"
+        return out
+    for fixture in corpus.get("llm_chat_fixtures", []):
+        for attempt in range(repeats):
+            sample = {"id": fixture["id"], "attempt": attempt + 1, "ok": False}
+            t0 = time.monotonic()
+            first_delta_ms = None
+            content_parts = []
+            resp = None
+            try:
+                resp = requests.post(
+                    f"{url}/v1/chat/completions",
+                    json={
+                        "model": model,
+                        "messages": [
+                            {"role": "system", "content": "You are a concise robot assistant. Answer in one short sentence."},
+                            {"role": "user", "content": fixture["prompt"]},
+                        ],
+                        "max_tokens": 60,
+                        "temperature": 0.7,
+                        "stream": True,
+                    },
+                    timeout=(5.0, 60.0),
+                    stream=True,
+                )
+                resp.raise_for_status()
+                for raw_line in resp.iter_lines(decode_unicode=True):
+                    if not raw_line:
+                        continue
+                    line = raw_line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        data = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+                    choices = data.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    text = delta.get("content")
+                    if text:
+                        if first_delta_ms is None:
+                            first_delta_ms = round((time.monotonic() - t0) * 1000.0, 2)
+                        content_parts.append(text)
+                content = "".join(content_parts).strip()
+                sample.update({
+                    "ok": bool(content),
+                    "first_delta_ms": first_delta_ms,
+                    "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                    "content_chars": len(content),
+                })
+                if not content:
+                    sample["error"] = "empty_content"
+            except Exception as exc:
+                sample.update({
+                    "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+            finally:
+                if resp is not None:
+                    try:
+                        resp.close()
+                    except Exception:
+                        pass
+            out["samples"].append(sample)
+    out["summary"] = {
+        "first_token": _summarize(
+            out["samples"], "first_delta_ms",
+            ok_predicate=lambda s: s.get("ok") and s.get("first_delta_ms") is not None,
+        ),
+        "total": _summarize(
+            out["samples"], "elapsed_ms",
+            ok_predicate=lambda s: s.get("ok") and "elapsed_ms" in s,
+        ),
+        "success": f"{sum(1 for s in out['samples'] if s.get('ok'))}/{len(out['samples'])}",
+    }
+    return out
+
+
 def _find_piper():
     found = shutil.which("piper")
     if found:
@@ -775,6 +862,7 @@ def main(argv=None):
         results["llm"] = {"skipped": "requested"}
     else:
         results["llm"] = bench_llm(llm_url, llm_model, corpus, repeats)
+        results["llm_stream"] = bench_llm_stream(llm_url, llm_model, corpus, repeats)
 
     piper_bin = _find_piper()
     voice_model = DEFAULT_VOICE_MODEL

@@ -229,11 +229,11 @@ def motor_forward(speed=50, duration=2):
         
         if response.get("status") == "ok":
             if duration > 0:
-                return f"Moving forward at {speed}% speed for {duration} seconds"
+                return f"Okay, moving forward for {duration:g} seconds."
             else:
-                return f"Moving forward at {speed}% speed"
+                return "Okay, moving forward."
         elif response.get("status") == "blocked":
-            return "Cannot move forward - obstacle detected"
+            return "I can't move forward, there's an obstacle."
         else:
             return f"Motor error: {response.get('message', 'unknown')}"
     except Exception as e:
@@ -255,9 +255,9 @@ def motor_backward(speed=50, duration=2):
         
         if response.get("status") == "ok":
             if duration > 0:
-                return f"Moving backward at {speed}% speed for {duration} seconds"
+                return f"Okay, moving backward for {duration:g} seconds."
             else:
-                return f"Moving backward at {speed}% speed"
+                return "Okay, moving backward."
         else:
             return f"Motor error: {response.get('message', 'unknown')}"
     except Exception as e:
@@ -278,7 +278,7 @@ def motor_left(speed=50, angle=90):
         })
         
         if response.get("status") == "ok":
-            return f"Turning left {angle} degrees"
+            return f"Okay, turning left {angle:g} degrees."
         else:
             return f"Motor error: {response.get('message', 'unknown')}"
     except Exception as e:
@@ -299,7 +299,7 @@ def motor_right(speed=50, angle=90):
         })
         
         if response.get("status") == "ok":
-            return f"Turning right {angle} degrees"
+            return f"Okay, turning right {angle:g} degrees."
         else:
             return f"Motor error: {response.get('message', 'unknown')}"
     except Exception as e:

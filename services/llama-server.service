@@ -21,7 +21,7 @@ ExecStart=/usr/local/bin/llama-server \
     -fa on \
     -ctk q8_0 \
     -ctv q8_0 \
-    --cache-reuse 256 \
+    --cache-ram 0 \
     --jinja \
     --reasoning-budget 0 \
     --chat-template-kwargs '{"enable_thinking": false}' \

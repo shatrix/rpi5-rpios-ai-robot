@@ -67,6 +67,7 @@ smart_install 0644 "$SCRIPT_DIR/python/system_tools.py" /usr/local/bin/system_to
 smart_install 0644 "$SCRIPT_DIR/python/filler_audio.py" /usr/local/bin/filler_audio.py
 smart_install 0644 "$SCRIPT_DIR/python/stop_control.py" /usr/local/bin/stop_control.py
 smart_install 0644 "$SCRIPT_DIR/python/voice_metrics.py" /usr/local/bin/voice_metrics.py
+smart_install 0644 "$SCRIPT_DIR/python/tts_stream.py" /usr/local/bin/tts_stream.py
 smart_install 0755 "$SCRIPT_DIR/python/shatrox-buttons.py" /usr/local/bin/shatrox-buttons.py
 smart_install 0755 "$SCRIPT_DIR/python/motor_controller.py" /usr/local/bin/motor_controller.py
 
@@ -90,6 +91,7 @@ smart_install 0755 "$SCRIPT_DIR/scripts-helpers/startup-sound.sh" /usr/local/bin
 smart_install 0755 "$SCRIPT_DIR/scripts-helpers/explore" /usr/local/bin/explore
 smart_install 0755 "$SCRIPT_DIR/scripts-helpers/voice-bench" /usr/local/bin/voice-bench
 smart_install 0644 "$SCRIPT_DIR/scripts-helpers/voice-bench-corpus.json" /usr/local/bin/voice-bench-corpus.json
+smart_install 0755 "$SCRIPT_DIR/scripts-helpers/record-human-corpus" /usr/local/bin/record-human-corpus
 
 echo "✓ Helper scripts installed"
 
@@ -125,6 +127,28 @@ for sec in default_cfg.sections():
         if not target_cfg.has_option(sec, k):
             target_cfg.set(sec, k, v)
             added.append(f"{sec}.{k}")
+OLD_PROMPTS = (
+    "You are a helpful robot. Answer in 1 sentence maximum. Be direct and concise.",
+    "You are Jarvis, SHATROX, a friendly home robot assistant. Answer in 1-2 short spoken sentences. Put the answer first. Use plain speech with no markdown, lists, or URLs. Ask at most one question.",
+    "You are Jarvis, SHATROX, a friendly home robot assistant. Answer in one or two short spoken sentences. Put the answer first. Use plain speech with no markdown, lists, links, or emojis. Do not ask follow-up questions unless you need clarification.",
+)
+NEW_PROMPT = default_cfg.get("llm", "system_prompt", fallback=OLD_PROMPTS[0])
+if target_cfg.has_option("llm", "system_prompt") and target_cfg.get("llm", "system_prompt") in OLD_PROMPTS:
+    target_cfg.set("llm", "system_prompt", NEW_PROMPT)
+    added.append("llm.system_prompt")
+# Raise the old 0.3 wake threshold to the repo default 0.5 (0.3 produced
+# false wake triggers in noisy baseline testing)
+NEW_THRESHOLD = default_cfg.get("wake_word", "threshold", fallback="0.5")
+if target_cfg.has_option("wake_word", "threshold") and target_cfg.get("wake_word", "threshold").strip() == "0.3":
+    target_cfg.set("wake_word", "threshold", NEW_THRESHOLD)
+    added.append("wake_word.threshold")
+# Align old template audio enhancement defaults with the verified Phase 1
+# robot baseline (WebRTC AGC/NS disabled).
+for audio_key, old_value in (("audio_auto_gain", "15"), ("audio_noise_suppression", "2")):
+    new_value = default_cfg.get("wake_word", audio_key, fallback="0")
+    if target_cfg.has_option("wake_word", audio_key) and target_cfg.get("wake_word", audio_key).strip() == old_value:
+        target_cfg.set("wake_word", audio_key, new_value)
+        added.append(f"wake_word.{audio_key}")
 if added:
     with open(target_path, "w") as f:
         target_cfg.write(f)
@@ -204,6 +228,20 @@ touch /var/log/robot-ai.log /var/log/shatrox-motor.log /var/log/robot-voice-metr
 chmod 644 /var/log/robot-ai.log /var/log/shatrox-motor.log /var/log/robot-voice-metrics.jsonl
 
 echo "✓ Runtime directories created"
+
+# Install memory tuning sysctl configuration (reduces zram swapping under llama-server load)
+echo "→ Installing sysctl memory tuning..."
+if [ -f "$SCRIPT_DIR/configs/sysctl-ai-robot.conf" ]; then
+    smart_install 644 "$SCRIPT_DIR/configs/sysctl-ai-robot.conf" /etc/sysctl.d/99-ai-robot.conf
+    if command -v sysctl >/dev/null 2>&1; then
+        sysctl -q -p /etc/sysctl.d/99-ai-robot.conf
+    else
+        echo 10 > /proc/sys/vm/swappiness
+    fi
+    echo "✓ sysctl memory tuning applied (vm.swappiness=$(cat /proc/sys/vm/swappiness))"
+else
+    echo "  ⚠ Warning: sysctl config not found, skipping..."
+fi
 
 # Install logrotate configuration
 echo "→ Installing logrotate configuration..."

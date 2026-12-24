@@ -144,6 +144,8 @@ class MotorController:
         self.last_distance_right = MAX_SENSOR_DISTANCE
         self._sensor_lock = threading.Lock()
         self._motion_lock = threading.Lock()
+        self._motion_generation = 0
+        self._motion_generation_lock = threading.Lock()
         self._motion_action = "stopped"
         self._motion_obstacle = "none"
         self._write_motion_state("stopped", "none", force=True)
@@ -417,6 +419,7 @@ class MotorController:
         """
         self.avoidance_in_progress = True
         self.is_moving_forward = False
+        self._invalidate_motion_generation()
         
         try:
             # First, always stop motors (but preserve explore_mode)
@@ -587,9 +590,103 @@ class MotorController:
         except Exception as e:
             self.log(f"Stop motors error: {e}", "ERROR")
     
+    def _next_motion_generation(self):
+        """Return a new generation token; older timed actions become stale."""
+        with self._motion_generation_lock:
+            self._motion_generation += 1
+            return self._motion_generation
+
+    def _invalidate_motion_generation(self):
+        """Invalidate all pending timed-stop callbacks."""
+        with self._motion_generation_lock:
+            self._motion_generation += 1
+
+    def _schedule_timed_stop(self, generation, duration, label):
+        """Stop motors after duration only if this action is still current."""
+        if duration <= 0:
+            return
+        def _finish():
+            time.sleep(duration)
+            with self._motion_generation_lock:
+                current = self._motion_generation
+            if current != generation:
+                self.log(f"{label} completion ignored (superseded)", "DEBUG")
+                return
+            self.log(f"{label} complete")
+            self.explore_mode = False
+            self.is_moving_forward = False
+            self._stop_motors()
+        thread = threading.Thread(target=_finish, daemon=True, name="MotorTimedStop")
+        thread.start()
+
+    def start_move_forward(self, speed: int = None, duration: float = 0):
+        """Start non-blocking forward move (socket command path)."""
+        if self.obstacle_detected:
+            self.log("Cannot move forward: obstacle detected", "WARNING")
+            return False
+        speed = speed or self.current_speed
+        speed = max(MIN_SPEED, min(MAX_SPEED, speed))
+        generation = self._next_motion_generation()
+        self.is_moving_forward = True
+        self._write_motion_state(action="exploring" if self.explore_mode else "moving_forward")
+        self.log(f"FORWARD at {speed}%")
+        self.set_motor_speed(0, speed)
+        self.set_motor_speed(1, speed)
+        self.set_motor_direction(0, 'forward')
+        self.set_motor_direction(1, 'forward')
+        self._schedule_timed_stop(generation, duration, "FORWARD")
+        return True
+
+    def start_move_backward(self, speed: int = None, duration: float = 0):
+        """Start non-blocking backward move (socket command path)."""
+        speed = speed or self.current_speed
+        speed = max(MIN_SPEED, min(MAX_SPEED, speed))
+        generation = self._next_motion_generation()
+        self._write_motion_state(action="moving_backward")
+        self.log(f"BACKWARD at {speed}%")
+        self.set_motor_speed(0, speed)
+        self.set_motor_speed(1, speed)
+        self.set_motor_direction(0, 'backward')
+        self.set_motor_direction(1, 'backward')
+        self._schedule_timed_stop(generation, duration, "BACKWARD")
+        return True
+
+    def start_turn_left(self, speed: int = None, angle: float = 90):
+        """Start non-blocking left turn (socket command path)."""
+        speed = speed or 100
+        speed = max(MIN_SPEED, min(MAX_SPEED, speed))
+        base_duration = (angle / 90.0) * MECANUM_TURN_DURATION_90DEG
+        duration = base_duration * (100.0 / max(speed, MIN_MOTOR_THRESHOLD))
+        generation = self._next_motion_generation()
+        self._write_motion_state(action="turning_left")
+        self.log(f"TURN LEFT ~{angle}° at {speed}% duration:{duration:.1f}s")
+        self.set_motor_speed(0, speed)
+        self.set_motor_speed(1, speed)
+        self.set_motor_direction(0, 'forward')
+        self.set_motor_direction(1, 'backward')
+        self._schedule_timed_stop(generation, duration, "TURN LEFT")
+        return True
+
+    def start_turn_right(self, speed: int = None, angle: float = 90):
+        """Start non-blocking right turn (socket command path)."""
+        speed = speed or 100
+        speed = max(MIN_SPEED, min(MAX_SPEED, speed))
+        base_duration = (angle / 90.0) * MECANUM_TURN_DURATION_90DEG
+        duration = base_duration * (100.0 / max(speed, MIN_MOTOR_THRESHOLD))
+        generation = self._next_motion_generation()
+        self._write_motion_state(action="turning_right")
+        self.log(f"TURN RIGHT ~{angle}° at {speed}% duration:{duration:.1f}s")
+        self.set_motor_speed(0, speed)
+        self.set_motor_speed(1, speed)
+        self.set_motor_direction(0, 'backward')
+        self.set_motor_direction(1, 'forward')
+        self._schedule_timed_stop(generation, duration, "TURN RIGHT")
+        return True
+
     def stop(self):
         """Stop all motors immediately (clears explore mode)"""
         self.log("STOP")
+        self._invalidate_motion_generation()
         self.explore_mode = False  # Clear explore mode on explicit stop
         self.is_moving_forward = False  # Clear forward movement flag
         self._stop_motors()
@@ -607,6 +704,7 @@ class MotorController:
         
         speed = speed or self.current_speed
         speed = max(MIN_SPEED, min(MAX_SPEED, speed))
+        self._next_motion_generation()
         
         # Set flag BEFORE starting movement (for obstacle detection)
         self.is_moving_forward = True
@@ -737,27 +835,27 @@ class MotorController:
             
             if action == "move_forward":
                 speed = command.get("speed", self.current_speed)
-                duration = command.get("duration", 0)
-                success = self.move_forward(speed, duration)
-                return {"status": "ok" if success else "blocked", "action": action}
+                duration = float(command.get("duration", 0))
+                success = self.start_move_forward(speed, duration)
+                return {"status": "ok" if success else "blocked", "action": action, "async": True}
             
             elif action == "move_backward":
                 speed = command.get("speed", self.current_speed)
-                duration = command.get("duration", 0)
-                success = self.move_backward(speed, duration)
-                return {"status": "ok", "action": action}
+                duration = float(command.get("duration", 0))
+                self.start_move_backward(speed, duration)
+                return {"status": "ok", "action": action, "async": True}
             
             elif action == "turn_left":
                 speed = command.get("speed", self.current_speed)
-                angle = command.get("angle", 90)
-                success = self.turn_left(speed, angle)
-                return {"status": "ok", "action": action}
+                angle = float(command.get("angle", 90))
+                self.start_turn_left(speed, angle)
+                return {"status": "ok", "action": action, "async": True}
             
             elif action == "turn_right":
                 speed = command.get("speed", self.current_speed)
-                angle = command.get("angle", 90)
-                success = self.turn_right(speed, angle)
-                return {"status": "ok", "action": action}
+                angle = float(command.get("angle", 90))
+                self.start_turn_right(speed, angle)
+                return {"status": "ok", "action": action, "async": True}
             
             elif action == "stop":
                 self.stop()
@@ -807,6 +905,7 @@ class MotorController:
                 if self.obstacle_detected:
                     return {"status": "blocked", "message": "Cannot start exploring - obstacle detected"}
                 
+                self._invalidate_motion_generation()
                 self.obstacle_behavior = OBSTACLE_BEHAVIOR_AVOID  # Ensure full avoidance
                 self.explore_mode = True
                 self.log("EXPLORE MODE: Started")

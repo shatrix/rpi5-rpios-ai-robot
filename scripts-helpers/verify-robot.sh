@@ -316,6 +316,11 @@ t.start()
 try:
     r_fwd = send({"action": "move_forward", "speed": 60, "duration": 0.25})
     assert r_fwd.get("status") in ("ok", "blocked"), f"Unexpected forward response: {r_fwd}"
+    if r_fwd.get("status") == "ok":
+        # Async motor path returns immediately; let the 10 ms poll observe the motion state before stopping.
+        deadline = time.time() + 0.2
+        while time.time() < deadline and not any(a in ("moving_forward", "exploring") for a, _ in seen):
+            time.sleep(0.005)
     r_stop = send({"action": "stop"})
     assert r_stop.get("status") == "ok"
 finally:

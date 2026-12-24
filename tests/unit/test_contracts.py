@@ -62,6 +62,67 @@ def test_config_ini_required_sections_and_keys():
             assert cfg.has_option(section, key), f"Missing key {section}.{key}"
 
 
+def test_phase1_verified_runtime_defaults_contract():
+    cfg = configparser.ConfigParser()
+    cfg.read(REPO_ROOT / "config" / "ai-chatbot.ini")
+
+    assert cfg.get("wake_word", "threshold").strip() == "0.5"
+    assert cfg.get("wake_word", "audio_auto_gain").strip() == "0"
+    assert cfg.get("wake_word", "audio_noise_suppression").strip() == "0"
+    assert "at most two short spoken sentences total" in cfg.get("llm", "system_prompt")
+
+    service = (REPO_ROOT / "services" / "llama-server.service").read_text(encoding="utf-8")
+    assert "--cache-ram 0" in service
+    assert "--cache-reuse" not in service
+
+    sysctl_conf = (REPO_ROOT / "configs" / "sysctl-ai-robot.conf").read_text(encoding="utf-8")
+    assert "vm.swappiness = 10" in sysctl_conf
+
+    step08 = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    assert "configs/sysctl-ai-robot.conf" in step08
+    assert "scripts-helpers/record-human-corpus" in step08
+
+
+def test_setup_config_migration_aligns_phase1_defaults(tmp_path):
+    script = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    m = re.search(
+        r"python3 - \"\$SCRIPT_DIR/config/ai-chatbot\.ini\" /etc/ai-chatbot/config\.ini << 'PYEOF'\n(.*?)\nPYEOF",
+        script,
+        re.S,
+    )
+    assert m, "Could not locate inline config migration in step 08"
+
+    default_cfg = configparser.ConfigParser()
+    default_cfg.read(REPO_ROOT / "config" / "ai-chatbot.ini")
+    old = configparser.ConfigParser()
+    old.read_dict({section: dict(default_cfg.items(section)) for section in default_cfg.sections()})
+    old.set("wake_word", "threshold", "0.3")
+    old.set("wake_word", "audio_auto_gain", "15")
+    old.set("wake_word", "audio_noise_suppression", "2")
+    old.set(
+        "llm",
+        "system_prompt",
+        "You are Jarvis, SHATROX, a friendly home robot assistant. Answer in one or two short spoken sentences. Put the answer first. Use plain speech with no markdown, lists, links, or emojis. Do not ask follow-up questions unless you need clarification.",
+    )
+    target = tmp_path / "target.ini"
+    with target.open("w", encoding="utf-8") as f:
+        old.write(f)
+
+    res = subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    migrated = configparser.ConfigParser()
+    migrated.read(target)
+    assert migrated.get("wake_word", "threshold").strip() == "0.5"
+    assert migrated.get("wake_word", "audio_auto_gain").strip() == "0"
+    assert migrated.get("wake_word", "audio_noise_suppression").strip() == "0"
+    assert migrated.get("llm", "system_prompt") == default_cfg.get("llm", "system_prompt")
+
+
 def test_systemd_execstart_targets_installed_by_setup_scripts():
     step08 = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
     step04 = (REPO_ROOT / "scripts" / "04-ollama-setup.sh").read_text(encoding="utf-8")

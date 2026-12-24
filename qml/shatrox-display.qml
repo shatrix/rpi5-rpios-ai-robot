@@ -53,7 +53,7 @@ ApplicationWindow {
         if (rawState === "shutdown") return "shutdown"
         if (isLaughing) return "laugh"
         if (rawState === "happy_speaking") return "happy_speaking"
-        if (rawState === "wake_detected" || rawState === "listening") return "listening"
+        if (rawState === "wake_detected" || rawState === "listening" || rawState === "follow_up") return "listening"
         if (rawState === "thinking_filler") return "thinking_filler"
         if (rawState === "transcribing" || rawState === "answering") return "thinking"
         if (rawState === "speaking") return "speaking"
@@ -222,11 +222,11 @@ ApplicationWindow {
             triggerConfused()
         }
 
-        if (newState === "wake_detected" || newState === "listening" || newState === "camera") {
+        if (newState === "wake_detected" || newState === "listening" || newState === "follow_up" || newState === "camera") {
             holdingQA = false
             isConfused = false
             postSpeechHoldTimer.stop()
-            if (newState === "listening" || newState === "wake_detected") {
+            if (newState === "listening" || newState === "wake_detected" || newState === "follow_up") {
                 currentQuestion = ""
                 currentAnswer = ""
             }

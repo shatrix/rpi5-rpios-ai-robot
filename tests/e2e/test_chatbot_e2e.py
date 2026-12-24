@@ -196,7 +196,7 @@ def test_chatbot_e2e_text_filler_tool_vision_error_and_socket(
     stub.delay = 0.0
     bot.answer_question("set volume too fifty")
     assert vol_calls == [("set_volume", {"percent": 50})]
-    assert "50%" in spoken[-1]
+    assert "50 percent" in spoken[-1]
 
     # 3. Vision describe_image sends base64 image_url payload to stub llama-server
     img = tmp_path / "cam.jpg"

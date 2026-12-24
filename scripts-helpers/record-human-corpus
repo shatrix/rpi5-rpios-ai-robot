@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Guided human-speech corpus recorder for SHATROX voice-bench.
+
+Stops ai-chatbot to free the USB microphone, speaks each corpus phrase via
+Piper, plays a beep, records the user's repeat as 16 kHz mono WAV into
+/var/lib/ai-chatbot/voice-corpus/<id>.wav, then restarts ai-chatbot.
+"""
+import argparse
+import json
+import math
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+from pathlib import Path
+
+DEFAULT_CORPUS = Path(__file__).resolve().parent / "voice-bench-corpus.json"
+if not DEFAULT_CORPUS.is_file():
+    DEFAULT_CORPUS = Path("/usr/local/bin/voice-bench-corpus.json")
+DEFAULT_OUT = Path("/var/lib/ai-chatbot/voice-corpus")
+VOICE_MODEL = "/usr/share/piper-voices/default.onnx"
+CAPTURE_DEVICE = "plughw:0,0"
+
+
+def run(cmd, **kwargs):
+    return subprocess.run(cmd, check=False, **kwargs)
+
+
+def make_beep(path, freq=1000.0, dur=0.14, sr=16000, amp=0.35):
+    n = int(sr * dur)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        frames = bytearray()
+        for i in range(n):
+            # short fade in/out to avoid clicks
+            env = min(1.0, i / (0.01 * sr), (n - i) / (0.01 * sr))
+            v = int(32767 * amp * env * math.sin(2 * math.pi * freq * i / sr))
+            frames += struct.pack("<h", v)
+        w.writeframes(bytes(frames))
+
+
+def wav_stats(path):
+    try:
+        with wave.open(str(path), "rb") as w:
+            n = w.getnframes()
+            data = w.readframes(n)
+            sr = w.getframerate()
+        if not data or len(data) < 2:
+            return 0.0, 0, 0.0
+        samples = struct.unpack("<%dh" % (len(data) // 2), data)
+        rms = math.sqrt(sum(v * v for v in samples) / len(samples))
+        peak = max(abs(v) for v in samples)
+        return rms, peak, n / sr
+    except Exception:
+        return 0.0, 0, 0.0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--corpus", default=str(DEFAULT_CORPUS))
+    ap.add_argument("--out-dir", default=str(DEFAULT_OUT))
+    ap.add_argument("--duration", type=float, default=3.2, help="Recording seconds per phrase")
+    ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--no-service-control", action="store_true", help="Do not stop/start ai-chatbot")
+    args = ap.parse_args()
+
+    if os.geteuid() != 0:
+        print("ERROR: run as root (sudo) so ai-chatbot can be stopped and mic opened", file=sys.stderr)
+        return 1
+    corpus = json.loads(Path(args.corpus).read_text(encoding="utf-8"))
+    fixtures = corpus.get("asr_fixtures", [])
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(out_dir, 0o755)
+
+    service_stopped = False
+    try:
+        if not args.no_service_control:
+            print("Stopping ai-chatbot to free the microphone...", flush=True)
+            run(["systemctl", "stop", "ai-chatbot"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(1.0)
+            service_stopped = True
+
+        with tempfile.TemporaryDirectory(prefix="human-corpus-") as td:
+            td = Path(td)
+            beep = td / "beep.wav"
+            make_beep(beep)
+            prompt_wav = td / "prompt.wav"
+            total = len(fixtures)
+            print(f"Recording {total} phrases, {args.duration:.1f}s each. Wait for the beep, then repeat the phrase.", flush=True)
+            for idx, fx in enumerate(fixtures, 1):
+                fid = fx["id"]
+                text = fx["text"]
+                dest = out_dir / f"{fid}.wav"
+                if dest.is_file() and not args.overwrite:
+                    print(f"[{idx}/{total}] skip existing {fid}", flush=True)
+                    continue
+
+                attempts = 0
+                while True:
+                    attempts += 1
+                    if prompt_wav.exists():
+                        prompt_wav.unlink()
+                    prompt_text = f"Say: {text}"
+                    proc = subprocess.run(
+                        ["piper", "--model", VOICE_MODEL, "--output_file", str(prompt_wav)],
+                        input=(prompt_text + "\n").encode(),
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    if proc.returncode != 0 or not prompt_wav.is_file():
+                        print(f"ERROR: piper failed for {fid}", flush=True)
+                        return 2
+                    # Speak prompt, beep, then start recording after a short gap.
+                    run(["aplay", "-q", str(prompt_wav)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    time.sleep(0.15)
+                    run(["aplay", "-q", str(beep)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    time.sleep(0.35)
+                    tmp_dest = out_dir / f".{fid}.wav.tmp"
+                    samples = max(1, int(round(args.duration * 16000)))
+                    proc = run(
+                        ["arecord", "-q", "-D", CAPTURE_DEVICE, "-c", "1", "-r", "16000",
+                         "-f", "S16_LE", "-s", str(samples), str(tmp_dest)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                    )
+                    if proc.returncode != 0:
+                        print(f"arecord stderr: {(proc.stderr or '').strip()}", flush=True)
+                    rms, peak, dur = wav_stats(tmp_dest)
+                    if proc.returncode != 0 or dur < 1.0:
+                        print(f"[{idx}/{total}] {fid}: recording failed (rc={proc.returncode} dur={dur:.2f})", flush=True)
+                        if tmp_dest.exists():
+                            tmp_dest.unlink()
+                        return 3
+                    if rms >= 40.0 or attempts >= 2:
+                        os.replace(tmp_dest, dest)
+                        os.chmod(dest, 0o644)
+                        print(f"[{idx}/{total}] {fid}: rms={rms:.1f} peak={peak} dur={dur:.2f}s text={text!r}", flush=True)
+                        break
+                    print(f"[{idx}/{total}] {fid}: too quiet (rms={rms:.1f}); retrying once...", flush=True)
+                    if tmp_dest.exists():
+                        tmp_dest.unlink()
+                    time.sleep(0.3)
+
+                time.sleep(0.35)
+        print("Recording complete.", flush=True)
+    finally:
+        if service_stopped:
+            print("Restarting ai-chatbot...", flush=True)
+            run(["systemctl", "start", "ai-chatbot"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(30):
+                st = run(["systemctl", "is-active", "ai-chatbot"], capture_output=True, text=True)
+                if st.stdout.strip() == "active":
+                    break
+                time.sleep(0.5)
+            time.sleep(1.5)
+            st = run(["systemctl", "is-active", "ai-chatbot"], capture_output=True, text=True)
+            print(f"ai-chatbot: {st.stdout.strip()}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

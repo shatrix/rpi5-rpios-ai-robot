@@ -1,0 +1,472 @@
+"""Phase 1 tests: follow-up, cancellation, streaming TTS/LLM, async actions."""
+
+import json
+import os
+import stat
+import sys
+import threading
+import time
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+import robot_ipc
+import tts_stream
+
+
+def _write_executable(path, text):
+    path.write_text(text, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+
+
+def _make_fake_audio_tools(tmp_path):
+    piper = tmp_path / "fake_piper.py"
+    _write_executable(
+        piper,
+        "#!/usr/bin/env python3\n"
+        "import sys, time, wave\n"
+        "args = sys.argv[1:]\n"
+        "out = args[args.index('--output_file') + 1]\n"
+        "text = sys.stdin.read().strip()\n"
+        "if not text:\n"
+        "    sys.exit(2)\n"
+        "delay = float(__import__('os').environ.get('FAKE_PIPER_DELAY', '0'))\n"
+        "if delay: time.sleep(delay)\n"
+        "with wave.open(out, 'wb') as wf:\n"
+        "    wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(16000)\n"
+        "    wf.writeframes(b'\\x00\\x00' * 160)\n",
+    )
+    aplay = tmp_path / "fake_aplay.py"
+    _write_executable(
+        aplay,
+        "#!/usr/bin/env python3\n"
+        "import os, sys, time\n"
+        "delay = float(os.environ.get('FAKE_APLAY_DELAY', '0.02'))\n"
+        "time.sleep(delay)\n"
+        "sys.exit(0)\n",
+    )
+    return str(piper), str(aplay)
+
+
+def test_sentence_chunker_streams_sentences_and_flushes_remainder():
+    chunker = tts_stream.SentenceChunker(min_clause_chars=24, max_chunk_chars=80)
+    chunks = []
+    for token in ["Hello", " there", ". ", "How", " are", " you", "?"]:
+        chunks.extend(chunker.feed(token))
+    chunks.extend(chunker.flush())
+    assert chunks == ["Hello there.", "How are you?"]
+
+    chunker2 = tts_stream.SentenceChunker(min_clause_chars=10, max_chunk_chars=40)
+    out = chunker2.feed("Okay, moving forward for two seconds.") + chunker2.flush()
+    assert out == ["Okay, moving forward for two seconds."] or len(out) >= 1
+    assert "".join(out).replace(" ", "") == "Okay,movingforwardfortwoseconds."
+
+    chunker3 = tts_stream.SentenceChunker(min_clause_chars=100, max_chunk_chars=100)
+    assert chunker3.feed("unfinished thought") == []
+    assert chunker3.flush() == ["unfinished thought"]
+
+
+def test_tts_streamer_plays_queued_sentences_in_order(tmp_path):
+    piper, aplay = _make_fake_audio_tools(tmp_path)
+    streamer = tts_stream.TTSStreamer(
+        piper_bin=piper,
+        voice_model=str(tmp_path / "voice.onnx"),
+        audio_device="default",
+        output_dir=str(tmp_path),
+        aplay_bin=aplay,
+    )
+    assert streamer.enqueue("First sentence.")
+    assert streamer.enqueue("Second sentence.")
+    streamer.finish()
+    assert streamer.wait(timeout=5.0) is True
+    assert streamer.spoken_sentences() == ["First sentence.", "Second sentence."]
+    assert streamer.spoken_text() == "First sentence. Second sentence."
+    assert streamer.errors == []
+    assert streamer.first_audio_latency_ms >= 0
+
+
+def test_tts_streamer_cancel_stops_active_playback_and_drops_pending(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_APLAY_DELAY", "5")
+    piper, aplay = _make_fake_audio_tools(tmp_path)
+    streamer = tts_stream.TTSStreamer(
+        piper_bin=piper,
+        voice_model=str(tmp_path / "voice.onnx"),
+        audio_device="default",
+        output_dir=str(tmp_path),
+        aplay_bin=aplay,
+    )
+    streamer.enqueue("Long sentence one.")
+    streamer.enqueue("Long sentence two.")
+    streamer.finish()
+    # Wait until aplay has started the first sentence
+    deadline = time.time() + 3.0
+    while time.time() < deadline and streamer._first_audio_ms is None:
+        time.sleep(0.02)
+    assert streamer._first_audio_ms is not None
+    t0 = time.monotonic()
+    streamer.cancel()
+    assert streamer.wait(timeout=2.0) is True
+    assert (time.monotonic() - t0) < 1.5
+    assert streamer.was_cancelled is True
+    # The in-flight sentence was killed before completion; no completed sentences recorded
+    assert streamer.spoken_sentences() == []
+
+
+def test_split_sentences_helper_handles_empty_and_long_text():
+    assert tts_stream.split_sentences("") == []
+    chunks = tts_stream.split_sentences("One. Two! Three?", min_clause_chars=100)
+    assert chunks == ["One.", "Two!", "Three?"]
+
+
+def _write_phase1_config(tmp_path, extra=""):
+    config = tmp_path / "config.ini"
+    config.write_text(
+        "[telemetry]\nenabled = false\n"
+        "[conversation]\n"
+        "follow_up_enabled = true\n"
+        "follow_up_timeout = 0.25\n"
+        "post_tts_listen_delay = 0.03\n"
+        "pre_roll_seconds = 0.3\n"
+        "wake_chime_mode = off\n"
+        "exit_phrases = that's all | thank you | stop listening\n"
+        "[streaming]\n"
+        "llm_stream = false\n"
+        "tts_streaming = false\n"
+        "[behavior]\n"
+        "chat_history_timeout = 300\n"
+        "max_history_messages = 10\n"
+        "[llm]\n"
+        "temperature = 0.7\n"
+        "max_tokens = 60\n"
+        "num_ctx = 2048\n"
+        "[wake_word]\n"
+        "enabled = true\n"
+        "model_path = /nonexistent/wake.onnx\n"
+        "threshold = 0.5\n"
+        "feedback_sound = /nonexistent/wake.wav\n"
+        "wake_command_timeout = 0.5\n"
+        "refractory_seconds = 2.0\n"
+        "vad_trigger_level = 2\n"
+        "silence_threshold = 1.5\n"
+        "max_recording_time = 10\n"
+        "audio_auto_gain = 0\n"
+        "audio_noise_suppression = 0\n"
+        "[fillers]\nenabled = false\n"
+        + extra,
+        encoding="utf-8",
+    )
+    return config
+
+
+def _make_phase1_bot(chatbot_module, tmp_path, monkeypatch, extra=""):
+    config = _write_phase1_config(tmp_path, extra)
+    monkeypatch.setattr(chatbot_module, "CONFIG_FILE", str(config))
+    monkeypatch.setattr(chatbot_module.AIChatBot, "load_vosk_model", lambda self: None)
+    monkeypatch.setattr(chatbot_module.AIChatBot, "_init_filler_player", lambda self: None)
+    fake_proc = MagicMock()
+    fake_proc.returncode = 0
+    monkeypatch.setattr(chatbot_module.subprocess, "run", lambda *a, **kw: fake_proc)
+    bot = chatbot_module.AIChatBot()
+    bot.wake_word_enabled = True
+    bot.set_state(chatbot_module.State.WAKE_LISTENING)
+    return bot
+
+
+def test_follow_up_window_opens_after_reply_and_cleans_up(chatbot_module, tmp_path, monkeypatch):
+    bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
+    monkeypatch.setattr(chatbot_module, "SILERO_VAD_AVAILABLE", False)
+    bot.speak_answer("Hello there.")
+    deadline = time.time() + 1.0
+    while time.time() < deadline:
+        if bot.state == chatbot_module.State.FOLLOW_UP and bot.is_recording:
+            break
+        time.sleep(0.01)
+    assert bot.state == chatbot_module.State.FOLLOW_UP
+    assert bot.is_recording is True
+    assert bot.recording_source == "follow_up"
+    assert bot._turn_is_current(bot.current_turn_id)
+    # Simulate follow-up timeout cleanup
+    bot._cleanup_recording("No follow-up speech detected")
+    assert bot.is_recording is False
+    assert bot.state == chatbot_module.State.WAKE_LISTENING
+    assert bot._turn_active is False
+
+
+def test_follow_up_disabled_keeps_wake_listening(chatbot_module, tmp_path, monkeypatch):
+    config = _write_phase1_config(tmp_path).read_text(encoding="utf-8")
+    config = config.replace("follow_up_enabled = true", "follow_up_enabled = false")
+    cfg_path = tmp_path / "config-off.ini"
+    cfg_path.write_text(config, encoding="utf-8")
+    monkeypatch.setattr(chatbot_module, "CONFIG_FILE", str(cfg_path))
+    monkeypatch.setattr(chatbot_module.AIChatBot, "load_vosk_model", lambda self: None)
+    monkeypatch.setattr(chatbot_module.AIChatBot, "_init_filler_player", lambda self: None)
+    fake_proc = MagicMock()
+    fake_proc.returncode = 0
+    monkeypatch.setattr(chatbot_module.subprocess, "run", lambda *a, **kw: fake_proc)
+    bot = chatbot_module.AIChatBot()
+    bot.wake_word_enabled = True
+    bot.set_state(chatbot_module.State.WAKE_LISTENING)
+    bot.speak_answer("Hello.")
+    time.sleep(0.08)
+    assert bot.state == chatbot_module.State.WAKE_LISTENING
+    assert bot.is_recording is False
+    assert bot._follow_up_timer is None
+
+
+def test_follow_up_skipped_when_motion_active(chatbot_module, tmp_path, monkeypatch):
+    bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
+    monkeypatch.setattr(bot, "is_motion_active", lambda: True)
+    assert bot._schedule_follow_up() is False
+
+
+def test_exit_phrase_matching_and_naturalized_responses(chatbot_module, tmp_path, monkeypatch):
+    bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
+    assert bot._is_exit_phrase("that's all") is True
+    assert bot._is_exit_phrase("That's all!") is True
+    assert bot._is_exit_phrase("thank you") is True
+    assert bot._is_exit_phrase("thanks for the help") is False
+    assert bot._naturalize_response("The current time is 02:30 PM") == "It's 02:30 PM."
+    assert bot._naturalize_response("Volume set to 50%") == "Volume is set to 50 percent."
+    assert bot._naturalize_response("Motors stopped") == "Stopped."
+    assert bot._naturalize_response("Okay, moving forward.") == "Okay, moving forward."
+
+
+def test_k1_interrupts_active_speaking_cancels_turn_and_starts_recording(
+    chatbot_module, tmp_path, monkeypatch
+):
+    bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
+    old_turn = bot._begin_turn("wake_word")
+    old_cancel = bot._turn_cancel_event
+    fake_streamer = MagicMock()
+    fake_streamer.cancel = MagicMock()
+    bot._tts_streamer = fake_streamer
+    bot.state = chatbot_module.State.SPEAKING
+    monkeypatch.setattr(bot, "is_motion_active", lambda: False)
+    started = []
+    real_start = bot.start_recording
+
+    def track_start():
+        started.append(True)
+        real_start()
+
+    monkeypatch.setattr(bot, "start_recording", track_start)
+    bot.handle_command("START_RECORDING")
+    assert old_cancel.is_set() is True
+    assert fake_streamer.cancel.called
+    assert bot.current_turn_id != old_turn
+    assert started == [True]
+    assert bot.state == chatbot_module.State.LISTENING
+    assert bot.is_recording is True
+    assert bot.recording_source == "k1_button"
+    # cleanup
+    bot._cleanup_recording("test done")
+    bot._cancel_follow_up_timer()
+
+
+def test_k1_prepends_ring_buffer_pre_roll(chatbot_module, tmp_path, monkeypatch):
+    bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
+    bot.ring_buffer.extend([b"a", b"b", b"c", b"d", b"e", b"f"])
+    bot.start_recording()
+    assert bot.audio_buffer == [b"c", b"d", b"e", b"f"]
+    assert bot.recording_source == "k1_button"
+    bot._cleanup_recording("test done")
+
+
+def test_llamacpp_streaming_sse_and_cancellation(chatbot_module, tmp_path, monkeypatch):
+    bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
+
+    class FakeResponse:
+        def __init__(self, lines, error=False):
+            self.lines = lines
+            self.error = error
+            self.closed = False
+
+        def raise_for_status(self):
+            if self.error:
+                raise RuntimeError("HTTP error")
+
+        def iter_lines(self, decode_unicode=True):
+            for line in self.lines:
+                yield line
+
+        def close(self):
+            self.closed = True
+
+    resp = FakeResponse([
+        'data: {"choices":[{"delta":{"content":"Hello"}}]}',
+        "",
+        'data: {"choices":[{"delta":{"content":" world."}}]}',
+        "data: [DONE]",
+    ])
+    fake_session = MagicMock()
+    fake_session.post.return_value = resp
+    bot._http_session = fake_session
+    deltas = []
+    result = bot._llamacpp_chat_stream(
+        [{"role": "user", "content": "hi"}],
+        on_text_delta=deltas.append,
+    )
+    assert deltas == ["Hello", " world."]
+    assert result["message"]["content"] == "Hello world."
+    assert resp.closed is True
+    posted = fake_session.post.call_args
+    assert posted.kwargs["json"]["stream"] is True
+    assert posted.kwargs["stream"] is True
+
+    # Cancellation before stream begins iterating raises TurnCancelled
+    cancel = threading.Event()
+    cancel.set()
+    resp2 = FakeResponse(['data: {"choices":[{"delta":{"content":"x"}}]}'])
+    fake_session.post.return_value = resp2
+    with pytest.raises(chatbot_module.TurnCancelled):
+        bot._llamacpp_chat_stream(
+            [{"role": "user", "content": "hi"}],
+            cancel_event=cancel,
+            on_text_delta=lambda s: None,
+        )
+    assert resp2.closed is True
+
+
+def test_ollama_chat_streaming_dispatch_calls_callback(chatbot_module, tmp_path, monkeypatch):
+    bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
+    seen = {}
+
+    def fake_stream(messages, temperature=None, num_predict=None, cancel_event=None, on_text_delta=None):
+        seen["messages"] = messages
+        on_text_delta("Hi ")
+        on_text_delta("there.")
+        return {"message": {"content": "Hi there."}, "timings": {"predicted_ms": 10}}
+
+    monkeypatch.setattr(bot, "_llamacpp_chat_stream", fake_stream)
+    deltas = []
+    out = bot.ollama_chat(
+        [{"role": "user", "content": "hi"}],
+        model_type="text",
+        num_predict=20,
+        stream_callback=deltas.append,
+        cancel_event=threading.Event(),
+    )
+    assert deltas == ["Hi ", "there."]
+    assert out["message"]["content"] == "Hi there."
+    assert seen["messages"][0]["role"] == "user"
+
+
+class _FakeStreamer:
+    def __init__(self):
+        self.enqueued = []
+        self.cancelled = False
+        self.spoken = []
+        self.errors = []
+        self.first_audio_latency_ms = 42.0
+        self.was_cancelled = False
+
+    def enqueue(self, text):
+        self.enqueued.append(text)
+        return True
+
+    def finish(self):
+        self.spoken = list(self.enqueued)
+
+    def cancel(self):
+        self.cancelled = True
+        self.was_cancelled = True
+
+    def wait(self, timeout=None):
+        return True
+
+    def spoken_text(self):
+        return " ".join(self.spoken).strip()
+
+    def spoken_sentences(self):
+        return list(self.spoken)
+
+
+def test_answer_question_streaming_feeds_tts_and_history(chatbot_module, tmp_path, monkeypatch):
+    bot = _make_phase1_bot(
+        chatbot_module, tmp_path, monkeypatch,
+        extra="",
+    )
+    bot.streaming_llm_enabled = True
+    bot.tts_streaming_enabled = True
+    bot.streaming_clause_split = True
+    bot.streaming_max_chars = 160
+    fake_streamer = _FakeStreamer()
+    monkeypatch.setattr(bot, "_create_tts_streamer", lambda turn_id, cancel_event: fake_streamer)
+
+    def fake_chat_stream(messages, temperature=None, num_predict=None, cancel_event=None, on_text_delta=None):
+        on_text_delta("Hello there. ")
+        on_text_delta("How can I help?")
+        return {"message": {"content": "Hello there. How can I help?"}, "timings": {}}
+
+    monkeypatch.setattr(bot, "_llamacpp_chat_stream", fake_chat_stream)
+    bot.answer_question("Hello?")
+    assert fake_streamer.enqueued == ["Hello there.", "How can I help?"]
+    assert fake_streamer.spoken_text() == "Hello there. How can I help?"
+    assert bot.conversation_history[-1]["role"] == "assistant"
+    assert "Hello there." in bot.conversation_history[-1]["content"]
+    assert bot.state == chatbot_module.State.WAKE_LISTENING
+    bot._cancel_follow_up_timer()
+
+
+def test_config_template_and_qml_include_phase1_contracts():
+    import configparser
+    repo = Path(__file__).resolve().parents[2]
+    cfg = configparser.ConfigParser()
+    cfg.read(repo / "config" / "ai-chatbot.ini")
+    assert cfg.has_section("conversation")
+    assert cfg.getboolean("conversation", "follow_up_enabled") is True
+    assert cfg.getfloat("conversation", "follow_up_timeout") == 5.0
+    assert cfg.has_section("streaming")
+    assert cfg.getboolean("streaming", "llm_stream") is True
+    assert cfg.getboolean("streaming", "tts_streaming") is True
+    prompt = cfg.get("llm", "system_prompt")
+    assert "Jarvis" in prompt and "spoken" in prompt.lower()
+    qml = (repo / "qml" / "shatrox-display.qml").read_text(encoding="utf-8")
+    assert 'rawState === "follow_up"' in qml
+    step08 = (repo / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    assert "python/tts_stream.py" in step08
+
+
+def test_motor_controller_async_ack_and_long_turn_no_timeout(motor_module, monkeypatch):
+    class FakePCA:
+        def __init__(self, addr, debug=False):
+            self.duties = {}
+            self.levels = {}
+
+        def setPWMFreq(self, freq):
+            pass
+
+        def setDutycycle(self, channel, duty):
+            self.duties[channel] = duty
+
+        def setLevel(self, channel, level):
+            self.levels[channel] = level
+
+    monkeypatch.setattr(motor_module, "WavesharePCA9685", FakePCA)
+    monkeypatch.setattr(motor_module, "MOTOR_LIBS_AVAILABLE", True)
+    monkeypatch.setattr(motor_module, "GPIOD_AVAILABLE", True)
+    mc = motor_module.MotorController()
+    try:
+        t0 = time.monotonic()
+        response = mc.handle_command(json.dumps({
+            "action": "turn_left", "speed": 50, "angle": 360,
+        }))
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.25, f"long turn blocked socket for {elapsed:.2f}s"
+        assert response["status"] == "ok"
+        assert response.get("async") is True
+        assert mc._motion_action == "turning_left"
+
+        # A newer command supersedes the pending timed stop, and stop invalidates it
+        t0 = time.monotonic()
+        response2 = mc.handle_command(json.dumps({
+            "action": "move_forward", "speed": 60, "duration": 0.2,
+        }))
+        assert time.monotonic() - t0 < 0.25
+        assert response2["status"] == "ok"
+        assert mc._motion_action == "moving_forward"
+        stop_resp = mc.handle_command(json.dumps({"action": "stop"}))
+        assert stop_resp["status"] == "ok"
+        assert mc._motion_action == "stopped"
+    finally:
+        mc.stop()
