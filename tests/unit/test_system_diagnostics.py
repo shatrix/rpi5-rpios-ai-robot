@@ -143,7 +143,7 @@ def _info_data(**overrides):
         "os": "Debian GNU/Linux 13 (trixie)",
         "kernel": "6.18.65+rpt-rpi-2712",
         "architecture": "aarch64",
-        "hostname": "raspberrypi5",
+        "hostname": "example-robot",
     }
     data.update(overrides)
     return data
@@ -1047,12 +1047,12 @@ def test_collect_system_info_and_formatting(monkeypatch):
     monkeypatch.setattr(diagnostics, "_read_text", lambda path: files.get(path))
     monkeypatch.setattr(diagnostics.platform, "release", lambda: "6.18.65+rpt-rpi-2712")
     monkeypatch.setattr(diagnostics.platform, "machine", lambda: "aarch64")
-    monkeypatch.setattr(diagnostics.socket, "gethostname", lambda: "raspberrypi5")
+    monkeypatch.setattr(diagnostics.socket, "gethostname", lambda: "example-robot")
     info = diagnostics.collect_system_info()
     assert info["model"] == "Raspberry Pi 5 Model B Rev 1.1"
     assert info["os"] == "Debian GNU/Linux 13 (trixie)"
     assert info["kernel"] == "6.18.65+rpt-rpi-2712"
-    assert info["hostname"] == "raspberrypi5"
+    assert info["hostname"] == "example-robot"
     model_text = diagnostics._format_system_info(info, ("model",))
     assert model_text == "I am running on Raspberry Pi 5 Model B Rev 1.1."
     system_text = diagnostics._format_system_info(info, ("system",))
@@ -1060,7 +1060,7 @@ def test_collect_system_info_and_formatting(monkeypatch):
     assert "kernel 6.18.65+rpt-rpi-2712" in system_text
     assert _sentence_count(system_text) == 1
     host_text = diagnostics._format_system_info(info, ("hostname",))
-    assert host_text == "My hostname is raspberrypi5."
+    assert host_text == "My hostname is example-robot."
 
 
 # ---------------------------------------------------------------------------

@@ -65,6 +65,7 @@ smart_install 0755 "$SCRIPT_DIR/python/robot_ipc.py" /usr/local/bin/robot_ipc.py
 smart_install 0755 "$SCRIPT_DIR/python/ai-chatbot.py" /usr/local/bin/ai-chatbot.py
 smart_install 0644 "$SCRIPT_DIR/python/system_tools.py" /usr/local/bin/system_tools.py
 smart_install 0644 "$SCRIPT_DIR/python/system_diagnostics.py" /usr/local/bin/system_diagnostics.py
+smart_install 0644 "$SCRIPT_DIR/python/web_search.py" /usr/local/bin/web_search.py
 smart_install 0644 "$SCRIPT_DIR/python/filler_audio.py" /usr/local/bin/filler_audio.py
 smart_install 0644 "$SCRIPT_DIR/python/stop_control.py" /usr/local/bin/stop_control.py
 smart_install 0644 "$SCRIPT_DIR/python/voice_metrics.py" /usr/local/bin/voice_metrics.py

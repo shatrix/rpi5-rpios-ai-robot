@@ -1,10 +1,11 @@
-# Shatrox Voice Pipeline Architecture (Phase 1 + Pulse)
+# Shatrox Voice Pipeline Architecture (Phase 1 + Pulse + Phase 3 Web Search)
 
 This document is the source of truth for the runtime voice flow after Phase 0
 (telemetry/baseline), Phase 1 (follow-up, streaming LLM -> Piper, unified
-cancellation, non-blocking actions, audio hygiene), and the pre-Phase-2 Pulse
-deterministic self-awareness/diagnostics layer. It complements the code in
-`python/ai-chatbot.py`, `python/system_diagnostics.py`,
+cancellation, non-blocking actions, audio hygiene), the pre-Phase-2 Pulse
+deterministic self-awareness/diagnostics layer, and Phase 3 Brave web search.
+It complements the code in `python/ai-chatbot.py`,
+`python/system_diagnostics.py`, `python/web_search.py`,
 `python/system_tools.py`, `python/tts_stream.py`,
 `python/motor_controller.py`, `python/voice_metrics.py`, and
 `qml/shatrox-display.qml`.
@@ -15,6 +16,7 @@ Related docs:
 - [VOICE_PHASE1_GATE_CLOSURE.md](VOICE_PHASE1_GATE_CLOSURE.md) - gate-closure runbook (all gates passed 2026-12-24)
 - [PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) - Pulse design/decisions
 - [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) - Pulse live measurements and validation
+- [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md) - Phase 3 Brave web-search results, privacy, and rollback
 
 ## 1. Component / Process Overview
 
@@ -30,20 +32,26 @@ flowchart LR
     SPK["USB speaker card 0"]
     ACT["Action layer<br/>system_tools + motor_controller<br/>generation-checked async motion"]
     PULSE["Pulse system_diagnostics.py<br/>deterministic parser + read-only collectors"]
+    WEB["web_search.py<br/>Brave client + sanitizer<br/>grounded summary path"]
+    BRAVE["Brave Search API<br/>api.search.brave.com<br/>query text only"]
     QML["QML Tactile Amber face<br/>state.json / motion.json"]
     MET["VoiceMetrics<br/>/var/log/robot-voice-metrics.jsonl"]
-    CFG["/etc/ai-chatbot/config.ini<br/>[conversation] [streaming] [telemetry] [diagnostics]"]
+    CFG["/etc/ai-chatbot/config.ini<br/>[conversation] [streaming] [telemetry]<br/>[diagnostics] [web_search]"]
 
     MIC --> WAKE
     WAKE --> ASR
     ASR --> ROUTER
     ROUTER -->|"direct commands"| ACT
     ROUTER -->|"SYSTEM_DIAGNOSTICS direct"| PULSE
+    ROUTER -->|"WEB_SEARCH direct"| WEB
+    WEB -->|"sanitized snippets / summary prompt"| LLM
+    WEB -->|"query + count only"| BRAVE
     ROUTER -->|"chat / tools"| LLM
     LLM -->|"SSE deltas"| CHUNK
     CHUNK --> TTS
     ROUTER -->|"direct reply text"| TTS
     PULSE -->|"direct reply text"| TTS
+    WEB -->|"spoken reply"| TTS
     TTS --> SPK
     ACT --> QML
     WAKE --> QML
@@ -51,12 +59,14 @@ flowchart LR
     WAKE --> MET
     ROUTER --> MET
     PULSE --> MET
+    WEB --> MET
     TTS --> MET
     ACT --> MET
     CFG -.-> ROUTER
     CFG -.-> WAKE
     CFG -.-> TTS
     CFG -.-> PULSE
+    CFG -.-> WEB
 ```
 
 Key processes:
@@ -65,6 +75,7 @@ Key processes:
 |---|---|---|
 | `ai-chatbot.py` | Audio stream, wake loop, recording, ASR, router, turn state, cancellation, follow-up | Single audio thread reads 48 kHz chunks; post-recording worker runs transcribe/route/LLM/TTS under `_processing_lock`; direct `SYSTEM_DIAGNOSTICS` handler bypasses LLM |
 | `system_diagnostics.py` | Pulse deterministic parser, read-only collectors, formatter, full diagnostic | Normalizes transcripts, compiled regex/keyword rules with general-knowledge/negative guards, fixed subprocess timeouts/no shell, warning-first <=2-sentence output, safe miss-hint telemetry |
+| `web_search.py` | Brave Search API client, secret loader, trigger parser, sanitizer, prompt/fallback helpers | Query text/count only leaves Pi; raw/prefixed key file formats; bounded timeout/results/size; in-memory TTL cache; snippets treated as untrusted data; no robot tools exposed; optional default-location weather rewrite and Celsius/Fahrenheit conversion |
 | `tts_stream.py` | `SentenceChunker` and `TTSStreamer` synthesis/playback threads | Per-sentence Piper prefetch while previous sentence plays; process-group cancel; only fully played sentences enter history |
 | `motor_controller.py` | PCA9685 motors, ultrasonic safety, motion JSON, motor Unix socket | Timed socket moves/turns ACK immediately (`async: true`); generation-checked stop timer |
 | `system_tools.py` | Tool functions, command regex category detection, Pulse Stage 1 category, motor socket client | Naturalized response text before TTS; Pulse checked last so explicit action commands keep precedence; vision cancel events |
@@ -297,6 +308,13 @@ sequenceDiagram
 Direct Python `move_forward()` / `turn_left()` methods remain blocking for
 tests and `test-motors.sh`; only the Unix socket path is non-blocking.
 
+Absolute volume commands are direct deterministic Stage 1 -> handler actions:
+`system_tools.parse_volume_percentage()` accepts digits/number words, `%`,
+`mute`/`max`/`min`, and ASR-tolerant forms (`volume to forty percent`,
+`sit volume to forty percent`, `set volume too fifty`), and `ai-chatbot.py`
+calls `set_volume()` without an LLM round-trip. Relative commands (`turn volume
+up`/down) still use the scoped Stage 2 LLM `set_volume` tool path.
+
 ## 7. Pulse Deterministic System Diagnostics
 
 Pulse is a Stage 1 deterministic direct-command path implemented in
@@ -356,7 +374,84 @@ flowchart LR
   emit `diagnostic_route_missed` with only a low-cardinality `hint` enum and
   `question_chars`; no raw transcript/IP/hostname/data is logged.
 
-## 8. Telemetry Flow
+## 8. Phase 3 Brave Web Search Flow
+
+Phase 3 is implemented in `python/web_search.py` and wired through
+`WEB_SEARCH` in `system_tools.py` and `_handle_web_search` in `ai-chatbot.py`.
+It is feature-flagged by `[web_search] enabled` (template true, code fallback
+false; `false` rolls back to local-only chat). No generic LLM tool schema is
+exposed in v1; snippets cannot call robot tools.
+
+```mermaid
+flowchart LR
+    T["Completed VOSK transcript"] --> R["Router: explicit search phrases<br/>or high-precision current-info hints<br/>or source follow-up"]
+    R -->|"no match"| F["Existing local chat / tools"]
+    R -->|"source follow-up"| SRC["Remembered source names<br/>local answer, no API call"]
+    R -->|"web query"| C{"Cache hit?"}
+    C -->|yes| SUM
+    C -->|no| K["Secret loader<br/>/etc/ai-chatbot/secrets.env<br/>raw key or BRAVE_API_KEY=..."]
+    K --> B["Brave API request<br/>q + count only; timeout/byte/result limits"]
+    B --> P["Parse + sanitize untrusted snippets<br/>strip HTML/URLs/control chars; bound size"]
+    P --> CACHE["Bounded in-memory TTL cache<br/>300 s / max 32 entries / no disk"]
+    CACHE --> SUM["Local LLM summary (no tools)<br/>untrusted-data framing, <=2 sentences"]
+    SUM --> OUT["Sanitize markdown/URLs + source attribution<br/>or grounded snippet fallback"]
+    OUT --> TTS["Existing TTS / history / follow-up"]
+    B -->|"timeout/HTTP/empty/invalid"| ERR["Graceful spoken fallback<br/>no fabricated citation"]
+    ERR --> TTS
+    SUM --> MET["Telemetry: route_selected, web_search_completed,<br/>direct_command_completed (no query/snippet/key)"]
+```
+
+- **Triggers:** explicit phrases (`search the web for ...`, `search online
+  for ...`, `look up ...`, `google ...`, `web search ...`, `find information
+  about ...`), high-precision current-info hints when `auto_search = true`
+  (current/today weather/forecast, is-it-raining, latest/breaking news,
+  prices, scores, latest version), and local source follow-ups (`where did
+  you find that`) using remembered source names with no new request.
+  Negations/statements and ordinary chat do not trigger external requests.
+  Existing action commands keep precedence; `are you online` remains Pulse
+  diagnostics. DATE/TIME regexes use word boundaries so "today"/"uptime" are
+  not misrouted. Weather/forecast queries without a location get Pi-local
+  `default_location` appended (explicit locations are preserved); the public
+  template leaves `default_location` and optional `default_country` blank.
+  Weather queries also receive target-unit phrasing (e.g. `in celsius`), Brave
+  requests use `units=metric`/`imperial` (plus configured `country`),
+  snippets/titles are pre-converted with `apply_temperature_unit()`, the
+  summary prompt instructs the model to ignore unitless temperature numbers,
+  and answers are post-converted for explicit F/C values (including dual
+  `47 F (9 C)` notation). `ensure_source_attribution()` chooses the result
+  whose converted snippet numbers overlap the answer (falling back to the top
+  source) so the cited source matches the facts spoken.
+- **Secrets/network:** key loaded from `api_key_file` (default
+  `/etc/ai-chatbot/secrets.env`, `0600 root:root`; raw key or
+  `BRAVE_API_KEY=...`, optional `export`/quotes); key is sent only in the
+  `X-Subscription-Token` header to Brave and never logged/returned in errors or
+  telemetry. Only sanitized query text + result count leave the Pi to Brave;
+  sanitized snippets stay local to `llama-server`.
+- **Bounds/config:** `timeout=5.0 s`, `max_results=3` (1-10),
+  `max_query_chars=240`, `max_title_chars=100`, `max_snippet_chars=220`,
+  `max_response_bytes=262144` (streamed read aborts when exceeded),
+  `summary_max_tokens=60`, `default_location` and `default_country` (Pi-local,
+  template blank), `temperature_unit=celsius` (or `fahrenheit`). In-memory
+  cache defaults to 300 s TTL, max 32 entries (zero TTL disables).
+- **Fallback/error codes:** `missing_key`, `invalid_key`, `key_unreadable`,
+  `misconfigured`, `timeout`, `network_error`, `http_error` (includes Brave
+  rate-limit 429), `empty_results`, `invalid_response`, `response_too_large`,
+  `internal_error`, `query_empty`. If local LLM summary fails but results
+  exist, a deterministic grounded snippet fallback with source is spoken;
+  refusals never get a fabricated source. HTTP errors/offline/empty results
+  produce plain fallbacks with no citation. Brave free-tier rate limiting was
+  observed for rapid successive queries; voice queries are naturally spaced
+  and 429 is handled gracefully.
+- **Telemetry/privacy:** `web_search_completed(trigger, ok, error, cached,
+  result_count, source_count, query_chars, parse_latency_ms,
+  search_latency_ms, total_latency_ms, llm_used, fallback_reason)` plus
+  `route_selected`/`direct_command_completed(category=WEB_SEARCH)`; no raw
+  query, snippet, source name, answer, or key is logged. `voice_metrics`
+  also redacts `query`/`prompt`/`snippet`/`snippets` when `include_text=false`.
+  The local summary `llama-server` request still emits normal `llm_*` telemetry
+  (summary-only; web content is never passed tools).
+
+## 9. Telemetry Flow
 
 ```mermaid
 flowchart LR
@@ -383,15 +478,21 @@ Cancellation adds `turn_cancelled`, `tts_cancelled` (when active),
 `diagnostic_completed` (plus `route_selected`/`direct_command_completed` with
 `category=SYSTEM_DIAGNOSTICS`) and replace the LLM chain — no
 `llm_request_started`/`llm_first_delta` events occur. Suspected diagnostic
-misses may add `diagnostic_route_missed(hint, question_chars)` only.
+misses may add `diagnostic_route_missed(hint, question_chars)` only. Phase 3
+web search adds `web_search_completed` (plus
+`route_selected`/`direct_command_completed` with `category=WEB_SEARCH`) and
+uses local `llm_request_started/completed` only for the grounded summary after
+search results are sanitized; source follow-ups and query-empty/error paths do
+not call the LLM.
 
-## 9. Module Ownership / Change Map
+## 10. Module Ownership / Change Map
 
 | Concern | Owner | Tests |
 |---|---|---|
 | Chat router / Stage 1 categories / tools | `python/system_tools.py` | `tests/unit/test_system_tools.py` |
 | Pulse deterministic parser, collectors, formatter, full diagnostic | `python/system_diagnostics.py` | `tests/unit/test_system_diagnostics.py`, `tests/unit/test_voice_metrics.py` corpus invariant |
-| Turn state, follow-up, cancellation, LLM/VLM client, TTS integration, Pulse direct handler/telemetry | `python/ai-chatbot.py` | `tests/unit/test_chatbot_client.py`, `tests/e2e/test_chatbot_e2e.py`, `tests/unit/test_phase1_voice.py`, `tests/unit/test_system_diagnostics.py` |
+| Phase 3 Brave client, secret loader, trigger parser, sanitizer, cache | `python/web_search.py` | `tests/unit/test_web_search.py`, `tests/unit/test_voice_metrics.py` |
+| Turn state, follow-up, cancellation, LLM/VLM client, TTS integration, Pulse/web-search direct handlers/telemetry | `python/ai-chatbot.py` | `tests/unit/test_chatbot_client.py`, `tests/e2e/test_chatbot_e2e.py`, `tests/unit/test_phase1_voice.py`, `tests/unit/test_system_diagnostics.py`, `tests/unit/test_web_search.py` |
 | Sentence chunking, Piper prefetch, process-group cancel | `python/tts_stream.py` | `tests/unit/test_phase1_voice.py` |
 | Async motor socket + generation timers | `python/motor_controller.py` | `tests/unit/test_motor_controller.py`, `tests/e2e/test_motor_e2e.py`, `tests/unit/test_phase1_voice.py` |
 | Telemetry schema/privacy/summary | `python/voice_metrics.py` | `tests/unit/test_voice_metrics.py` |
@@ -401,7 +502,7 @@ misses may add `diagnostic_route_missed(hint, question_chars)` only.
 | Install/config migration + sysctl | `scripts/08-install-services.sh`, `configs/sysctl-ai-robot.conf` | `tests/unit/test_contracts.py` |
 | llama-server memory safety | `services/llama-server.service` (`--cache-ram 0`) | `tests/unit/test_contracts.py`, 60-min soak evidence |
 
-## 10. Feature Flags and Rollback
+## 11. Feature Flags and Rollback
 
 | Flag | Production value | Off behavior |
 |---|---|---|
@@ -411,18 +512,19 @@ misses may add `diagnostic_route_missed(hint, question_chars)` only.
 | `[streaming] tts_streaming` | `true` | Legacy `speak` wrapper subprocess path |
 | `[telemetry] enabled` | `true` | No JSONL events written (`include_text=false` always default) |
 | `[diagnostics] enabled` | `true` (template; code fallback `false`) | Pulse parsing skipped; diagnostic phrases follow existing chat/tool path |
+| `[web_search] enabled` | `true` (template; code fallback `false`) | No WEB_SEARCH routing/API calls; search phrases follow local chat path |
 
 Rollback procedure: edit `/etc/ai-chatbot/config.ini`, set the flags to false,
 and `sudo systemctl restart ai-chatbot`; no schema/database migration is
 required.
 
-## 11. Deployment, Config Migration, and Memory Safety
+## 12. Deployment, Config Migration, and Memory Safety
 
 ```mermaid
 flowchart LR
     REPO["repo source of truth"] -->|"./deploy-to-rpi.sh"| PI["~/rpi5-rpios-ai-robot on Pi"]
     PI -->|"sudo ./setup.sh --force --step 08"| INST["Install runtime code, QML, services, helpers"]
-    INST --> CFG["Config migration: old prompts -> final spoken prompt<br/>threshold 0.3 -> 0.5<br/>audio_auto_gain 15 -> 0; audio_noise_suppression 2 -> 0<br/>adds [diagnostics] keys (enabled=true)"]
+    INST --> CFG["Config migration: old prompts -> final spoken prompt<br/>threshold 0.3 -> 0.5<br/>audio_auto_gain 15 -> 0; audio_noise_suppression 2 -> 0<br/>adds [diagnostics] keys (enabled=true)<br/>adds [web_search] keys (enabled=true)"]
     INST --> SVC["llama-server.service:<br/>--cache-ram 0; drop --cache-reuse 256"]
     INST --> SYS["/etc/sysctl.d/99-ai-robot.conf:<br/>vm.swappiness = 10"]
     CFG --> RUN["Restart affected services; verify-robot.sh"]
@@ -448,6 +550,10 @@ flowchart LR
   missing `[diagnostics]` keys (preserving an explicit `enabled=false`
   rollback); results and package assessment are in
   [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md).
+- **Phase 3 web search:** step 08 installs `web_search.py` and adds missing
+  `[web_search]` keys (preserving an explicit `enabled=false` rollback); the
+  host secret file stays Pi-local and unmodified. Results and rollback checks
+  are in [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md).
 - **Evidence and reproducible helpers:** `scripts-helpers/record-human-corpus`
   records the 30-phrase human corpus; `scripts-helpers/voice-bench` produces
   true-human WER/router results; phone acoustic session/K1 calibration and

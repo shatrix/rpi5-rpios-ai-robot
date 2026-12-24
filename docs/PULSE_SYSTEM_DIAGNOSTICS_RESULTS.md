@@ -7,8 +7,10 @@ This is the validation record for the pre-Phase-2 Pulse feature. It adds a
 deterministic Stage 1 `SYSTEM_DIAGNOSTICS` command category for vitals,
 storage, network/internet, local IP, connected devices/services, aggregate
 self-check, system identity, and the explicit `run full diagnostic` command.
-No LLM call is made on matched queries; Phase 2 and Phase 3 roadmap scope is
-unchanged ([VOICE_ROADMAP.md](VOICE_ROADMAP.md)).
+No LLM call is made on matched queries. Phase 2 roadmap scope is unchanged;
+Phase 3 Brave web search was implemented separately and keeps the
+"are you online" -> Pulse boundary ([VOICE_ROADMAP.md](VOICE_ROADMAP.md),
+[WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md)).
 
 ---
 

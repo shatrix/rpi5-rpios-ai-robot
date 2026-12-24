@@ -19,8 +19,77 @@ try:
 except ImportError:
     system_diagnostics = None
 
+try:
+    import web_search
+except ImportError:
+    web_search = None
+
 # Motor control socket path
 MOTOR_SOCKET = robot_ipc.MOTOR_SOCKET
+
+_VOLUME_UNITS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+    "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
+    "nineteen": 19,
+}
+_VOLUME_TENS = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_VOLUME_FILLERS = frozenset({
+    "to", "too", "at", "for", "the", "a", "an", "on", "percent",
+    "percentage", "sound", "speaker", "please", "now", "up", "down",
+    "higher", "lower", "louder", "quieter", "volume",
+})
+
+
+def parse_volume_percentage(text):
+    """Parse an absolute spoken volume percentage (digits/number words) or None.
+
+    Handles ASR-tolerant forms such as "volume to forty percent",
+    "sit volume to forty percent", "set volume too fifty", and "volume 40".
+    Relative commands ("turn volume up") return None so the existing scoped
+    LLM tool path can handle them.
+    """
+    raw = (text or "").lower().replace("%", " percent ")
+    raw = re.sub(r"[^a-z0-9\s]", " ", raw)
+    tokens = re.findall(r"[a-z]+|\d+", raw)
+    if "volume" not in tokens:
+        return None
+    if any(token in ("mute", "silence") for token in tokens):
+        return 0
+    tail = tokens[tokens.index("volume") + 1:]
+    value = 0
+    seen = False
+    for token in tail:
+        if token in _VOLUME_FILLERS:
+            continue
+        if token in ("max", "maximum", "full"):
+            return 100
+        if token in ("min", "minimum"):
+            return 0
+        if token.isdigit():
+            return max(0, min(100, int(token)))
+        if token in _VOLUME_UNITS:
+            value += _VOLUME_UNITS[token]
+            seen = True
+            continue
+        if token in _VOLUME_TENS:
+            value += _VOLUME_TENS[token]
+            seen = True
+            continue
+        if token == "hundred":
+            value = (value or 1) * 100
+            seen = True
+            continue
+        if seen:
+            break
+        return None
+    if not seen:
+        return None
+    return max(0, min(100, value))
 
 
 def run_system_diagnostics(text, config=None):
@@ -46,7 +115,13 @@ def get_system_status(checks=None, config=None, full_test=False):
     )
 
 
-def detect_command_category(text, diagnostics_enabled=True, diagnostics_config=None):
+def detect_command_category(
+    text,
+    diagnostics_enabled=True,
+    diagnostics_config=None,
+    web_search_enabled=False,
+    web_search_config=None,
+):
     """
     STAGE 1: Detect if user input is a command CATEGORY (loose matching).
     Returns command category name or None.
@@ -56,19 +131,38 @@ def detect_command_category(text, diagnostics_enabled=True, diagnostics_config=N
     """
     text_lower = text.lower().strip()
     
-    # Volume control - needs action word + "volume"
+    # Volume control - action verb + "volume", plus ASR-tolerant forms where
+    # "set" was dropped/misheard ("volume to forty percent", "sit volume ...").
     # Examples: "set volume", "change volume", "adjust volume", "make volume"
-    if re.search(r'(?:set|change|adjust|make|turn|increase|decrease|raise|lower)\s+(?:the\s+)?volume', text_lower):
+    if (
+        re.search(
+            r'(?:set|sit|said|change|adjust|make|turn|increase|decrease|raise|lower|put)'
+            r'\s+(?:the\s+)?volume',
+            text_lower,
+        )
+        or re.search(r'^\s*(?:the\s+)?volume\s+(?:to|at|too|for)\b', text_lower)
+        or re.search(r'^\s*(?:the\s+)?volume\s+(?:up|down|higher|lower|louder|quieter)\b', text_lower)
+        or re.search(r'^\s*(?:the\s+)?volume\s+\d{1,3}\b', text_lower)
+        or re.search(
+            r'^\s*(?:the\s+)?volume\s+(?:zero|one|two|three|four|five|six|seven|'
+            r'eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|'
+            r'seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|'
+            r'seventy|eighty|ninety|hundred)\b',
+            text_lower,
+        )
+    ):
         return 'VOLUME_COMMAND'
     
-    # Time query - "time" with question words
+    # Time query - "time" with question words (word boundaries keep
+    # "uptime" available to Pulse diagnostics)
     # Examples: "what time", "tell me time", "what's the time"
-    if re.search(r'(?:what|tell).*time|time.*(?:is\s+it)', text_lower):
+    if re.search(r'(?:what|tell).*\btime\b|\btime\b.*(?:is\s+it)', text_lower):
         return 'TIME_COMMAND'
     
-    # Date query - "date" or "day" with question words
+    # Date query - "date" or "day" with question words (word boundaries avoid
+    # matching "today" inside web/current-info questions like "weather today")
     # Examples: "what date", "what day", "tell me the date"
-    if re.search(r'(?:what|tell).*(?:date|day)|(?:date|day).*(?:is\s+it|today)', text_lower):
+    if re.search(r'(?:what|tell).*\b(?:date|day)\b|\b(?:date|day)\b.*(?:is\s+it|today)', text_lower):
         return 'DATE_COMMAND'
     
     # Camera/picture - action word + picture/camera/see
@@ -121,6 +215,13 @@ def detect_command_category(text, diagnostics_enabled=True, diagnostics_config=N
     if re.search(r'(?:how\s+far|what.*distance|check\s+distance|measure\s+distance|obstacle.*distance|distance.*obstacle)', text_lower):
         return 'DISTANCE_QUERY'
     
+    # Phase 3: explicit web-search commands and high-precision current-info
+    # questions. Checked before VISION_SEARCH so "look up the latest ..." or
+    # "find the latest news" is not mistaken for a physical object search.
+    if web_search_enabled and web_search is not None:
+        if web_search.parse_search_query(text, config=web_search_config) is not None:
+            return 'WEB_SEARCH'
+
     # ==========================================================================
     # VISION-BASED COMMANDS (uses camera + vision model)
     # ==========================================================================

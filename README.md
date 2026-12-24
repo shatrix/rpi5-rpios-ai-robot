@@ -231,14 +231,20 @@ measured results and evidence are in
 [docs/VOICE_PHASE1_RESULTS.md](docs/VOICE_PHASE1_RESULTS.md), and the exact
 gate-closure procedure is in
 [docs/VOICE_PHASE1_GATE_CLOSURE.md](docs/VOICE_PHASE1_GATE_CLOSURE.md).
-Planned Phase 2 (acoustic robustness) and Phase 3 (Brave web search) are
-recorded in [docs/VOICE_ROADMAP.md](docs/VOICE_ROADMAP.md). The pre-Phase-2
-**Pulse** deterministic self-awareness/diagnostics commands are implemented:
-ask "check your vitals", "how much storage is used", "do you have internet
-connection", "what is your local IP address", "check your connected devices",
-or "run full diagnostic" for fast read-only answers without an LLM call. See
+The pre-Phase-2 **Pulse** deterministic self-awareness/diagnostics commands are
+implemented: ask "check your vitals", "how much storage is used", "do you have
+internet connection", "what is your local IP address", "check your connected
+devices", or "run full diagnostic" for fast read-only answers without an LLM
+call. See
 [docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md)
 and [docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md).
+**Phase 3 Brave web search** is also implemented and feature-flagged: ask
+"search the web for Raspberry Pi 5 price", "look up the latest Raspberry Pi
+news", or high-precision current-info questions such as "what is the weather
+in Berlin tomorrow". Results are sanitized, summarized locally with source
+attribution, and fall back cleanly offline/on API errors. See
+[docs/WEB_SEARCH_RESULTS.md](docs/WEB_SEARCH_RESULTS.md). Phase 2 acoustic
+robustness remains planned in [docs/VOICE_ROADMAP.md](docs/VOICE_ROADMAP.md).
 
 ### Runtime Services
 
@@ -455,6 +461,28 @@ Configured under `[diagnostics]` (Stage 1 `SYSTEM_DIAGNOSTICS` direct commands; 
 | `llama_health_url` | `http://127.0.0.1:8080/health` | Local model health check for device/full diagnostics |
 
 Supported intents: `vitals` (temp/CPU/RAM/swap/throttle/PMIC rail; motor battery honestly unavailable), `storage` (used/free), `network` (online/offline, interface type), `ip` (private LAN IPv4 only), `devices` (services, motor controller/ultrasonic via socket `get_status`, USB audio, camera, display/buttons, runtime IPC, USB), `self_check`, `system_info`, and explicit `run full diagnostic` (adds a temporary validated/deleted camera capture; never moves motors, changes volume, saves user photos, or shuts down). Replies are <=2 warning-first sentences; telemetry logs only intents/counts/timings/rules (never IP, hostname, SSID, or raw text). See [docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) and [docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md).
+
+### Brave Web Search (Phase 3)
+
+Configured under `[web_search]` (Stage 1 `WEB_SEARCH` direct path; code fallback off for tests, production template on):
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `enabled` | `true` in template, `false` in code defaults | Enable web search; `false` rolls back to local-only chat |
+| `endpoint` | `https://api.search.brave.com/res/v1/web/search` | Brave Search API endpoint |
+| `api_key_file` | `/etc/ai-chatbot/secrets.env` | Pi-local `0600 root:root` secret file; raw key or `BRAVE_API_KEY=...` accepted; never log/commit |
+| `default_location` | blank in template | Pi-local location appended to weather queries that omit a location (e.g. `City, Country`); explicit locations in the query always win |
+| `default_country` | blank in template | Optional Pi-local 2-letter Brave `country` code for localized results |
+| `temperature_unit` | `celsius` | Spoken/weather unit (`celsius` or `fahrenheit`); sends matching Brave `units`, biases weather query with target unit, converts explicit F/C in snippets and answers |
+| `timeout` | `5.0` | Bounded Brave request timeout (seconds) |
+| `max_results` | `3` | Top web results used for summary (clamped 1-10) |
+| `max_query_chars` / `max_title_chars` / `max_snippet_chars` | `240` / `100` / `220` | Input/snippet bounds before local summary |
+| `max_response_bytes` | `262144` | Maximum streamed Brave response size |
+| `cache_ttl_seconds` / `cache_max_entries` | `300` / `32` | Bounded in-memory result cache (no disk; 0 TTL disables) |
+| `auto_search` | `true` | Also route high-precision current-info questions (weather/news/price/score) |
+| `summary_max_tokens` | `60` | Local LLM summary cap (one or two short spoken sentences) |
+
+Triggers cover explicit phrases ("search the web for ...", "look up ...", "google ...", "web search ..."), current-info hints when `auto_search=true` (including "what's the current weather", "what's the weather today", "is it raining", weather/forecast/news/price/score questions), and local source follow-ups ("where did you find that") from remembered source names without a new API call. Weather queries without a location use the Pi-local `default_location` (for example "what's the current weather" -> "... in City, Country"); explicit locations like "weather in Berlin tomorrow" are not overridden. Weather queries also receive the target unit phrase (e.g. "in celsius") and Brave request `units=metric`, snippets are pre-converted to the target unit, and the prompt tells the local model to ignore unitless temperature numbers; explicit F/C values in snippets and answers are converted, and source attribution matches the result whose numbers appear in the answer. This prevents the small model from relabeling Fahrenheit numbers as Celsius. Search snippets are treated as untrusted data, stripped of HTML/URLs/markdown, passed to local `llama-server` with no robot tools exposed, and returned with natural source attribution; timeout/HTTP/empty/offline errors and LLM failures have plain fallbacks with no fabricated citation. Telemetry logs counts/timings/error codes only (never query text, snippets, answers, source names, or the API key); only sanitized query text and result count leave the Pi to Brave. Validate on Pi: `sudo python3 /usr/local/bin/web_search.py "what's the current weather"`. See [docs/WEB_SEARCH_RESULTS.md](docs/WEB_SEARCH_RESULTS.md).
 
 ### Voice Telemetry (Phase 0)
 
@@ -704,7 +732,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 
 | Path | Contents |
 |------|----------|
-| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py` |
+| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `web_search.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py` |
 | `qml/` | Tactile Amber robot face and display/touch/volume helpers |
 | `services/` | systemd units, `llama-server.service`, Ollama override drop-in |
 | `scripts/` | Setup steps `00`-`11` and state helper library |
@@ -713,7 +741,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 | `tools/phase1-gates/` | Curated Phase 1 gate/soak/acoustic regression harnesses; not installed at runtime (see its `README.md`) |
 | `brand/` | Visual identity: Rox mascot, Shatrox lockups, app icon, brand sheet, SIL OFL fonts, vector sources, build script, and usage rules |
 | `tests/` | Unit, contract, privacy, and mocked-E2E suites |
-| `docs/` | Hardware wiring/pinout, Phase 0 baseline, Phase 1 architecture (Mermaid diagrams), results, gate-closure runbook, Phase 2/3 roadmap, Pulse diagnostics design/decisions, and Pulse validation results |
+| `docs/` | Hardware wiring/pinout, Phase 0 baseline, Phase 1 architecture (Mermaid diagrams), results, gate-closure runbook, Phase 2/3 roadmap, Pulse diagnostics design/decisions/results, and Phase 3 web-search results |
 | `.github/workflows/ci.yml` | Continuous integration |
 | `VERIFICATION_GUIDE.md` | Hands-on verification tests and expected log patterns |
 

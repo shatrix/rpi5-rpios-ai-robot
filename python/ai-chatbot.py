@@ -88,6 +88,8 @@ try:
         get_current_time,
         get_current_date,
         get_distance,
+        set_volume,
+        parse_volume_percentage,
         run_system_diagnostics,
         diagnostic_miss_hint,
     )
@@ -100,8 +102,16 @@ except ImportError:
     get_current_time = None
     get_current_date = None
     get_distance = None
+    set_volume = None
+    parse_volume_percentage = None
     run_system_diagnostics = None
     diagnostic_miss_hint = None
+
+# Phase 3: Brave web search (feature-flagged)
+try:
+    import web_search
+except ImportError:
+    web_search = None
 
 # Pre-cached filler audio player for long LLM/VLM waits
 try:
@@ -356,6 +366,18 @@ class AIChatBot:
         diagnostics = self.config['diagnostics'] if self.config.has_section('diagnostics') else {}
         self.diagnostics_enabled = self.config['diagnostics'].getboolean('enabled', fallback=False)
         self.diagnostics_config = dict(diagnostics.items()) if diagnostics else {}
+
+        # Phase 3 Brave web search (feature-flagged; production template on)
+        web_search_cfg = self.config['web_search'] if self.config.has_section('web_search') else {}
+        self.web_search_enabled = self.config['web_search'].getboolean('enabled', fallback=False)
+        self.web_search_config = dict(web_search_cfg.items()) if web_search_cfg else {}
+        self.web_search_client = None
+        self._last_web_sources = []
+        if web_search is not None and self.web_search_enabled:
+            try:
+                self.web_search_client = web_search.BraveSearchClient(self.web_search_config)
+            except Exception as e:
+                self.log(f"Web search init failed: {type(e).__name__}", "WARN")
 
     def _init_metrics(self):
         """Initialize optional JSONL telemetry from [telemetry] config."""
@@ -682,6 +704,26 @@ class AIChatBot:
             'internet_probe_timeout': '0.8',
             'pmic_min_voltage': '4.75',
             'llama_health_url': 'http://127.0.0.1:8080/health',
+        }
+        # Phase 3 web search defaults off in code so existing tests/configs opt
+        # in; production template enables it and setup migration adds keys.
+        config['web_search'] = {
+            'enabled': 'false',
+            'endpoint': 'https://api.search.brave.com/res/v1/web/search',
+            'api_key_file': '/etc/ai-chatbot/secrets.env',
+            'default_location': '',
+            'default_country': '',
+            'temperature_unit': 'celsius',
+            'timeout': '5.0',
+            'max_results': '3',
+            'max_query_chars': '240',
+            'max_title_chars': '100',
+            'max_snippet_chars': '220',
+            'max_response_bytes': '262144',
+            'cache_ttl_seconds': '300',
+            'cache_max_entries': '32',
+            'auto_search': 'true',
+            'summary_max_tokens': '60',
         }
         
         # Load from file if exists
@@ -1836,6 +1878,261 @@ class AIChatBot:
             self.wake_word_paused = False
             raise
 
+    def _log_web_search_summary(self, trigger, ok, result_count, cached, llm_used, error, latency_ms):
+        self.log(
+            f"Web search completed: trigger={trigger} ok={ok} results={result_count} "
+            f"cached={cached} llm_used={llm_used} error={error or 'none'} "
+            f"latency_ms={latency_ms}"
+        )
+
+    def _finish_web_search_answer(self, answer):
+        answer = self._naturalize_response(answer)
+        self.conversation_history.append({"role": "assistant", "content": answer})
+        self.update_qa_display(question=self.current_question, answer=answer)
+        self.speak_answer(answer)
+
+    def _handle_web_search(self, question, turn_id, cancel_event, answer_t0, command_category):
+        """Handle a Phase 3 WEB_SEARCH command: Brave lookup -> grounded summary."""
+        handler_t0 = time.monotonic()
+        parse_t0 = time.monotonic()
+        parsed = None
+        if web_search is not None:
+            try:
+                parsed = web_search.parse_search_query(question, config=self.web_search_config)
+            except Exception as exc:
+                self.log(f"Web search parse failed: {type(exc).__name__}", "WARN")
+        parse_ms = round((time.monotonic() - parse_t0) * 1000.0, 2)
+
+        if parsed is None:
+            answer = "I'm not sure what to search for. Please say search the web for, followed by your question."
+            if cancel_event.is_set() or not self._turn_is_current(turn_id):
+                return
+            total_ms = round((time.monotonic() - handler_t0) * 1000.0, 2)
+            self._metric_event(
+                "web_search_completed",
+                trigger="unknown",
+                ok=False,
+                error="parse_failed",
+                cached=False,
+                result_count=0,
+                source_count=0,
+                query_chars=0,
+                parse_latency_ms=parse_ms,
+                search_latency_ms=0.0,
+                total_latency_ms=total_ms,
+                llm_used=False,
+                fallback_reason="parse_failed",
+            )
+            self._metric_event(
+                "direct_command_completed",
+                category=command_category,
+                latency_ms=round((time.monotonic() - answer_t0) * 1000.0, 2),
+                trigger="unknown",
+                result_count=0,
+                llm_used=False,
+            )
+            self._log_web_search_summary("unknown", False, 0, False, False, "parse_failed", total_ms)
+            self._finish_web_search_answer(answer)
+            return
+
+        if parsed.trigger == "source_followup":
+            sources = list(dict.fromkeys(s for s in self._last_web_sources if s))[:3]
+            if not sources:
+                answer = "I haven't searched the web recently, so I don't have a source for that yet."
+            elif len(sources) == 1:
+                answer = f"I found that from {sources[0]}."
+            elif len(sources) == 2:
+                answer = f"I found that from {sources[0]} and {sources[1]}."
+            else:
+                answer = f"I found that from {sources[0]}, {sources[1]}, and {sources[2]}."
+            if web_search is not None:
+                answer = web_search.sanitize_spoken_answer(answer)
+            if cancel_event.is_set() or not self._turn_is_current(turn_id):
+                return
+            total_ms = round((time.monotonic() - handler_t0) * 1000.0, 2)
+            self._metric_event(
+                "web_search_completed",
+                trigger="source_followup",
+                ok=True,
+                error=None,
+                cached=False,
+                result_count=0,
+                source_count=len(sources),
+                query_chars=0,
+                parse_latency_ms=parse_ms,
+                search_latency_ms=0.0,
+                total_latency_ms=total_ms,
+                llm_used=False,
+                fallback_reason=None,
+            )
+            self._metric_event(
+                "direct_command_completed",
+                category=command_category,
+                latency_ms=round((time.monotonic() - answer_t0) * 1000.0, 2),
+                trigger="source_followup",
+                result_count=0,
+                llm_used=False,
+            )
+            self._log_web_search_summary("source_followup", True, 0, False, False, None, total_ms)
+            self._finish_web_search_answer(answer)
+            return
+
+        query = parsed.query
+        if not query:
+            answer = (
+                web_search.error_message("query_empty")
+                if web_search is not None
+                else "What would you like me to search for?"
+            )
+            if cancel_event.is_set() or not self._turn_is_current(turn_id):
+                return
+            total_ms = round((time.monotonic() - handler_t0) * 1000.0, 2)
+            self._metric_event(
+                "web_search_completed",
+                trigger=parsed.trigger,
+                ok=False,
+                error="query_empty",
+                cached=False,
+                result_count=0,
+                source_count=0,
+                query_chars=0,
+                parse_latency_ms=parse_ms,
+                search_latency_ms=0.0,
+                total_latency_ms=total_ms,
+                llm_used=False,
+                fallback_reason="query_empty",
+            )
+            self._metric_event(
+                "direct_command_completed",
+                category=command_category,
+                latency_ms=round((time.monotonic() - answer_t0) * 1000.0, 2),
+                trigger=parsed.trigger,
+                result_count=0,
+                llm_used=False,
+            )
+            self._log_web_search_summary(parsed.trigger, False, 0, False, False, "query_empty", total_ms)
+            self._finish_web_search_answer(answer)
+            return
+
+        self.log(
+            f"WEB_SEARCH command - executing directly "
+            f"(trigger={parsed.trigger}, query_chars={len(query)})"
+        )
+        self.update_display("answering", "Searching the web...")
+        self._last_web_sources = []
+        results = []
+        cached = False
+        search_latency = 0.0
+        search_error = None
+        llm_used = False
+        fallback_reason = None
+        answer = ""
+        effective_query = query
+        temp_unit = "celsius"
+        if self.web_search_client is not None:
+            temp_unit = self.web_search_client.config.get("temperature_unit", "celsius")
+
+        with self._filler_wait():
+            if web_search is None or self.web_search_client is None:
+                search_error = "misconfigured"
+            else:
+                try:
+                    search_res = self.web_search_client.search(query)
+                    effective_query = search_res.get("query") or query
+                    results = list(search_res.get("results") or [])
+                    cached = bool(search_res.get("cached"))
+                    search_latency = float(search_res.get("latency_ms", 0.0))
+                    if not results:
+                        search_error = "empty_results"
+                except web_search.WebSearchError as exc:
+                    search_error = exc.code
+                except Exception as exc:
+                    search_error = "internal_error"
+                    self.log(f"Web search request failed: {type(exc).__name__}", "WARN")
+            if search_error is None and results:
+                try:
+                    summary_messages = web_search.build_summary_messages(
+                        effective_query, results, config=self.web_search_client.config
+                    )
+                    max_tokens = self.web_search_client.config.get("summary_max_tokens", 60)
+                    response = self.ollama_chat(
+                        summary_messages,
+                        model_type='text',
+                        temperature=0.2,
+                        num_predict=max_tokens,
+                        cancel_event=cancel_event,
+                    )
+                    raw_answer = response.get('message', {}).get('content') or ''
+                    raw_answer = web_search.apply_temperature_unit(raw_answer, temp_unit)
+                    answer = web_search.sanitize_spoken_answer(raw_answer)
+                    if answer:
+                        answer = web_search.ensure_source_attribution(
+                            answer, results, unit=temp_unit
+                        )
+                        llm_used = True
+                    else:
+                        answer = web_search.format_fallback_answer(effective_query, results)
+                        answer = web_search.apply_temperature_unit(answer, temp_unit)
+                        answer = web_search.sanitize_spoken_answer(answer)
+                        fallback_reason = "llm_empty"
+                except Exception as exc:
+                    self.log(f"Web search summary failed: {type(exc).__name__}", "WARN")
+                    answer = web_search.format_fallback_answer(effective_query, results)
+                    answer = web_search.apply_temperature_unit(answer, temp_unit)
+                    answer = web_search.sanitize_spoken_answer(answer)
+                    fallback_reason = "llm_failed"
+            if search_error is not None:
+                answer = (
+                    web_search.error_message(search_error)
+                    if web_search is not None
+                    else "I couldn't search the web right now."
+                )
+                if fallback_reason is None:
+                    fallback_reason = search_error
+
+        if cancel_event.is_set() or not self._turn_is_current(turn_id):
+            return
+        if search_error is None and results:
+            self._last_web_sources = list(dict.fromkeys(
+                str(item.get("source") or "").strip()
+                for item in results
+                if str(item.get("source") or "").strip()
+            ))[:3]
+        sources = {
+            str(item.get("source") or "").strip()
+            for item in results
+            if str(item.get("source") or "").strip()
+        }
+        ok = search_error is None and bool(results)
+        total_ms = round((time.monotonic() - handler_t0) * 1000.0, 2)
+        self._metric_event(
+            "web_search_completed",
+            trigger=parsed.trigger,
+            ok=ok,
+            error=search_error,
+            cached=cached,
+            result_count=len(results),
+            source_count=len(sources),
+            query_chars=len(query),
+            parse_latency_ms=parse_ms,
+            search_latency_ms=round(search_latency, 2),
+            total_latency_ms=total_ms,
+            llm_used=llm_used,
+            fallback_reason=fallback_reason,
+        )
+        self._metric_event(
+            "direct_command_completed",
+            category=command_category,
+            latency_ms=round((time.monotonic() - answer_t0) * 1000.0, 2),
+            trigger=parsed.trigger,
+            result_count=len(results),
+            llm_used=llm_used,
+        )
+        self._log_web_search_summary(
+            parsed.trigger, ok, len(results), cached, llm_used, search_error, total_ms
+        )
+        self._finish_web_search_answer(answer)
+
     def answer_question(self, question):
         """Get answer from LLM with tool calling support"""
         turn_id = self._ensure_turn("question")
@@ -1850,6 +2147,7 @@ class AIChatBot:
         if time.time() - self.last_interaction_time > timeout:
             self.log("Resetting conversation history (timeout)")
             self.conversation_history = []
+            self._last_web_sources = []
         
         # Update last interaction time
         self.last_interaction_time = time.time()
@@ -1875,6 +2173,8 @@ class AIChatBot:
                         question,
                         diagnostics_enabled=self.diagnostics_enabled,
                         diagnostics_config=self.diagnostics_config,
+                        web_search_enabled=self.web_search_enabled,
+                        web_search_config=self.web_search_config,
                     )
                 except TypeError:
                     # Backward-compatible call shape if an older system_tools is present
@@ -1951,6 +2251,37 @@ class AIChatBot:
                     self.update_qa_display(question=self.current_question, answer=result)
                     self.speak_answer(result)
                     return
+
+                # Phase 3: Brave web search with grounded local summary
+                if command_category == 'WEB_SEARCH':
+                    self._handle_web_search(
+                        question, turn_id, cancel_event, answer_t0, command_category
+                    )
+                    return
+
+                # Absolute spoken volume values bypass the LLM deterministically
+                # (ASR-tolerant: digits or number words, with/without "set").
+                if command_category == 'VOLUME_COMMAND' and set_volume and parse_volume_percentage:
+                    percent = parse_volume_percentage(question)
+                    if percent is not None:
+                        self.log(
+                            f"VOLUME command - executing directly (percent={percent}, no LLM needed)"
+                        )
+                        result = set_volume(percent)
+                        self._metric_event(
+                            "direct_command_completed",
+                            category=command_category,
+                            latency_ms=round((time.monotonic() - answer_t0) * 1000.0, 2),
+                            percent=percent,
+                            direct=True,
+                        )
+                        if cancel_event.is_set() or not self._turn_is_current(turn_id):
+                            return
+                        result = self._naturalize_response(result)
+                        self.conversation_history.append({"role": "assistant", "content": result})
+                        self.update_qa_display(question=self.current_question, answer=result)
+                        self.speak_answer(result)
+                        return
 
                 # OPTIMIZATION: Camera command can bypass LLM (no parameters, instant trigger)
                 if command_category == 'CAMERA_COMMAND':
@@ -3081,6 +3412,7 @@ class AIChatBot:
         elif command == "RESET":
             self.cancel_vision_navigation(wait=False)
             self.conversation_history = []
+            self._last_web_sources = []
             self.log("Conversation history reset")
             if self.wake_word_enabled:
                 self.set_state(State.WAKE_LISTENING)

@@ -1,22 +1,24 @@
 # Shatrox Voice Roadmap: Phase 2 and Phase 3
 
-Status: **planned / not implemented**  
+Status: **Phase 2 planned / not implemented; Phase 3 implemented and validated (2026-12-24)**
 Recorded: 2026-12-24
 
 This document preserves the next voice-pipeline phases and their locked
-constraints before implementation starts. Phase 0 (baseline/telemetry) and
-Phase 1 (conversational voice pipeline) are complete; see
-[VOICE_PHASE1_RESULTS.md](VOICE_PHASE1_RESULTS.md) and
-[VOICE_PHASE1_GATE_CLOSURE.md](VOICE_PHASE1_GATE_CLOSURE.md). The pre-Phase-2
-Pulse deterministic self-awareness/diagnostics feature is also implemented and
-validated; see
-[PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) and
-[PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md).
+constraints. Phase 0 (baseline/telemetry), Phase 1 (conversational voice
+pipeline), the pre-Phase-2 Pulse deterministic self-awareness/diagnostics
+layer, and Phase 3 Brave web search are implemented and validated; see
+[VOICE_PHASE1_RESULTS.md](VOICE_PHASE1_RESULTS.md),
+[VOICE_PHASE1_GATE_CLOSURE.md](VOICE_PHASE1_GATE_CLOSURE.md),
+[PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md),
+[PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md),
+and [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md).
 
 **Scope:** Phase 2 = acoustic robustness (software AEC/echo handling, wake/stop
-reliability, ASR/endpointing quality). Phase 3 = Brave web search. Nothing here
-is implemented yet. Exact thresholds marked *(proposed)* must be confirmed
-before implementation; existing Phase 0/1 gates must never be weakened.
+reliability, ASR/endpointing quality) — still planned/not implemented. Phase 3
+= Brave web search — implemented and validated ahead of Phase 2 because it is
+independent and feature-flagged. Exact Phase 2 thresholds marked *(proposed)*
+must be confirmed before implementation; existing Phase 0/1 gates must never
+be weakened.
 
 ---
 
@@ -73,15 +75,23 @@ Known gaps entering Phase 2/3:
   small-VOSK-model baseline; larger models have 4 GB RAM implications.
 - Custom OpenWakeWord training for "Hey Jarvis" is documented as future work
   and not implemented.
-- Brave web search is not implemented; a Brave API key is stored on the Pi in
-  `/etc/ai-chatbot/secrets.env` (`0600 root:root`).
 
 Pre-Phase-2 Pulse boundary (implemented): deterministic direct answers cover
 own vitals/storage/network/IP/devices/self-check/system info and explicit
 `run full diagnostic` without LLM calls. Connectivity questions such as
 "are you online" route to Pulse; actual web search intents ("search the web
-for ...", "look up ...", weather/news questions) remain Phase 3 and must not be
-hijacked by Pulse. Phase 2 acoustic work below is unchanged and still planned.
+for ...", "look up ...", weather/news questions) are Phase 3 and do not route
+to Pulse. Phase 2 acoustic work below is unchanged and still planned.
+
+Phase 3 Brave web search (implemented ahead of Phase 2): feature-flagged
+`[web_search]` direct path with secure secret loading from
+`/etc/ai-chatbot/secrets.env` (`0600 root:root`, raw or `BRAVE_API_KEY=...`),
+bounded HTTP timeout/result/size limits, sanitized untrusted snippets,
+local-LLM grounded summary with source attribution, graceful offline/HTTP/empty
+fallback, and privacy-safe telemetry. See
+[WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md). Phase 3 is independent of
+Phase 2; only a final re-run of voice acceptance is recommended if Phase 2
+changes ASR/wake behavior.
 
 ---
 
@@ -173,7 +183,8 @@ software processing.
 
 ## 4. Phase 3 - Brave Web Search Integration
 
-Status: **planned / not implemented**
+Status: **implemented and validated (2026-12-24)**
+Results: [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md)
 
 ### Goal
 
@@ -247,23 +258,35 @@ flowchart LR
 
 ## 5. Ordering, Dependencies, and Open Decisions
 
-- **Recommended order:** Phase 2 before Phase 3. Phase 3 is largely independent
-  and can be developed in parallel only if it does not regress Phase 1/2
-  acoustic gates and is feature-flagged off by default.
-- **Phase 3 depends on:** secure secret loader (already present on Pi but not
-  in repo), `requests` (already a dependency), and a bounded spoken-summary
-  prompt/path.
+- **Ordering:** Phase 3 was implemented before Phase 2 at the user's request.
+  The phases are independent; Phase 2 acoustic robustness remains planned and
+  feature-gated. If Phase 2 later changes ASR/wake behavior, re-run Phase 3
+  voice acceptance checks against the final audio baseline.
+- **Phase 3 depended on:** Pi-local secret file format, `requests` (already an
+  existing dependency), and the existing local LLM/TTS/follow-up pipeline.
+  No new Raspberry Pi OS or pip package was required.
 - **Phase 2 open decisions to confirm before coding:**
   1. Preferred software AEC approach compatible with the existing USB
      audio/PyAudio stack and 4 GB Pi CPU budget.
   2. Exact Phase 2 numeric targets for human WER/router accuracy and noisy
      wake/stop sample counts.
   3. Whether custom OpenWakeWord training is in Phase 2 or deferred.
-- **Phase 3 open decisions to confirm before coding:**
-  1. Exact trigger policy (explicit phrase only vs LLM tool-call fallback) and
-     whether search is enabled by default in the production template.
-  2. Spoken citation style (source name only vs name + domain) and result limit.
-  3. Whether a bounded result cache is allowed and its TTL.
+- **Phase 3 decisions confirmed/implemented (details in
+  [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md)):**
+  1. Trigger policy: explicit search phrases plus high-precision current-info
+     question hints (`auto_search=true`), deterministic routing; no generic LLM
+     tool schema in v1. Production template enables the feature, code fallback
+     is off for tests/CI.
+  2. Citation style: source name only, naturally in the answer; no domains or
+     raw URLs spoken. Default result limit is 3 (configurable 1-10). Default
+     weather unit is Celsius (`temperature_unit=celsius`) with target-unit
+     query/API hints, snippet pre-conversion, explicit conversion, unitless
+     number guarding, and citation matched to the result numbers used; weather
+     queries without a location use Pi-local `default_location` and optional
+     `default_country` (template blank; explicit locations win).
+  3. Cache: bounded in-memory TTL cache allowed (300 s, max 32 entries, no disk
+     writes); source follow-up questions reuse remembered source names without
+     a new API call.
 - **Separate hardware track:** the arm upgrade is documented in
   [ARM_UPGRADE_PLAN.md](ARM_UPGRADE_PLAN.md) (planned/not implemented) and is
   independent of these voice phases.
@@ -284,3 +307,4 @@ flowchart LR
 - [../AGENTS.md](../AGENTS.md) - locked product decisions and project rules
 - [PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) - implemented pre-Phase-2 self-awareness/system diagnostics design and confirmed decisions
 - [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) - Pulse local/Pi validation results and package assessment
+- [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md) - Phase 3 Brave web-search decisions, implementation, validation, and rollback

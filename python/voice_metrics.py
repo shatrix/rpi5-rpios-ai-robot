@@ -31,7 +31,10 @@ MAX_STRING_CHARS = 400
 MAX_FIELD_DEPTH = 4
 _MAX_WRITE_ERRORS_LOGGED = 1
 
-_TEXT_FIELDS = frozenset({"text", "transcript", "question", "answer", "phrase"})
+_TEXT_FIELDS = frozenset({
+    "text", "transcript", "question", "answer", "phrase",
+    "query", "prompt", "snippet", "snippets",
+})
 _SECRET_FIELDS = frozenset({
     "api_key", "apikey", "token", "secret", "password", "authorization",
     "brave_api_key", "tavily_api_key",

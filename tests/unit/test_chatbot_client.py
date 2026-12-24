@@ -212,6 +212,37 @@ def test_k1_start_recording_emergency_stops_when_motion_active(
     assert bot.is_recording is True
 
 
+def test_answer_question_absolute_volume_direct_asr_tolerant(
+    chatbot_module, monkeypatch
+):
+    bot = _make_bot(chatbot_module, monkeypatch)
+    bot.wake_word_enabled = False
+    bot._llamacpp_chat = MagicMock(side_effect=AssertionError("LLM should not be called"))
+    calls = []
+    monkeypatch.setattr(
+        chatbot_module,
+        "set_volume",
+        lambda pct: (calls.append(pct) or f"Volume set to {pct}%"),
+    )
+    spoken = []
+    fake_proc = MagicMock()
+    fake_proc.returncode = 0
+
+    def fake_run(cmd, **kwargs):
+        if cmd and cmd[0] == "speak":
+            spoken.append(cmd[1])
+        return fake_proc
+
+    monkeypatch.setattr(chatbot_module.subprocess, "run", fake_run)
+    bot.answer_question("sit volume to forty percent")
+    assert calls == [40]
+    assert spoken == ["Volume is set to 40 percent."]
+    assert bot.conversation_history[-1] == {
+        "role": "assistant",
+        "content": "Volume is set to 40 percent.",
+    }
+
+
 def test_stop_motion_socket_command_stops_and_cancels(
     chatbot_module, isolated_runtime, monkeypatch
 ):

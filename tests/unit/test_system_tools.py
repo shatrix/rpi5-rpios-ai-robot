@@ -30,7 +30,11 @@ import system_tools
         ("what's the date today", "DATE_COMMAND"),
         ("how far is the wall", "DISTANCE_QUERY"),
         ("set volume to fifty", "VOLUME_COMMAND"),
+        ("volume to forty percent", "VOLUME_COMMAND"),
+        ("sit volume to forty percent", "VOLUME_COMMAND"),
+        ("volume 40", "VOLUME_COMMAND"),
         ("turn volume up", "VOLUME_COMMAND"),
+        ("what is volume", None),
         ("move forward 2 seconds", "MOTOR_FORWARD"),
         ("go back", "MOTOR_BACKWARD"),
         ("turn left", "MOTOR_LEFT"),
@@ -79,6 +83,35 @@ def test_set_volume_clamps_bounds(monkeypatch):
     assert "0%" in calls[-1]
     assert "50%" in system_tools.set_volume("50")
     assert "50%" in calls[-1]
+
+
+@pytest.mark.parametrize(
+    "phrase,expected",
+    [
+        ("set volume to 40%", 40),
+        ("set volume to forty percent", 40),
+        ("volume to forty percent", 40),
+        ("sit volume to forty percent", 40),
+        ("set volume too fifty", 50),
+        ("change volume to thirty", 30),
+        ("set volume to forty five percent", 45),
+        ("turn volume to one hundred", 100),
+        ("set volume to a hundred", 100),
+        ("volume to zero", 0),
+        ("mute the volume", 0),
+        ("set volume to max", 100),
+        ("set volume to 150", 100),
+        ("volume 40", 40),
+        ("turn volume up", None),
+        ("volume up", None),
+        ("set volume", None),
+        ("what is volume", None),
+        ("set volume to banana", None),
+        ("play music at 40 percent", None),
+    ],
+)
+def test_parse_volume_percentage_asr_tolerant(phrase, expected):
+    assert system_tools.parse_volume_percentage(phrase) == expected
 
 
 def test_extract_object_and_vision_response_parsers():

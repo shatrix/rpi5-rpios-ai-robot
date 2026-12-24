@@ -27,7 +27,7 @@ Initial target:
 
 ## 2. Existing Body Arm Mounts (Important Discovery)
 
-Inspected in `/home/shatrix/projects/rpi5_robot_openscad/`:
+Inspected in `~/projects/rpi5_robot_openscad/`:
 
 - `robot-body-mecha.scad` already has **arm mounts on both sides**
   (`enable_arm_mounts = true`).
@@ -193,7 +193,7 @@ only if stronger feedback/dual-arm needs emerge.
 
 ## 7. New 3D Printed Parts
 
-Add to `/home/shatrix/projects/rpi5_robot_openscad` (do not change main body
+Add to `~/projects/rpi5_robot_openscad` (do not change main body
 unless physical mounts are missing):
 
 1. `arm_mount_adapter.scad`

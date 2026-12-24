@@ -41,28 +41,32 @@ Should show: "Command category detected: TIME_COMMAND" followed by direct tool e
 
 ---
 
-## Test 3: Volume Command (AI Should Fix Typos)
+## Test 3: Volume Command (Direct Deterministic / ASR-Tolerant)
 
-**Say:** "Hey Jarvis" → "set volume too fifty"
-(Note: "too" instead of "to")
+**Say:** "Hey Jarvis" → "set volume to 40%" or "volume to forty percent" or "sit volume to forty percent"
 
 **Expected:**
-- AI should understand "too" = "to" 
-- Volume should set to 50%
-- Response: "Volume set to 50%"
+- ASR-tolerant absolute volume values are recognized as `VOLUME_COMMAND` even if "set" is dropped/misheard ("volume to forty percent", "sit volume to forty percent").
+- Parsed directly by `parse_volume_percentage()` and executed via `set_volume()` with **no LLM call** (fast, deterministic).
+- Volume sets to 40%; response: "Volume is set to 40 percent."
 
-**Alternative tests:**
-- "change volume two sixty" (two → to, sixty → 60)
-- "set volume fifty percent"
+**Alternative absolute tests:**
+- "set volume too fifty" (ASR "too" for "to") → 50% directly
+- "set volume to forty five percent" → 45% directly
+- "volume 40" / "set volume to max" / "mute the volume"
+
+**Relative fallback:**
+- "turn volume up" still uses the scoped Stage 2 LLM `set_volume` tool path (kept for relative commands).
 
 **Logs to check:**
 ```bash
 sudo journalctl -u ai-chatbot -f | grep -i volume
 ```
-Should show: 
-1. "Command category detected: VOLUME_COMMAND (needs LLM parsing)"
-2. "Executing: set_volume(...)"
-3. "Result: Volume set to XX%"
+For absolute values should show:
+```text
+VOLUME command - executing directly (percent=40, no LLM needed)
+```
+(no `Executing: set_volume(...)` Stage 2 / LLM parse lines). Relative commands still show the scoped tool path.
 
 ---
 
@@ -149,6 +153,8 @@ State transition: transcribing -> wake_listening
 | Pulse devices | "check your connected devices" | Quick read-only services/devices summary |
 | Pulse full diagnostic | "run full diagnostic" | Read-only full pass incl. temporary camera capture (no motor motion) |
 | Pulse internet/IP/storage | "do you have internet connection" / "what is your local IP address" / "what's the current used storage" | Instant honest answer |
+| Web search | "search the web for Raspberry Pi 5 price" / "look up the latest Raspberry Pi news" | Sanitized Brave results summarized locally with source; clean fallback on error |
+| Web source follow-up | "where did you find that" | Names remembered source(s) without a new API call |
 | Mic cleanup | Silent for 10s | Mic icon clears |
 
 ---
@@ -277,3 +283,70 @@ Hands-on voice checks (speak each after "Hey Jarvis"; follow-up window stays ope
 10. **Rollback check:** set `[diagnostics] enabled = false`, `sudo systemctl restart ai-chatbot`, say "check your vitals" -> normal chat path; restore `true` and restart afterwards.
 
 See [docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) and [docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) for decisions, measured latencies, package notes, and validation evidence.
+
+---
+
+## Phase 3 Brave Web Search Verification
+
+Automated coverage lives in `tests/unit/test_web_search.py` (secret formats/errors, config clamps, 23 trigger fixtures + 25 negatives, mocked Brave success/timeout/HTTP/429/malformed/empty/size/injection cases, cache TTL/eviction, prompt/sanitizer/fallback, bot integration/privacy/rollback) and the HTTP-stub E2E test `test_chatbot_e2e_web_search_uses_real_http_summary_and_no_secret_leak`. Config/install contracts are in `tests/unit/test_contracts.py`.
+
+Local checks:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 pytest -v
+python3 -m py_compile python/*.py
+```
+
+On the Pi after deploy + step 08 + restart (never print or `cat` the key file):
+
+```bash
+sudo stat -c '%a %U:%G' /etc/ai-chatbot/secrets.env   # expect 600 root:root
+sudo grep -A22 '^\[web_search\]' /etc/ai-chatbot/config.ini
+# Expect temperature_unit = celsius and Pi-local default_location/default_country
+# configured (template keeps both blank; for example "City, Country" and a 2-letter code)
+# Direct client checks (print sanitized result metadata/snippets, never the key)
+sudo python3 /usr/local/bin/web_search.py "search the web for Raspberry Pi 5 price"
+sudo python3 /usr/local/bin/web_search.py "what's the current weather"
+sudo journalctl -u ai-chatbot -f | grep -E "WEB_SEARCH|Web search completed"
+```
+
+Expected logs for a matched voice query:
+
+```text
+WEB_SEARCH command - executing directly (trigger=explicit, query_chars=...)
+Using local llama-server (text): http://127.0.0.1:8080
+Web search completed: trigger=explicit ok=True results=3 cached=False llm_used=True error=none latency_ms=...
+```
+
+Expected telemetry in `/var/log/robot-voice-metrics.jsonl`:
+
+- `route_selected` with `category=WEB_SEARCH`, `route=command`
+- `web_search_completed` with `trigger`, `ok`, `error`, `cached`, `result_count`, `source_count`, `query_chars`, `parse_latency_ms`, `search_latency_ms`, `total_latency_ms`, `llm_used`, `fallback_reason`
+- `direct_command_completed` with `category=WEB_SEARCH` and timing/counts
+- local `llm_request_started`/`llm_request_completed` only for the sanitized summary path (no LLM call for source follow-ups, empty query, or API errors)
+- **Never** present: raw query/answer/snippet/source names or the Brave API key (`include_text=false`)
+
+Hands-on voice checks (speak after "Hey Jarvis"; follow-up window stays open):
+
+1. **"search the web for Raspberry Pi 5 price"** -> waits/searching display, then a concise <=2-sentence spoken answer with source name, no markdown/URLs/raw snippet dump.
+2. **"look up the latest Raspberry Pi news"** -> explicit search trigger; fresh result summary.
+3. **"what's the current weather"** / **"what's the weather today"** / **"what is the weather tomorrow"** -> current-info hint trigger (`auto_search=true`); when `default_location` is configured on the Pi, the query is rewritten to include it plus the target unit (e.g. "... in City, Country in celsius"), Brave gets `units=metric`, snippets/answer are converted to **Celsius** (`temperature_unit=celsius`), and unitless temperature numbers are ignored. Verify the spoken number is a plausible Celsius value and the named source matches the value used. Explicit locations like **"what is the weather in Berlin tomorrow"** use Berlin (not the default).
+4. **"where did you find that"** immediately after a search answer -> names the remembered source(s), no new API call.
+5. **"search the web"** -> asks "What would you like me to search for?" with no API call.
+6. **Bad/empty results or offline/API error** -> plain fallback ("I couldn't reach the web search service..." / "I couldn't find any web results...") with no fabricated citation. Brave may return 429 for rapid requests; graceful fallback is expected.
+7. **Boundary checks:** **"are you online"** stays Pulse connectivity; **"what is the internet"** stays normal chat; **"find my phone"** stays VISION_SEARCH; **"what time is it"** / **"what is the date today"** stay TIME/DATE; **"check your vitals"** stays Pulse.
+8. **Rollback check:** set `[web_search] enabled = false`, `sudo systemctl restart ai-chatbot`, say "search the web for Raspberry Pi 5 price" -> local-only chat path (no Brave request); restore `true` and restart.
+
+Validate the key never leaks (reads key locally, prints only booleans):
+
+```bash
+sudo python3 - <<'PY'
+import os
+raw = open('/etc/ai-chatbot/secrets.env', encoding='utf-8').read().strip()
+key = raw.split('=', 1)[1].strip() if raw.startswith('BRAVE_API_KEY=') else raw
+paths = ['/var/log/robot-ai.log', '/var/log/robot-voice-metrics.jsonl']
+print({p: (key.encode() in open(p, 'rb').read() if os.path.isfile(p) else None) for p in paths})
+PY
+```
+
+Both should be `False`. See [docs/WEB_SEARCH_RESULTS.md](docs/WEB_SEARCH_RESULTS.md) for decisions, live Pi measurements, fallback behavior, and rollback evidence.

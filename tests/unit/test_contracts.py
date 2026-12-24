@@ -56,6 +56,24 @@ def test_config_ini_required_sections_and_keys():
             "pmic_min_voltage",
             "llama_health_url",
         },
+        "web_search": {
+            "enabled",
+            "endpoint",
+            "api_key_file",
+            "default_location",
+            "default_country",
+            "temperature_unit",
+            "timeout",
+            "max_results",
+            "max_query_chars",
+            "max_title_chars",
+            "max_snippet_chars",
+            "max_response_bytes",
+            "cache_ttl_seconds",
+            "cache_max_entries",
+            "auto_search",
+            "summary_max_tokens",
+        },
         "stop_control": {
             "voice_stop_enabled",
             "stop_phrases",
@@ -191,6 +209,65 @@ def test_pulse_diagnostics_config_migration_and_install_contract(tmp_path):
     rerun = configparser.ConfigParser()
     rerun.read(target)
     assert rerun.get("diagnostics", "enabled").strip() == "false"
+
+
+def test_phase3_web_search_config_migration_and_install_contract(tmp_path):
+    script = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    assert "python/web_search.py" in script
+    assert "/usr/local/bin/web_search.py" in script
+
+    m = re.search(
+        r"python3 - \"\$SCRIPT_DIR/config/ai-chatbot\.ini\" /etc/ai-chatbot/config\.ini << 'PYEOF'\n(.*?)\nPYEOF",
+        script,
+        re.S,
+    )
+    assert m, "Could not locate inline config migration in step 08"
+
+    default_cfg = configparser.ConfigParser()
+    default_cfg.read(REPO_ROOT / "config" / "ai-chatbot.ini")
+    old = configparser.ConfigParser()
+    old.read_dict({section: dict(default_cfg.items(section)) for section in default_cfg.sections()})
+    old.remove_section("web_search")
+    target = tmp_path / "target.ini"
+    with target.open("w", encoding="utf-8") as f:
+        old.write(f)
+
+    res = subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    migrated = configparser.ConfigParser()
+    migrated.read(target)
+    assert migrated.has_section("web_search")
+    assert migrated.get("web_search", "enabled").strip() == "true"
+    assert migrated.get("web_search", "api_key_file").strip() == "/etc/ai-chatbot/secrets.env"
+    assert migrated.get("web_search", "default_location").strip() == ""
+    assert migrated.get("web_search", "default_country").strip() == ""
+    assert migrated.get("web_search", "temperature_unit").strip() == "celsius"
+    assert migrated.get("web_search", "endpoint").strip() == (
+        "https://api.search.brave.com/res/v1/web/search"
+    )
+    assert migrated.get("web_search", "max_results").strip() == "3"
+    assert migrated.get("web_search", "auto_search").strip() == "true"
+    assert migrated.get("web_search", "cache_ttl_seconds").strip() == "300"
+
+    # Existing explicit rollback choice is preserved across migration reruns.
+    migrated.set("web_search", "enabled", "false")
+    with target.open("w", encoding="utf-8") as f:
+        migrated.write(f)
+    res2 = subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+    )
+    assert res2.returncode == 0, res2.stderr
+    rerun = configparser.ConfigParser()
+    rerun.read(target)
+    assert rerun.get("web_search", "enabled").strip() == "false"
 
 
 def test_brand_assets_readme_header_and_boot_badge_contract():
