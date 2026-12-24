@@ -1,0 +1,273 @@
+# Shatrox Voice Roadmap: Phase 2 and Phase 3
+
+Status: **planned / not implemented**  
+Recorded: 2026-12-24
+
+This document preserves the next voice-pipeline phases and their locked
+constraints before implementation starts. Phase 0 (baseline/telemetry) and
+Phase 1 (conversational voice pipeline) are complete; see
+[VOICE_PHASE1_RESULTS.md](VOICE_PHASE1_RESULTS.md) and
+[VOICE_PHASE1_GATE_CLOSURE.md](VOICE_PHASE1_GATE_CLOSURE.md).
+
+**Scope:** Phase 2 = acoustic robustness (software AEC/echo handling, wake/stop
+reliability, ASR/endpointing quality). Phase 3 = Brave web search. Nothing here
+is implemented yet. Exact thresholds marked *(proposed)* must be confirmed
+before implementation; existing Phase 0/1 gates must never be weakened.
+
+---
+
+## 1. Inherited Rules (from `AGENTS.md`)
+
+Every phase/sub-phase must remain:
+
+- **Additive or measurable-upgrade only**; preserve all existing capabilities.
+- **Feature-flagged** with a one-step rollback in `/etc/ai-chatbot/config.ini`.
+- **Measured on the real Pi 5 under `llama-server` load** with p50/p95/max,
+  success counts, temperature/frequency/throttle/RSS/swap, and artifact/config/
+  model hashes.
+- **Separately measured quiet and noisy-household conditions**; synthetic TTS
+  is a smoke baseline only. True human WER/acoustic/end-turn/barge-in tests use
+  real room/mic recordings in `/var/lib/ai-chatbot/voice-corpus/<id>.wav`.
+- **Gated:** local `pytest`, `py_compile`, `bash -n`, Pi
+  `scripts-helpers/verify-robot.sh` (`FAIL=0`, no new WARN), and 60-minute soak
+  gates where applicable. Never lower a gate to pass.
+- **Locked hardware/product baseline:** RPi 5 4 GB, existing simple USB
+  mic/speakers only, software AEC only (no hardware purchase assumed; if AEC
+  fails its gate, keep K1 + follow-up and report), pinned local `llama-server`
+  `Qwen3.5-0.8B-UD-Q4_K_XL.gguf` + `mmproj-F16.gguf` unless a measured
+  replacement is approved, English only, wake phrase "Hey Jarvis", follow-up
+  listening after every reply with 5 s timeout, only shutdown requires spoken
+  confirmation.
+
+**Evidence locations:** `/var/lib/ai-chatbot/voice-benchmark/` for reports,
+`/var/log/robot-voice-metrics.jsonl` for telemetry, `/var/log/robot-ai.log` and
+`journalctl` for state transitions. Reusable regression harnesses live in
+[`tools/phase1-gates/`](../tools/phase1-gates/README.md).
+
+---
+
+## 2. Starting Baseline (End of Phase 1)
+
+| Area | Measured Phase 1 starting point |
+|---|---|
+| Wake-word false triggers | Threshold **0.5**; **0** `wake_word_detected` events in 60-minute living-room noisy soak (TV on, people talking/moving) |
+| K1 cancellation | 20/20 clean; acoustic silence p50 **58.0 ms**, p95 **137.9 ms**, max **139.8 ms** (<=200 ms target) |
+| Acoustic TTFA | Output pipeline latency p50 **30.1 ms**, p95 **56.5 ms**; streaming acoustic TTFA p95 **1552.78 ms** vs non-stream **2900.83 ms** (**46.5%** faster) |
+| Follow-up | 20/20 accepted without wake word, 20/20 exit, 10/10 timeout/tail guard, 0 tail false transcripts |
+| Audio hygiene | Filtered 48k -> 16k decimation (+1.872% of one core), K1 pre-roll 0.3 s, chime modes blocking/async/off |
+| Human speech corpus | 30/30 recorded; true human VOSK WER **23.5%**, router category accuracy **21/30 (70.0%)**, ASR p50/p95 **793/991 ms** |
+| Memory/thermal | 60-minute fixed baseline: swap growth 0 MiB, `MemAvailable` min 2147 MiB, `llama-server` RSS growth **+0.1 MiB** after 15 min, 0 OOM/restart/throttle, temp 40.8-46.9 C |
+| Runtime defaults | `wake_word.threshold=0.5`, `audio_auto_gain=0`, `audio_noise_suppression=0`, `--cache-ram 0`, `vm.swappiness=10` |
+
+Known gaps entering Phase 2/3:
+
+- No software AEC/echo-suppression implementation or acoustic echo gate yet;
+  self-echo during sustained TTS/stop-while-moving needs verification.
+- Noisy wake/stop recall and false-trigger tradeoff at threshold 0.5 have
+  limited dedicated sample size compared with the 60-minute soak.
+- Human ASR/router accuracy (23.5% WER, 70% router) is the current
+  small-VOSK-model baseline; larger models have 4 GB RAM implications.
+- Custom OpenWakeWord training for "Hey Jarvis" is documented as future work
+  and not implemented.
+- Brave web search is not implemented; a Brave API key is stored on the Pi in
+  `/etc/ai-chatbot/secrets.env` (`0600 root:root`).
+
+---
+
+## 3. Phase 2 - Acoustic Robustness, Wake/Stop Reliability, ASR Quality
+
+Status: **planned / not implemented**
+
+### Goal
+
+Make voice interaction reliable when the robot is speaking, moving, or in a
+normal noisy household, using only the existing USB microphone/speakers and
+software processing.
+
+### Workstreams
+
+#### 2A. Software AEC / echo suppression
+
+- Evaluate and integrate a software AEC/echo-suppression path that works with
+  the existing USB mic/speakers and audio stack; no hardware purchase.
+- Reduce robot TTS self-echo reaching the wake word, VAD/end-of-speech, and
+  stop-control listeners.
+- Define fallback behavior if AEC cannot meet the gate: keep K1 + follow-up and
+  report plainly (locked decision).
+
+**Gate (from Phase 0 targets):**
+- **0 false wake/stop triggers during 60 minutes of representative TTS
+  playback** (quiet and noisy household separately).
+- **20/20 stop-word recall once AEC passes**, without regressions to K1/button
+  emergency stop.
+- Compare AEC on/off for wake recall, false triggers, VAD end-of-speech latency,
+  CPU/RSS/thermal impact, and any audio artifacts; document rollback flag.
+
+#### 2B. Wake/stop reliability in quiet and noisy rooms
+
+- Re-measure wake recall, threshold tradeoff, stop-word recall, and double-clap
+  false-trigger rate in quiet and normal household noise at the deployed
+  threshold 0.5.
+- Verify stop controls while moving/exploring and while TTS is playing or
+  echoing; confirm shutdown still requires spoken confirmation and explore does
+  not.
+- Document whether threshold adjustment is needed after AEC/ASR changes.
+
+**Proposed gate to confirm:**
+- Documented quiet/noisy false-wake count and stop-word recall with sample size
+  >=20 per condition; no regression from Phase 1 (0 false wakes in 60-min noisy
+  soak; 20/20 K1 stop; existing stop-control tests pass).
+- 60-minute mixed soak passes all memory/thermal/restart criteria.
+
+#### 2C. ASR / endpointing quality follow-up
+
+- Evaluate the Phase 1 human baseline (WER 23.5%, router accuracy 70%) and
+  test targeted improvements (for example larger/quantized VOSK model, grammar/
+  phrase correction, or endpointing/VAD tuning) within 4 GB RAM limits.
+- Reuse the same 30-phrase human corpus and add new held-out human phrases to
+  avoid overfitting; measure ASR latency, memory, thermal, and spoken-answer
+  rubric after any model/prompt change.
+
+**Proposed targets to confirm before implementation:**
+- Relative human WER reduction >=20% (from 23.5% toward ~18.8% or better) on
+  the fixed corpus, or a clearly measured justified target.
+- Router category accuracy >=85% (from 70%) on the same fixed human corpus.
+- No regression to Phase 1 direct-command latency, follow-up, cancellation,
+  TTFA, or 60-minute soak memory/thermal gates.
+- If a larger model threatens 4 GB stability, keep pinned baseline and record
+  the tradeoff rather than lowering soak gates.
+
+#### 2D. Custom OpenWakeWord (only if needed)
+
+- Keep the spoken wake phrase "Hey Jarvis".
+- If false-trigger/recall needs cannot be solved by AEC/threshold tuning,
+  document and evaluate custom OpenWakeWord training for "Hey Jarvis";
+  otherwise defer and record why.
+
+### Phase 2 feature flags / rollback (proposed names, confirm at implementation)
+
+- `[audio] aec_enabled = false` (rollback to pre-AEC path).
+- `[wake_word] threshold = 0.5` (keep a known-good value for rollback).
+- Any VOSK/model change remains selectable via `[vosk] model_path` with the
+  pinned small model preserved.
+
+### Phase 2 evidence to append
+
+- Quiet and noisy gate JSONs under `/var/lib/ai-chatbot/voice-benchmark/`,
+  including 60-minute soak CSV/JSON and human-corpus comparison.
+- New/updated architecture and gate-closure documentation, plus curated
+  repeatable harnesses if new gates are added.
+
+---
+
+## 4. Phase 3 - Brave Web Search Integration
+
+Status: **planned / not implemented**
+
+### Goal
+
+Let Shatrox answer current/web-search questions through the **Brave Search
+API** on the Pi, safely and with the same spoken-reply quality and offline
+fallback as the rest of the voice stack.
+
+### Locked constraints
+
+- Web search uses **Brave Search API only** (no LAN SearXNG, no headless
+  browser on the Pi).
+- API key lives on the Pi in `/etc/ai-chatbot/secrets.env` (`0600 root:root`).
+  The file currently contains the raw key **without** a `BRAVE_API_KEY=`
+  prefix; the loader must accept both raw-key and `BRAVE_API_KEY=...` formats.
+- Never print, log, or commit the key; `python/voice_metrics.py` already lists
+  `brave_api_key` as a secret field to redact.
+- Keep local/offline behavior as default; search is a feature-flagged tool
+  path, not an automatic dependency for normal chat/direct commands.
+- Existing locked decisions still apply: only shutdown requires spoken
+  confirmation, explore does not; "Hey Jarvis" wake phrase; English only.
+
+### Proposed flow
+
+```mermaid
+flowchart LR
+    U["User asks a current/web question"] --> R["Router: explicit search intent or LLM tool call"]
+    R --> F{"web_search.enabled and\nnetwork available?"}
+    F -->|no| L["Local LLM fallback / explain search unavailable"]
+    F -->|yes| K["Secret loader: /etc/ai-chatbot/secrets.env\nraw key or BRAVE_API_KEY=..."]
+    K --> B["Brave Search API request\nshort timeout + bounded results"]
+    B --> C["Sanitize/extract snippets\nuntrusted content = data only"]
+    C --> S["Local LLM summarizes in 1-2 spoken sentences\nattribute source naturally"]
+    S --> T["Existing TTS / follow-up pipeline"]
+    B -->|timeout/error/empty| E["Graceful spoken fallback; no fabricated citation"]
+```
+
+### Scope
+
+- Add a feature-flagged `[web_search]` config section (for example
+  `enabled`, `timeout`, `max_results`, `endpoint`; exact keys at
+  implementation).
+- Detect explicit search intent and/or add a scoped tool schema for web search;
+  avoid triggering external requests for ordinary chat.
+- Load the Brave key securely, send only the query text (no voice audio or
+  secrets), enforce timeout/response-size limits, and return clean result
+  snippets to the local model.
+- Format spoken answers without markdown/raw URLs (existing spoken-text
+  sanitizer), cite source naturally, and never execute actions based on
+  untrusted web content.
+- Handle offline/timeout/HTTP errors gracefully and preserve all Phase 1/2
+  direct-command and voice behavior.
+
+### Proposed gates (confirm before implementation)
+
+- Secret handling: tests for raw-key and `BRAVE_API_KEY=...` formats; key
+  never appears in stdout/stderr/logs/telemetry JSONL/git status; telemetry
+  redaction verified.
+- Mocked Brave API tests in CI for success, timeout, HTTP error, malformed/empty
+  results, and prompt-injection-style snippets; no live key required in CI.
+- Live Pi verification with a real Brave query: timeout p50/p95/max, success
+  count, spoken-answer rubric, and clean fallback when network/API fails.
+- Safety: search snippets cannot trigger motor/shutdown/volume tools; shutdown
+  confirmation unchanged; privacy review shows only query text leaves the Pi.
+- No regressions: full local tests, Pi `verify-robot.sh` (`FAIL=0`, no new
+  WARN), Phase 1 gate regressions, and a 60-minute soak under
+  `llama-server` load if the feature adds background/network activity or
+  memory use.
+- Rollback: `web_search.enabled = false` returns behavior to local-only chat.
+
+---
+
+## 5. Ordering, Dependencies, and Open Decisions
+
+- **Recommended order:** Phase 2 before Phase 3. Phase 3 is largely independent
+  and can be developed in parallel only if it does not regress Phase 1/2
+  acoustic gates and is feature-flagged off by default.
+- **Phase 3 depends on:** secure secret loader (already present on Pi but not
+  in repo), `requests` (already a dependency), and a bounded spoken-summary
+  prompt/path.
+- **Phase 2 open decisions to confirm before coding:**
+  1. Preferred software AEC approach compatible with the existing USB
+     audio/PyAudio stack and 4 GB Pi CPU budget.
+  2. Exact Phase 2 numeric targets for human WER/router accuracy and noisy
+     wake/stop sample counts.
+  3. Whether custom OpenWakeWord training is in Phase 2 or deferred.
+- **Phase 3 open decisions to confirm before coding:**
+  1. Exact trigger policy (explicit phrase only vs LLM tool-call fallback) and
+     whether search is enabled by default in the production template.
+  2. Spoken citation style (source name only vs name + domain) and result limit.
+  3. Whether a bounded result cache is allowed and its TTL.
+- **Separate hardware track:** the arm upgrade is documented in
+  [ARM_UPGRADE_PLAN.md](ARM_UPGRADE_PLAN.md) (planned/not implemented) and is
+  independent of these voice phases.
+
+---
+
+## 6. Related Documents
+
+- [VOICE_ARCHITECTURE.md](VOICE_ARCHITECTURE.md) - current Phase 1 runtime flows
+- [VOICE_PHASE0_BASELINE.md](VOICE_PHASE0_BASELINE.md) - measured baseline and
+  Phase 2 input / target origins
+- [VOICE_PHASE1_RESULTS.md](VOICE_PHASE1_RESULTS.md) - Phase 1 measurements and
+  evidence paths
+- [VOICE_PHASE1_GATE_CLOSURE.md](VOICE_PHASE1_GATE_CLOSURE.md) - gate rules and
+  closure runbook
+- [../tools/phase1-gates/README.md](../tools/phase1-gates/README.md) - reusable
+  regression harnesses
+- [../AGENTS.md](../AGENTS.md) - locked product decisions and project rules
