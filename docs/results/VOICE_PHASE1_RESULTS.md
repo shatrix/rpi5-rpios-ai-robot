@@ -161,6 +161,42 @@ Notes on 1E: the first two runs exposed emojis and appended closing questions fr
   - Streaming LLM+TTS: acoustic p50 **1487.64 ms**, p95 **1552.78 ms**.
   - p95 improvement **46.5%** (target >=25%; p50 improvement 22.2%); 0 TTS error trials in both modes -> **PASS**.
 
+### Stuck-listening / recording-watchdog hardening (2026-12-25)
+
+- **Incident observed on Pi:** wake word fired at 10:40:09, entered `listening` for
+  a wake-word recording, but no speech/VAD/max-time log followed; at 10:40:30
+  the watchdog logged `Recording stuck for 20.7s (source: wake_word) - forcing
+  cleanup`. The old watchdog only cleared `is_recording`/`recording_source`,
+  leaving `state=listening`, `qa-display LISTENING`, and `is_recording=false`;
+  K1 `START_RECORDING`/`STOP_RECORDING` were then ignored because stale
+  `LISTENING` was not an allowed start state. Restarting `ai-chatbot` restored
+  `wake_listening`.
+- **Fix:**
+  - Wake loop now enforces max recording time before Silero VAD every cycle
+    (so VAD errors/stalls cannot trap `LISTENING`); no-command/follow-up
+    timeout and max-time paths log/metric as before.
+  - Recording watchdog now polls every 2 s and fully recovers via
+    `_cleanup_recording()` when a recording exceeds
+    `max(15 s, recording_duration + 5 s)` or when `LISTENING`/`FOLLOW_UP`/
+    `WAKE_DETECTED` persists without active recording for 5 s. Recovery emits
+    `recording_watchdog_recovery`, `recording_discarded`, and
+    `turn_ended(outcome=discarded)`, clears QA/VAD/audio/turn fields, applies
+    2 s cooldown, and sets `wake_listening` (or `idle` when wake word disabled).
+  - `_cleanup_recording()` clears `recording_start_time`, `current_audio_file`,
+    `speech_started`, `last_speech_time`, and `wake_word_paused` in addition
+    to existing fields.
+  - K1 `START_RECORDING` accepts a stale `LISTENING` state without an active
+    recording to recover immediately.
+- **Validation:** 3 new unit tests cover full stuck-recording watchdog cleanup,
+  stale `LISTENING` without recording recovery, and K1 stale-state recovery;
+  full local suite **201 passed**; Ruff/`py_compile`/`git diff --check` passed;
+  privacy scan 0 hits. Deployed via `deploy-to-rpi.sh` + step 08, restarted
+  `ai-chatbot`, installed code confirmed (`BASE_STUCK_THRESHOLD`,
+  `recording_watchdog_recovery`), state `wake_listening`, all 8 services
+  active, `verify-robot.sh` **PASS=17 WARN=0 FAIL=0**. Manual audio-stall
+  reproduction on live hardware remains a user-facing check; recovery paths
+  are unit-tested and K1/watchdog code is deployed.
+
 ## 3. Formal Gate Status
 
 | Gate | Status |

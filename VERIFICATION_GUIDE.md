@@ -210,7 +210,7 @@ Expected after a voice interaction: `turn_started`, `recording_started`, `record
 
 ## Phase 1 Verification (Follow-up, Streaming, Cancellation, Async Actions)
 
-Automated local coverage lives in `tests/unit/test_phase1_voice.py` (`SentenceChunker`, `TTSStreamer` playback/cancel, follow-up schedule/timeout, K1 barge-in, SSE streaming, async motor ack). On the Pi:
+Automated local coverage lives in `tests/unit/test_phase1_voice.py` (`SentenceChunker`, `TTSStreamer` playback/cancel, follow-up schedule/timeout, K1 barge-in, stale-listening K1 recovery, recording-watchdog full cleanup/recovery, SSE streaming, async motor ack). On the Pi:
 
 ```bash
 # Confirm Phase 1 config is migrated and service is healthy
@@ -234,8 +234,9 @@ Hands-on checks:
 2. While the robot is speaking, press **K1** (or send `START_RECORDING` to `/run/ai-robot/ai-chatbot.sock`). TTS should stop immediately, no `aplay`/`piper` child processes should remain, and the robot should enter `listening` for a new K1 request. Release/stop recording as normal.
 3. Run a timed motor command (desk-safe: `turn_left` 90° at low power or check `get_status`/logs) and confirm the motor socket returns immediately with `"async": true`, `motion.json` shows the active action, and `stop` ends it immediately. The motor controller timer is generation-checked so a new command or obstacle avoidance supersedes older timers.
 4. Check logs for `Streaming LLM response into sentence-chunked TTS`, `Follow-up listening window`, `K1 interrupting active state`, and no leftover `aplay`/`piper` processes after cancellation.
+5. **Stuck listening / watchdog recovery:** if the robot is stuck in `listening` with no active recording, sending `START_RECORDING` (K1) must recover/start a new K1 turn. If an audio/VAD stall leaves a recording active past its limit, the watchdog must emit `WATCHDOG: ... forcing cleanup`, clear the `LISTENING...` indicator, return state to `wake_listening` (or `idle` if wake word disabled), and make wake/K1 responsive again. Either path emits `recording_watchdog_recovery` + `recording_discarded` + `turn_ended(outcome=discarded)` when called by the watchdog; max/no-speech paths log `Max recording time reached` or `No speech ... timeout`.
 
-Expected phase telemetry events: `follow_up_started`, `follow_up_timeout` or `follow_up_exit`, `llm_first_delta`, `tts_completed.first_audio_ms`, `tts_cancelled`, `turn_cancelled`. See `docs/results/VOICE_PHASE1_RESULTS.md` for measured Phase 1 results and evidence (all gates passed 2026-12-24, including human WER and phone acoustic calibration), `docs/VOICE_ARCHITECTURE.md` for Mermaid architecture/flow/deployment diagrams, `docs/results/VOICE_PHASE1_GATE_CLOSURE.md` for the gate-closure runbook, and `tools/phase1-gates/README.md` for the curated regression harnesses (useful after microphone/model/motor changes; not runtime code).
+Expected phase telemetry events: `follow_up_started`, `follow_up_timeout` or `follow_up_exit`, `llm_first_delta`, `tts_completed.first_audio_ms`, `tts_cancelled`, `turn_cancelled`, and on stuck-recording recovery `recording_watchdog_recovery`, `recording_discarded`, `turn_ended(outcome=discarded)`. See `docs/results/VOICE_PHASE1_RESULTS.md` for measured Phase 1 results and evidence (all gates passed 2026-12-24, including human WER and phone acoustic calibration), `docs/VOICE_ARCHITECTURE.md` for Mermaid architecture/flow/deployment diagrams, `docs/results/VOICE_PHASE1_GATE_CLOSURE.md` for the gate-closure runbook, and `tools/phase1-gates/README.md` for the curated regression harnesses (useful after microphone/model/motor changes; not runtime code).
 
 ---
 

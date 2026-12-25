@@ -3209,8 +3209,13 @@ class AIChatBot:
             self.silero_vad = None
             self.wake_detected_time = None
             self.vad_trigger_count = 0
+            self.last_speech_time = None
+            self.speech_started = False
+            self.recording_start_time = None
+            self.current_audio_file = None
             self._last_speech_mono = None
             self._listen_start_mono = None
+            self.wake_word_paused = False
         
         self.log(f"Recording cleanup: {reason}")
         self._metric_event("recording_discarded", reason=str(reason or "cleanup")[:120])
@@ -3340,6 +3345,21 @@ class AIChatBot:
                                 self.log(f"No speech {command_timeout:.1f}s after wake/follow-up - timeout")
                                 self._cleanup_recording(reason)
                                 continue
+
+                        # Hard wall-clock max enforced before VAD so a VAD error or
+                        # stall can never leave the robot stuck in LISTENING forever.
+                        if elapsed >= self.recording_duration:
+                            self.log(f"Max recording time reached ({elapsed:.1f}s)")
+                            silence_duration = time.time() - (self.last_speech_time or time.time())
+                            if self._last_speech_mono is not None:
+                                self._metric_event(
+                                    "speech_end",
+                                    speech_end_mono_ms=round(self._last_speech_mono * 1000.0, 3),
+                                    reason="max_recording",
+                                    silence_ms=round(silence_duration * 1000.0, 2),
+                                )
+                            self._stop_recording_safe()
+                            continue
                         
                         # Silero VAD-based end-of-speech detection
                         if self.silero_vad:
@@ -3373,7 +3393,7 @@ class AIChatBot:
                                 
                                 # Check silence threshold (only after speech started)
                                 silence_threshold = float(self.config['wake_word'].get('silence_threshold', 0.8))
-                                silence_duration = time.time() - self.last_speech_time
+                                silence_duration = time.time() - (self.last_speech_time or time.time())
                                 
                                 if self.speech_started and silence_duration >= silence_threshold:
                                     self.log(f"End of speech detected ({silence_duration:.1f}s silence)")
@@ -3384,23 +3404,8 @@ class AIChatBot:
                                             silence_ms=round(silence_duration * 1000.0, 2),
                                         )
                                     self._stop_recording_safe()
-                                elif elapsed >= self.recording_duration:
-                                    self.log(f"Max recording time reached ({elapsed:.1f}s)")
-                                    if self._last_speech_mono is not None:
-                                        self._metric_event(
-                                            "speech_end",
-                                            speech_end_mono_ms=round(self._last_speech_mono * 1000.0, 3),
-                                            reason="max_recording",
-                                            silence_ms=round(silence_duration * 1000.0, 2),
-                                        )
-                                    self._stop_recording_safe()
                             except Exception as e:
                                 self.log(f"VAD error: {e}", "ERROR")
-                        else:
-                            # Fallback: timer-based recording (no VAD)
-                            if elapsed >= self.recording_duration:
-                                self.log(f"Auto-stopping recording after {elapsed:.1f}s")
-                                self._stop_recording_safe()
                     
                     # Only do wake word detection if in WAKE_LISTENING state and not in cooldown
                     if self.state == State.WAKE_LISTENING and not self.wake_word_paused:
@@ -3463,8 +3468,9 @@ class AIChatBot:
                 self.ring_buffer.clear()
                 self.update_qa_display(clear=True)
                 self.wake_word_paused = False
-            # Manual trigger from K1 button (bypass wake word), or take over follow-up/wake recording
-            if (self.state in (State.IDLE, State.WAKE_LISTENING, State.FOLLOW_UP)
+            # Manual trigger from K1 button (bypass wake word), or take over follow-up/wake recording.
+            # Include stale LISTENING state without an active recording so K1 can recover it.
+            if (self.state in (State.IDLE, State.WAKE_LISTENING, State.FOLLOW_UP, State.LISTENING)
                     or self.is_recording or self.state in (State.TRANSCRIBING, State.ANSWERING, State.SPEAKING)):
                 self.start_recording()
         
@@ -3544,9 +3550,10 @@ class AIChatBot:
                 break
     
     def recording_watchdog(self):
-        """Background thread to detect and recover from stuck recording states"""
-        WATCHDOG_INTERVAL = 5  # Check every 5 seconds
-        STUCK_THRESHOLD = 20   # 20 seconds is definitely stuck (max recording is 10s)
+        """Background thread to detect and fully recover from stuck recording states"""
+        WATCHDOG_INTERVAL = 2  # Check every 2 seconds
+        BASE_STUCK_THRESHOLD = 15.0  # max(15s, max_recording + 5s)
+        INCONSISTENT_STATE_GRACE = 5.0
         
         # Wait for wake word loop to start (it sets wake_word_running = True)
         for _ in range(10):  # Max 5 seconds wait
@@ -3559,22 +3566,58 @@ class AIChatBot:
             return
         
         self.log("Recording watchdog started")
+        inconsistent_since = None
         
         while self.wake_word_running:
             time.sleep(WATCHDOG_INTERVAL)
-            
-            # Check if recording is stuck
+            if not self.wake_word_running:
+                break
+
+            now = time.time()
             with self.recording_lock:
-                if self.is_recording and self.recording_start_time:
-                    elapsed = time.time() - self.recording_start_time
-                    if elapsed > STUCK_THRESHOLD:
-                        self.log(f"WATCHDOG: Recording stuck for {elapsed:.1f}s (source: {self.recording_source}) - forcing cleanup", "ERROR")
-                        # Force clear recording state
-                        self.is_recording = False
-                        self.recording_source = None
+                is_recording = self.is_recording
+                recording_source = self.recording_source
+                recording_start = self.recording_start_time
+                recording_duration = float(self.recording_duration or 10.0)
+                state = self.state
+                elapsed = (now - recording_start) if (is_recording and recording_start) else 0.0
+            recovery_reason = None
+            recovery_elapsed = None
+            if is_recording and recording_start:
+                inconsistent_since = None
+                threshold = max(BASE_STUCK_THRESHOLD, recording_duration + 5.0)
+                if elapsed > threshold:
+                    recovery_reason = (
+                        f"Recording stuck for {elapsed:.1f}s (source: {recording_source})"
+                    )
+                    recovery_elapsed = elapsed
+            elif state in (State.LISTENING, State.WAKE_DETECTED, State.FOLLOW_UP):
+                if inconsistent_since is None:
+                    inconsistent_since = now
+                elif now - inconsistent_since >= INCONSISTENT_STATE_GRACE:
+                    recovery_reason = (
+                        f"Stuck in {state.value} state without active recording"
+                    )
+                    recovery_elapsed = now - inconsistent_since
+            else:
+                inconsistent_since = None
+
+            if recovery_reason:
+                self.log(f"WATCHDOG: {recovery_reason} - forcing cleanup", "ERROR")
+                self._metric_event(
+                    "recording_watchdog_recovery",
+                    reason=recovery_reason,
+                    source=recording_source or "unknown",
+                    state=state.value,
+                    elapsed_ms=round((recovery_elapsed or 0.0) * 1000.0, 2),
+                    was_recording=bool(is_recording),
+                )
+                self._cleanup_recording(recovery_reason)
+                inconsistent_since = None
+                continue
                         
             # Check if display is stuck showing listening indicator when not recording
-            if not self.is_recording and self.state not in (State.LISTENING, State.WAKE_DETECTED, State.TRANSCRIBING, State.ANSWERING, State.SPEAKING):
+            if not is_recording and state not in (State.LISTENING, State.WAKE_DETECTED, State.TRANSCRIBING, State.ANSWERING, State.SPEAKING):
                 try:
                     # Read display file and check if it shows listening
                     if os.path.exists(QA_DISPLAY_FILE):

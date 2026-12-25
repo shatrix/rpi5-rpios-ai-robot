@@ -101,13 +101,16 @@ stateDiagram-v2
     WAKE_DETECTED --> LISTENING: chime + VAD init
     LISTENING --> TRANSCRIBING: VAD silence / max time / K1 release
     FOLLOW_UP --> TRANSCRIBING: VAD speech end
-    FOLLOW_UP --> WAKE_LISTENING: 5 s timeout / exit phrase
+    FOLLOW_UP --> WAKE_LISTENING: 5 s timeout / exit phrase / watchdog cleanup
     FOLLOW_UP --> IDLE: exit phrase when wake word disabled
 
     WAKE_LISTENING --> FOLLOW_UP: timer after reply + 0.4 s
 
     TRANSCRIBING --> ANSWERING: transcription text
     TRANSCRIBING --> WAKE_LISTENING: empty ASR -> cooldown
+
+    LISTENING --> WAKE_LISTENING: no-command timeout / max time / watchdog cleanup
+    WAKE_DETECTED --> WAKE_LISTENING: watchdog cleanup
 
     ANSWERING --> SPEAKING: TTSStreamer started
     ANSWERING --> CAMERA: camera command
@@ -136,6 +139,16 @@ State notes:
   history, or state.
 - A follow-up turn is a new turn (`source=follow_up`), closed by
   `follow_up_timeout`, `follow_up_exit`, or a normal answer.
+- Wake-loop max-recording enforcement runs before Silero VAD every cycle, so a
+  VAD error or stall cannot leave the robot recording past
+  `max_recording_time` (10 s default). The recording watchdog (2 s poll)
+  independently recovers any recording stuck past max(15 s, configured max +
+  5 s) and any `LISTENING`/`FOLLOW_UP`/`WAKE_DETECTED` state held without an
+  active recording for 5 s: it discards the audio, ends the turn, clears
+  QA/VAD/audio/turn fields, applies a 2 s cooldown, and returns to
+  `WAKE_LISTENING` (or `IDLE` when wake word is disabled). K1
+  `START_RECORDING` also recovers a stale `LISTENING` state without active
+  recording.
 
 ## 3. Wake -> Reply -> Follow-Up Sequence
 
@@ -608,7 +621,10 @@ Cancellation adds `turn_cancelled`, `tts_cancelled` (when active),
 `llm_request_cancelled` or `answer_interrupted`, and `turn_cancel_completed`
 (with cancellation latency); follow-up adds `follow_up_started`,
 `follow_up_timeout`, `follow_up_exit`, `follow_up_skipped`; waiting audio adds
-`filler_started`/`filler_finished`. Pulse direct commands add
+`filler_started`/`filler_finished`. Stuck-recording recovery emits
+`recording_watchdog_recovery(reason, source, state, elapsed_ms,
+was_recording)`, `recording_discarded(reason)`, and
+`turn_ended(outcome=discarded)` with no raw audio/text fields. Pulse direct commands add
 `diagnostic_completed` (plus `route_selected`/`direct_command_completed` with
 `category=SYSTEM_DIAGNOSTICS`) and replace the LLM chain — no
 `llm_request_started`/`llm_first_delta` events occur. Suspected diagnostic

@@ -272,6 +272,114 @@ def test_k1_prepends_ring_buffer_pre_roll(chatbot_module, tmp_path, monkeypatch)
     bot._cleanup_recording("test done")
 
 
+def test_recording_watchdog_recovers_stuck_recording_fully(
+    chatbot_module, tmp_path, monkeypatch
+):
+    bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
+    bot.wake_word_running = True
+    bot._begin_turn("wake_word")
+    bot.state = chatbot_module.State.LISTENING
+    bot.is_recording = True
+    bot.recording_source = "wake_word"
+    bot.recording_start_time = time.time() - 30
+    bot.recording_duration = 10.0
+    bot.audio_buffer = [b"stuck-audio"]
+    bot.silero_vad = object()
+    bot.wake_detected_time = time.time() - 30
+    bot.speech_started = False
+    bot.last_speech_time = None
+    bot.current_audio_file = str(tmp_path / "stuck.wav")
+    bot.update_qa_display(listening=True)
+
+    events = []
+    monkeypatch.setattr(bot, "_metric_event", lambda event, **kw: events.append((event, kw)))
+    sleeps = {"n": 0}
+
+    def fake_sleep(_):
+        sleeps["n"] += 1
+        if sleeps["n"] >= 2:
+            bot.wake_word_running = False
+
+    monkeypatch.setattr(chatbot_module.time, "sleep", fake_sleep)
+    bot.recording_watchdog()
+
+    assert bot.state == chatbot_module.State.WAKE_LISTENING
+    assert bot.is_recording is False
+    assert bot.recording_source is None
+    assert bot.recording_start_time is None
+    assert bot.audio_buffer == []
+    assert bot.silero_vad is None
+    assert bot.wake_detected_time is None
+    assert bot.speech_started is False
+    assert bot.last_speech_time is None
+    assert bot.current_audio_file is None
+    assert bot._turn_active is False
+    assert any(
+        event == "recording_watchdog_recovery" and kw.get("was_recording") is True
+        for event, kw in events
+    )
+    assert any(event == "recording_discarded" for event, _ in events)
+    log_text = Path(chatbot_module.LOG_FILE).read_text(encoding="utf-8")
+    assert "WATCHDOG: Recording stuck" in log_text
+    assert "State: listening -> wake_listening" in log_text
+    assert "LISTENING" not in Path(chatbot_module.QA_DISPLAY_FILE).read_text(encoding="utf-8")
+
+
+def test_recording_watchdog_recovers_stale_listening_without_active_recording(
+    chatbot_module, tmp_path, monkeypatch
+):
+    bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
+    bot.wake_word_running = True
+    bot._begin_turn("wake_word")
+    bot.state = chatbot_module.State.LISTENING
+    bot.is_recording = False
+    bot.update_qa_display(listening=True)
+
+    events = []
+    monkeypatch.setattr(bot, "_metric_event", lambda event, **kw: events.append((event, kw)))
+    clock = {"t": 1000.0}
+    sleeps = {"n": 0}
+
+    def fake_time():
+        return clock["t"]
+
+    def fake_sleep(_):
+        clock["t"] += 3.0
+        sleeps["n"] += 1
+        if sleeps["n"] >= 4:
+            bot.wake_word_running = False
+
+    monkeypatch.setattr(chatbot_module.time, "time", fake_time)
+    monkeypatch.setattr(chatbot_module.time, "sleep", fake_sleep)
+    bot.recording_watchdog()
+
+    assert bot.state == chatbot_module.State.WAKE_LISTENING
+    assert bot._turn_active is False
+    assert any(
+        event == "recording_watchdog_recovery"
+        and kw.get("was_recording") is False
+        and kw.get("state") == "listening"
+        for event, kw in events
+    )
+    assert "LISTENING" not in Path(chatbot_module.QA_DISPLAY_FILE).read_text(encoding="utf-8")
+
+
+def test_k1_start_recording_recovers_stale_listening_state(
+    chatbot_module, tmp_path, monkeypatch
+):
+    bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
+    bot.state = chatbot_module.State.LISTENING
+    bot.is_recording = False
+    bot.wake_word_enabled = True
+
+    bot.handle_command("START_RECORDING")
+
+    assert bot.state == chatbot_module.State.LISTENING
+    assert bot.is_recording is True
+    assert bot.recording_source == "k1_button"
+    bot._cleanup_recording("test done")
+
+
 def test_llamacpp_streaming_sse_and_cancellation(chatbot_module, tmp_path, monkeypatch):
     bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
 

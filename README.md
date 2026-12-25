@@ -216,7 +216,8 @@ flowchart LR
 stateDiagram-v2
     [*] --> WAKE_LISTENING
     WAKE_LISTENING --> LISTENING: "Hey Jarvis" or K1
-    LISTENING --> TRANSCRIBING: end of speech
+    LISTENING --> TRANSCRIBING: end of speech / max time
+    LISTENING --> WAKE_LISTENING: no command timeout / watchdog cleanup
     TRANSCRIBING --> ANSWERING: VOSK text
     ANSWERING --> SPEAKING: direct reply or LLM reply -> Piper
     ANSWERING --> CAMERA: camera command
@@ -224,7 +225,7 @@ stateDiagram-v2
     CAMERA --> WAKE_LISTENING: camera error
     SPEAKING --> FOLLOW_UP: reply + 0.4 s (new turn, no wake word)
     FOLLOW_UP --> ANSWERING: follow-up speech
-    FOLLOW_UP --> WAKE_LISTENING: 5 s silence or exit phrase
+    FOLLOW_UP --> WAKE_LISTENING: 5 s timeout / exit phrase / watchdog cleanup
     SPEAKING --> LISTENING: K1 barge-in cancels turn
 ```
 
@@ -319,7 +320,7 @@ All runtime IPC lives under `/run/ai-robot` (`0755 root:root`, created by `/etc/
 
 | Command | Behavior |
 |---|---|
-| `START_RECORDING` | K1 push-to-talk start/barge-in; cancels active work and starts a new turn; during motion acts as immediate emergency stop returning `STOPPED` |
+| `START_RECORDING` | K1 push-to-talk start/barge-in; cancels active work and starts a new turn; also recovers stale `listening` state without an active recording; during motion acts as immediate emergency stop returning `STOPPED` |
 | `STOP_RECORDING` | Stop an active recording/listening turn |
 | `STOP_MOTION` | Emergency stop: cancel active turn/vision/explore, stop motors, return `OK` |
 | `EXPLORE` | Start explore mode when idle/wake-listening; returns `OK` or `BUSY: <state>` |
@@ -833,6 +834,18 @@ The Shatrox identity centers on **Rox the Rover Kid** and the complete `[Rox] + 
 ---
 
 ## Troubleshooting
+
+### Robot Stuck in Listening
+
+The recording watchdog (2 s poll) automatically clears stuck recordings/states and returns to `wake_listening`; K1 `START_RECORDING` also recovers a stale `listening` state without an active recording. To inspect:
+
+```bash
+cat /run/ai-robot/state.json
+sudo journalctl -u ai-chatbot -f | grep -E "WATCHDOG|Recording|State:"
+grep -E "recording_watchdog_recovery|recording_discarded" /var/log/robot-voice-metrics.jsonl
+```
+
+If it is still stuck, `sudo systemctl restart ai-chatbot` restores `wake_listening`.
 
 ### Display Not Working
 
