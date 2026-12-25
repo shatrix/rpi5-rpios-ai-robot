@@ -1,0 +1,18 @@
+[Unit]
+Description=Shatrox Remote API Service (Android companion)
+Documentation=https://github.com/shatrix/rpi5-rpios-ai-robot
+After=network.target ai-chatbot.service shatrox-motor-control.service
+Wants=ai-chatbot.service shatrox-motor-control.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/robot_api.py
+Restart=on-failure
+RestartSec=3
+User=root
+StandardOutput=journal
+StandardError=journal
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

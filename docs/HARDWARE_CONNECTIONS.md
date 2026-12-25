@@ -4,6 +4,14 @@ Complete hardware wiring reference for the RPi5 AI Robot project.
 
 ---
 
+> **Companion Android app:** no extra hardware is required. The phone connects
+> to the Pi over the existing local Wi-Fi/LAN using the HTTPS remote API on
+> port `8081` (`shatrox-api.service`), with discovery via mDNS `_shatrox._tcp`.
+> Pairing shows the QR code and 6-digit code on the existing 3.5" display and
+> uses the existing USB speaker for pairing announcements. See
+> [ANDROID_APP.md](ANDROID_APP.md) for the pairing, TLS, live MJPEG, and power
+> details.
+
 ## Quick Reference Summary
 
 | Component | Interface | Connection |

@@ -30,6 +30,7 @@ The repository includes a stateful installer, systemd services, hardware wiring 
 - [Capabilities](#capabilities)
 - [Architecture](#architecture)
 - [Controls and Voice Commands](#controls-and-voice-commands)
+- [Android Companion App and Remote API](#android-companion-app-and-remote-api)
 - [Setup and Deployment](#setup-and-deployment)
 - [Configuration](#configuration)
 - [Motor Control](#motor-control)
@@ -197,9 +198,17 @@ flowchart LR
     WEB["web_search.py<br/>Brave client + sanitizer"]
     REPEAT["repeat_command.py<br/>deterministic echo parser"]
     BRAVE["Brave Search API<br/>query text + count only"]
+    ANDROID["Android app<br/>Shatrox companion<br/>TLS pinning + live MJPEG"]
+    API["shatrox-api.service<br/>HTTPS REST/SSE/pairing/MJPEG"]
 
     FACE <-->|"state.json / motion.json"| BOT
     BTN -->|"ai-chatbot.sock"| BOT
+    ANDROID <-->|"pinned HTTPS LAN"| API
+    API -->|"chatbot socket + text/announce/power"| BOT
+    API -->|"motor socket"| MOTOR
+    API -->|"Pulse collectors"| PULSE
+    API -->|"camera lease + rpicam-vid"| CAM
+    API -->|"pairing overlay"| FACE
     BOT --> ASR
     BOT -->|"chat / scoped tools"| LLM
     BOT --> TTS
@@ -301,6 +310,7 @@ robustness remains planned in [docs/plans/VOICE_ROADMAP.md](docs/plans/VOICE_ROA
 | `shatrox-volume-monitor.service` | ALSA speaker volume watcher for the QML volume badge |
 | `shatrox-motor-control.service` | PCA9685 drive, 10 Hz dual-ultrasonic monitoring, avoidance, explore mode, motor socket |
 | `startup-sound.service` | Oneshot boot greeting and initial speaker volume |
+| `shatrox-api.service` | HTTPS remote API + mDNS discovery, TLS pairing/token revocation, SSE live updates, diagnostics proxy, MJPEG teleop stream, confirmed power actions |
 
 ### Runtime IPC and Paths
 
@@ -314,7 +324,11 @@ All runtime IPC lives under `/run/ai-robot` (`0755 root:root`, created by `/etc/
 | `/run/ai-robot/shatrox-motor-control.sock` | JSON motor control socket (root-owned, `0660`) |
 | `/run/ai-robot/camera/` | Captured camera frames (`0755`) |
 | `/run/ai-robot/recordings/` | Temporary WAV recordings (`0750`) |
+| `/run/ai-robot/pairing.json`, `pairing-qr.png` | Android pairing overlay state and QR code (`0600` while pairing) |
+| `/run/ai-robot/camera.*` lock/request files | Cross-process camera arbitration between live stream and still captures |
 | `/run/ai-robot/qa-display.txt`, `display.log`, `touch-trigger`, `photo-trigger`, `latest-photo.jpg`, `volume-status` | Legacy/QML file-polled state and triggers |
+
+Remote API secrets live outside `/run/ai-robot`: `/etc/ai-chatbot/api-tls/` (`cert.pem`, `key.pem`, `server_id`), `/etc/ai-chatbot/api.token` (bootstrap token), and `/etc/ai-chatbot/api_tokens.json` (hashed per-device paired phone tokens), all `0600 root:root` or `0700 root:root` directory.
 
 `python/robot_ipc.py` owns the shared JSON schemas, cross-process `flock` locking, `mkstemp` + `os.replace` atomic writes, and active-speech ownership arbitration.
 
@@ -329,6 +343,9 @@ All runtime IPC lives under `/run/ai-robot` (`0755 root:root`, created by `/etc/
 | `CAMERA_CAPTURE` | Capture + describe a camera frame when idle/wake-listening |
 | `STATUS` | Return JSON with `state`, `conversation_length`, `wake_word_enabled` |
 | `RESET` | Cancel vision navigation, clear conversation history and remembered web sources, return to idle/wake-listening |
+| `TEXT_QUERY: <text>` | Queue a typed assistant command through the normal router/TTS pipeline when idle/wake-listening; returns `QUEUED`, `BUSY: <state>`, `EMPTY`, or `TOO_LONG` |
+| `ANNOUNCE: <text>` | Queue a short system announcement through the existing Piper TTS path with wake word paused and no conversation history; used for pairing/power speech |
+| `POWER_PREP` | Quietly cancel active turn/TTS/vision/explore and stop motors before a confirmed shutdown/reboot; returns `OK` or `STOP_FAILED` |
 
 Motor socket JSON actions (`move_forward`, `move_backward`, `turn_left`, `turn_right`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`) are documented under [Socket API](#socket-api).
 
@@ -368,6 +385,68 @@ Logs use `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/run/ai-robot/d
 | Regular chat | `CHAT` (no category) | Local LLM chat without robot tools | "tell me a joke", "how does memory work?", "what is the capital of Egypt?" |
 
 Motion/vision commands are interruptible with `"stop"`, K1, double-clap (while moving), or `STOP_MOTION` on the chatbot socket. See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on tests and expected logs.
+
+---
+
+## Android Companion App and Remote API
+
+The repo includes a native Android companion app in `android/` (package
+`dev.shatrox.robot`, sideloaded only) and the robot-side
+`python/robot_api.py` HTTPS service installed as `shatrox-api.service` by
+setup step `08`. Full usage, API contracts, security, and build instructions
+are in [docs/ANDROID_APP.md](docs/ANDROID_APP.md); the approved design is in
+[docs/plans/ANDROID_APP_PLAN.md](docs/plans/ANDROID_APP_PLAN.md).
+
+<p align="center">
+  <img src="images/android/shatrox-android-feature-graphic.png" alt="Shatrox Android companion app" width="820">
+</p>
+
+<p align="center"><em>Shatrox Android companion app (demo-data campaign visual; more screenshots in <a href="docs/ANDROID_APP.md#screenshots">docs/ANDROID_APP.md</a>).</em></p>
+
+- **Discovery and pairing:** app discovers `_shatrox._tcp.local` via mDNS or
+  accepts manual address entry. The app starts a 120-second pairing window;
+  the robot screen shows a QR code, large 6-digit code, and safety
+  fingerprint, and the robot speaks:
+  `Pairing mode. Scan the QR code on my screen or enter the six digit code in the app.`
+  QR scanning pins the self-signed TLS certificate automatically; manual code
+  entry requires matching the safety fingerprint. On success the robot speaks
+  `Your phone is now paired.` and the app stores a Keystore-encrypted
+  per-device token (the Pi stores only its SHA-256 hash). Wrong codes are
+  attempt-limited, expiry speaks `Pairing timed out.`, lockout speaks
+  `Pairing failed.`. Settings has **Unpair this phone** (revokes the device
+  token) and **Forget robot locally**.
+- **Monitoring and control:** Monitor shows live state/Q&A, motion/obstacle,
+  service health, sensors, volume, warnings, and camera snapshots with
+  Capture & describe. Control provides persistent Emergency Stop, drive pad
+  with speed/duration/angle, explore and obstacle behavior, volume, typed
+  assistant commands (through `TEXT_QUERY`), listening start/stop, reset chat,
+  and an MJPEG live camera view while driving (`rpicam-vid` via camera lease
+  arbitration up to Low/Medium/High quality; preempts cleanly for still
+  captures/vision). Diagnostics runs read-only Pulse checks and full
+  diagnostic. Settings provides Test connection, appearance (System / Light /
+  Dark brand themes), live view defaults, haptics, and Robot power.
+- **Power:** shutdown/reboot requires a hold-to-confirm dialog and
+  `confirm: SHUTDOWN|REBOOT`; the robot stops motors, cancels active work,
+  speaks `Shutting down in 3 seconds.` / `Rebooting in 3 seconds.`, then
+  powers off or reboots.
+- **API:** `https://<robot-ip>:8081/api/v1/*` with endpoints for
+  `health`, `pair/request`, `pair`, `pair/self`, `info`, `live`, `events`
+  (SSE), `diagnostics`, `diagnostics/full`, `camera/latest`,
+  `camera/stream`, `control/{motion,stop,explore,obstacle-behavior,volume,camera,assistant,reset,listen}`,
+  and `system/power`. Every endpoint except health and pairing exchange
+  requires `Authorization: Bearer <token>`. Rollback: set
+  `[api] enabled = false` in `/etc/ai-chatbot/config.ini` and restart
+  `shatrox-api`; health remains available and other endpoints return 503.
+- **Local Android checks (local-only; CI workflow unchanged):**
+
+  ```bash
+  cd android
+  export ANDROID_HOME=/path/to/Android/Sdk
+  export ANDROID_SDK_ROOT="$ANDROID_HOME"
+  export JAVA_HOME=/path/to/jdk-21
+  ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+  adb install -r app/build/outputs/apk/debug/app-debug.apk
+  ```
 
 ---
 
@@ -591,6 +670,30 @@ Inspect telemetry:
 python3 /usr/local/bin/voice_metrics.py summarize /var/log/robot-voice-metrics.jsonl
 ```
 
+### Android Remote API (`[api]`)
+
+Configured under `[api]` (HTTPS only; trusted LAN only; TLS certificate/key,
+bootstrap token, and paired token hashes are generated once by step 08 and
+preserved on updates; set `enabled = false` for one-step rollback):
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `enabled` | `true` | Enable remote API; `false` returns 503 for non-health endpoints |
+| `host` / `port` | `0.0.0.0` / `8081` | HTTPS listen address/port (LAN only) |
+| `robot_name` | `Shatrox` | Name shown in discovery, pairing screen, and app |
+| `token_file` | `/etc/ai-chatbot/api.token` | Bootstrap Bearer token (`0600 root:root`) |
+| `tls_cert_file` / `tls_key_file` | `/etc/ai-chatbot/api-tls/{cert,key}.pem` | Self-signed TLS material (`0600 root:root`) |
+| `server_id_file` | `/etc/ai-chatbot/api-tls/server_id` | Stable robot identity for pairing/identity checks |
+| `token_store_file` | `/etc/ai-chatbot/api_tokens.json` | SHA-256 hashes of paired per-device tokens (`0600`) |
+| `pairing_ttl_seconds` | `120` | Pairing window lifetime (30-600) |
+| `pairing_max_attempts` | `5` | Wrong-code attempts before lockout (1-20) |
+| `pairing_rate_limit` / `pairing_rate_window_seconds` | `6` / `60` | Pairing request rate limit per window |
+| `stream_profile` | `medium` | Default MJPEG profile (`low`, `medium`, `high`) |
+
+See [docs/ANDROID_APP.md](docs/ANDROID_APP.md) for the pairing overlay JSON/QR
+format, full endpoint reference, camera stream profiles/preemption, and power
+sequence.
+
 ### Optional Motor Overrides
 
 `/etc/motor-control/config.ini` is optional; missing keys and file fall back to calibrated constants in `python/motor_controller.py`:
@@ -703,8 +806,14 @@ The suite covers unit, contract, privacy, and mocked end-to-end behavior:
 - LLM client encoding, tool-call parsing, backend dispatch, display state
 - Motor calibration, turn polarity, obstacle confirmation, avoidance modes, motion state
 - Buttons, display IPC schema, config/systemd/QML contracts, GPIO safety, and command-inventory/Mermaid-fence documentation closure
+- Remote HTTPS API, TLS material, pairing/QR/attempt limits/expiry/rate limits, hashed token storage/revocation, SSE live updates, multipart MJPEG framing, camera lease arbitration/preemption, confirmed power sequencing, typed assistant command path, and announcement speech ordering
 - RFC1918 IP scan, EXIF/GPS image scan, legacy `/tmp` path guard, setup-state shell test
 - Mocked E2E with a real local HTTP stub and real Unix sockets
+
+Android app checks are local-only (no CI workflow changes): run
+`./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug` and the
+instrumented `UiScreensTest` on a connected Android device from `android/` as
+documented in [docs/ANDROID_APP.md](docs/ANDROID_APP.md).
 
 ### CI
 
@@ -722,7 +831,7 @@ sudo bash scripts-helpers/verify-robot.sh                # Desk-safe: no motor m
 sudo bash scripts-helpers/verify-robot.sh --with-motion  # Floor-safe: brief pulse + stop
 ```
 
-Checks include active services, RAM headroom, boot error journal, `/run/ai-robot` IPC/sockets, state/motion JSON schemas, I2C PCA9685, GPIO consumers, camera capture, live llama-server health/SLA, tool-call JSON, vision, and optional motion transitions.
+Checks include active services (including `shatrox-api`), RAM headroom, boot error journal, `/run/ai-robot` IPC/sockets, state/motion JSON schemas, I2C PCA9685, GPIO consumers, camera capture, live llama-server health/SLA, tool-call JSON, vision, HTTPS API health/TLS material, and optional motion transitions. Live Android pairing/control/stream validation steps are in [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md#android-companion-app-and-remote-api-verification).
 
 ### Phase 0 Voice Baseline
 
@@ -822,9 +931,10 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 
 | Path | Contents |
 |------|----------|
-| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `web_search.py`, `repeat_command.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py` |
-| `qml/` | Tactile Amber robot face and display/touch/volume helpers |
-| `services/` | systemd units, `llama-server.service`, Ollama override drop-in |
+| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `web_search.py`, `repeat_command.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`, `robot_api.py`, `camera_lease.py` |
+| `android/` | Native Android companion app (Kotlin, Jetpack Compose, Material 3, TLS pinning, QR pairing, MJPEG live view, diagnostics, power, light/dark brand themes, Gradle wrapper, unit/instrumented tests) |
+| `qml/` | Tactile Amber robot face (including pairing overlay) and display/touch/volume helpers |
+| `services/` | systemd units (`llama-server`, `ai-chatbot`, `shatrox-api`, display/buttons/motor/monitors/sound), Ollama override drop-in |
 | `scripts/` | Setup steps `00`-`11` and state helper library |
 | `scripts-helpers/` | `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, `voice-bench`, `voice-bench-corpus.json`, `record-human-corpus`, deprecated `import-ollama-models.sh` |
 | `config/`, `configs/` | Default `ai-chatbot.ini`, logrotate config, tmpfiles config, `sysctl-ai-robot.conf` (`vm.swappiness = 10`) |
@@ -832,7 +942,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 | `tools/vision-nav-bench.py` | Reproducible nav capture/VLM latency and answer benchmark harness |
 | `brand/` | Visual identity: Rox mascot, Shatrox lockups, app icon, brand sheet, SIL OFL fonts, vector sources, build script, and usage rules |
 | `tests/` | Unit, contract, privacy, and mocked-E2E suites |
-| `docs/` | [Documentation Index](docs/README.md): current reference docs at top level (`HARDWARE_CONNECTIONS.md`, `VOICE_ARCHITECTURE.md`), plans/roadmaps in `plans/`, and baselines/results/validation records in `results/` |
+| `docs/` | [Documentation Index](docs/README.md): current reference docs at top level (`HARDWARE_CONNECTIONS.md`, `VOICE_ARCHITECTURE.md`, `ANDROID_APP.md`), plans/roadmaps in `plans/`, and baselines/results/validation records in `results/` |
 | `.github/workflows/ci.yml` | Continuous integration |
 | `VERIFICATION_GUIDE.md` | Hands-on verification tests and expected log patterns |
 
@@ -904,6 +1014,24 @@ gpioinfo -c gpiochip4
 sudo systemctl status shatrox-buttons shatrox-motor-control
 sudo journalctl -u shatrox-buttons -n 50 --no-pager
 ```
+
+### Android App or Remote API Not Working
+
+```bash
+sudo systemctl status shatrox-api
+sudo journalctl -u shatrox-api -n 100 --no-pager
+sudo stat -c '%a %U:%G %n' /etc/ai-chatbot/api.token /etc/ai-chatbot/api_tokens.json
+sudo ls -l /etc/ai-chatbot/api-tls
+curl -sk https://127.0.0.1:8081/api/v1/health
+```
+
+Use the manual address entry in the app if mDNS is blocked (phone and robot
+must be on the same LAN). If the app reports a certificate fingerprint
+mismatch, unpair and pair again from the robot screen. If pairing says the
+robot is busy, wait until the robot is idle. If live camera is paused or
+busy, the camera is being used by a snapshot or vision task; it resumes
+automatically. See [docs/ANDROID_APP.md](docs/ANDROID_APP.md) for full API
+rollback and streaming troubleshooting.
 
 ### Memory or Slow Responses
 

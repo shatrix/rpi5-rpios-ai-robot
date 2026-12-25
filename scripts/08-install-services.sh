@@ -54,7 +54,7 @@ echo "→ Installing Python dependencies..."
 apt install -y libgpiod-dev python3-libgpiod || apt install -y libgpiod-dev
 
 # Install Python packages
-pip3 install --break-system-packages requests "ollama>=0.6.0"
+pip3 install --break-system-packages requests "ollama>=0.6.0" "qrcode[pil]" zeroconf
 if ! python3 -c "import gpiod" 2>/dev/null; then
     pip3 install --break-system-packages "gpiod>=2.2.0"
 fi
@@ -67,6 +67,8 @@ smart_install 0644 "$SCRIPT_DIR/python/system_tools.py" /usr/local/bin/system_to
 smart_install 0644 "$SCRIPT_DIR/python/system_diagnostics.py" /usr/local/bin/system_diagnostics.py
 smart_install 0644 "$SCRIPT_DIR/python/web_search.py" /usr/local/bin/web_search.py
 smart_install 0644 "$SCRIPT_DIR/python/repeat_command.py" /usr/local/bin/repeat_command.py
+smart_install 0755 "$SCRIPT_DIR/python/robot_api.py" /usr/local/bin/robot_api.py
+smart_install 0644 "$SCRIPT_DIR/python/camera_lease.py" /usr/local/bin/camera_lease.py
 smart_install 0644 "$SCRIPT_DIR/python/filler_audio.py" /usr/local/bin/filler_audio.py
 smart_install 0644 "$SCRIPT_DIR/python/stop_control.py" /usr/local/bin/stop_control.py
 smart_install 0644 "$SCRIPT_DIR/python/voice_metrics.py" /usr/local/bin/voice_metrics.py
@@ -172,6 +174,23 @@ fi
 
 echo "✓ Configuration checked"
 
+# Generate the remote API token once (preserved across reinstalls/updates)
+echo "→ Preparing remote API token..."
+API_TOKEN_FILE="/etc/ai-chatbot/api.token"
+if [ ! -s "$API_TOKEN_FILE" ]; then
+    python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$API_TOKEN_FILE"
+    echo "  ✓ Generated API token at $API_TOKEN_FILE"
+else
+    echo "  ⊘ Existing API token preserved"
+fi
+chmod 600 "$API_TOKEN_FILE"
+chown root:root "$API_TOKEN_FILE" 2>/dev/null || true
+
+# Generate TLS certificate/key, server ID, and paired token store (preserved)
+echo "→ Preparing remote API TLS material and token store..."
+/usr/bin/python3 /usr/local/bin/robot_api.py --init --config /etc/ai-chatbot/config.ini >/dev/null
+echo "✓ API TLS material and token store ready"
+
 # Install systemd service files
 echo "→ Installing systemd service units..."
 smart_install 644 "${SCRIPT_DIR}/services/llama-server.service" /etc/systemd/system/llama-server.service
@@ -182,6 +201,7 @@ smart_install 644 "${SCRIPT_DIR}/services/shatrox-touch-monitor.service" /etc/sy
 smart_install 644 "${SCRIPT_DIR}/services/shatrox-volume-monitor.service" /etc/systemd/system/shatrox-volume-monitor.service
 smart_install 644 "${SCRIPT_DIR}/services/startup-sound.service" /etc/systemd/system/startup-sound.service
 smart_install 644 "${SCRIPT_DIR}/services/shatrox-motor-control.service" /etc/systemd/system/shatrox-motor-control.service
+smart_install 644 "${SCRIPT_DIR}/services/shatrox-api.service" /etc/systemd/system/shatrox-api.service
 
 # Install Ollama systemd drop-in (used when backend = ollama)
 if [ -f "${SCRIPT_DIR}/services/ollama-override.conf" ]; then
@@ -220,6 +240,7 @@ systemctl enable shatrox-touch-monitor.service
 systemctl enable shatrox-volume-monitor.service
 systemctl enable startup-sound.service
 systemctl enable shatrox-motor-control.service
+systemctl enable shatrox-api.service
 
 echo "✓ Services enabled"
 
@@ -272,6 +293,7 @@ echo "    - shatrox-display.service (QML robot face)"
 echo "    - shatrox-touch-monitor.service (Touch detection)"
 echo "    - shatrox-volume-monitor.service (Volume display)"
 echo "    - shatrox-motor-control.service (Motor control with obstacle detection)"
+echo "    - shatrox-api.service (Remote HTTP API for Android companion)"
 echo ""
 echo "  All services enabled to start on boot"
 echo ""

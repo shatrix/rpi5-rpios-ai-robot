@@ -137,6 +137,21 @@ except ImportError:
 
 import robot_ipc
 
+# Cross-process camera arbitration for still captures and MJPEG teleop stream
+try:
+    from camera_lease import camera_capture_slot
+except ImportError:
+    camera_capture_slot = None
+
+
+def _camera_capture_context(timeout=8.0, wait_for_stream=6.0):
+    """Return a camera capture lease context (no-op if module unavailable)."""
+    if camera_capture_slot is None:
+        from contextlib import nullcontext
+        return nullcontext(True)
+    return camera_capture_slot(timeout=timeout, wait_for_stream=wait_for_stream)
+
+
 # Structured, privacy-aware voice telemetry (no behavior change when disabled)
 try:
     from voice_metrics import VoiceMetrics, DEFAULT_EVENTS_FILE
@@ -263,6 +278,10 @@ class AIChatBot:
         self._processing_lock = threading.Lock()
         self._processing_thread = None
         self.explore_active = False
+        self._announce_lock = threading.Lock()
+        self._announce_queue = deque()
+        self._announce_running = False
+        self._announce_thread = None
 
         # Always-listening stop controls for moving/exploring robot
         stop_cfg = self.config['stop_control'] if self.config.has_section('stop_control') else {}
@@ -3042,15 +3061,18 @@ class AIChatBot:
         try:
             # Capture image at vision_resolution (fast VLM prefill & fits 400x300 display)
             cam_w, cam_h = self.get_vision_resolution()
-            subprocess.run([
-                camera_cmd,
-                '-o', image_path,
-                '-t', '350',
-                '--width', cam_w,
-                '--height', cam_h,
-                '--rotation', '180',  # Rotate 180° for upside-down camera
-                '--nopreview'
-            ], timeout=10, check=True)
+            with _camera_capture_context(timeout=8.0, wait_for_stream=6.0) as camera_ok:
+                if not camera_ok:
+                    raise RuntimeError("Camera is busy")
+                subprocess.run([
+                    camera_cmd,
+                    '-o', image_path,
+                    '-t', '350',
+                    '--width', cam_w,
+                    '--height', cam_h,
+                    '--rotation', '180',  # Rotate 180° for upside-down camera
+                    '--nopreview'
+                ], timeout=10, check=True)
             
             self.log(f"Captured image: {image_path}")
         
@@ -3481,8 +3503,117 @@ class AIChatBot:
             import traceback
             self.log(traceback.format_exc(), "ERROR")
     
+    def _queue_announcement(self, text):
+        """Queue a short system announcement through the standard TTS path."""
+        text = " ".join(str(text or "").split()).strip()
+        if not text:
+            return "EMPTY"
+        if len(text) > 300:
+            text = text[:300]
+        with self._announce_lock:
+            if len(self._announce_queue) >= 4:
+                return "BUSY"
+            self._announce_queue.append(text)
+            if not self._announce_running:
+                self._announce_running = True
+                worker = threading.Thread(
+                    target=self._announce_worker, daemon=True, name="SystemAnnounceWorker"
+                )
+                worker.start()
+                self._announce_thread = worker
+        return "QUEUED"
+
+    def _announce_worker(self):
+        while True:
+            with self._announce_lock:
+                if not self._announce_queue:
+                    self._announce_running = False
+                    self._announce_thread = None
+                    return
+                text = self._announce_queue.popleft()
+            try:
+                with self._processing_lock:
+                    self.speak_answer(text, allow_follow_up=False)
+            except Exception as e:
+                self.log(f"System announcement failed: {type(e).__name__}", "WARN")
+
+    def _power_prep(self):
+        """Quietly cancel active work and stop motors before shutdown/reboot."""
+        self.log("POWER_PREP received")
+        try:
+            self._cancel_current_turn("power_prep")
+        except Exception:
+            pass
+        self.explore_active = False
+        try:
+            self.cancel_vision_navigation(wait=False)
+        except Exception:
+            pass
+        stop_ok = False
+        try:
+            from system_tools import motor_stop
+            result = motor_stop()
+            stop_ok = str(result).startswith("Motors stopped")
+            if stop_ok:
+                robot_ipc.update_motion_state("stopped", force=True, motion_file=MOTION_STATE_FILE)
+        except Exception as e:
+            self.log(f"POWER_PREP motor stop error: {e}", "ERROR")
+        if self.is_recording:
+            try:
+                self._cleanup_recording("Power action")
+            except Exception:
+                pass
+        try:
+            self.update_qa_display(clear=True)
+            self._return_to_idle_state()
+        except Exception:
+            pass
+        self._reset_stop_listener()
+        return "OK" if stop_ok else "STOP_FAILED"
+
+    def _start_text_query(self, text):
+        """Queue a typed assistant command through the normal router/TTS pipeline."""
+        if not text:
+            return "EMPTY"
+        if len(text) > 500:
+            return "TOO_LONG"
+        if self.state not in (State.IDLE, State.WAKE_LISTENING):
+            return f"BUSY: {self.state.value}"
+        self._cancel_follow_up_timer()
+        self.set_state(State.TRANSCRIBING)
+        self.update_display("transcribing", text[:120])
+        self.log(f"TEXT_QUERY accepted (chars={len(text)})")
+
+        def _worker():
+            with self._processing_lock:
+                try:
+                    self.answer_question(text)
+                except Exception as e:
+                    self.log(f"Text query worker error: {e}", "ERROR")
+                    self.trigger_display_event("confused")
+                    self._return_to_idle_state()
+
+        worker = threading.Thread(target=_worker, daemon=True, name="TextQueryWorker")
+        self._processing_thread = worker
+        worker.start()
+        return "QUEUED"
+
     def handle_command(self, command):
         """Handle incoming socket commands"""
+        if isinstance(command, str) and command.startswith("TEXT_QUERY:"):
+            text = " ".join(command[len("TEXT_QUERY:"):].split()).strip()
+            self.log(f"Received command: TEXT_QUERY (chars={len(text)})")
+            return self._start_text_query(text)
+
+        if isinstance(command, str) and command.startswith("ANNOUNCE:"):
+            text = command[len("ANNOUNCE:"):].strip()
+            self.log(f"Received command: ANNOUNCE (chars={len(text)})")
+            return self._queue_announcement(text)
+
+        if command == "POWER_PREP":
+            self.log("Received command: POWER_PREP")
+            return self._power_prep()
+
         self.log(f"Received command: {command}")
         
         if command == "START_RECORDING":
@@ -3544,7 +3675,7 @@ class AIChatBot:
     def socket_handler(self, conn):
         """Handle socket client connection"""
         try:
-            data = conn.recv(1024).decode('utf-8').strip()
+            data = conn.recv(4096).decode('utf-8').strip()
             if data:
                 response = self.handle_command(data)
                 conn.sendall((response or "OK").encode('utf-8'))

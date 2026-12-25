@@ -1,0 +1,1131 @@
+package dev.shatrox.robot.ui
+
+import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dev.shatrox.robot.data.ActionResponse
+import dev.shatrox.robot.data.ApiResult
+import dev.shatrox.robot.data.AppSettings
+import dev.shatrox.robot.data.ConnectionTestResult
+import dev.shatrox.robot.data.DiagnosticsResponse
+import dev.shatrox.robot.data.DiscoveredRobot
+import dev.shatrox.robot.data.LiveResponse
+import dev.shatrox.robot.data.MdnsDiscovery
+import dev.shatrox.robot.data.MotionRequest
+import dev.shatrox.robot.data.PairingQr
+import dev.shatrox.robot.data.RobotCandidate
+import dev.shatrox.robot.data.RobotInfo
+import dev.shatrox.robot.data.RobotPreferences
+import dev.shatrox.robot.data.RobotProfile
+import dev.shatrox.robot.data.RobotRepository
+import dev.shatrox.robot.data.safetyCodeForFingerprint
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+import kotlin.math.max
+
+enum class PairingPhase {
+    IDLE,
+    PROBING,
+    REQUESTING,
+    WAITING,
+    COMPLETING,
+    SUCCESS,
+    ERROR,
+}
+
+data class PairingUiState(
+    val phase: PairingPhase = PairingPhase.IDLE,
+    val candidate: RobotCandidate? = null,
+    val manualHost: String = "",
+    val manualPort: String = "8081",
+    val robotName: String = "",
+    val safetyCode: String = "",
+    val code: String = "",
+    val remainingSeconds: Int = 0,
+    val fingerprintConfirmed: Boolean = false,
+    val error: String? = null,
+    val message: String? = null,
+)
+
+enum class LiveStreamStatus {
+    IDLE,
+    CONNECTING,
+    STREAMING,
+    PAUSED,
+    ERROR,
+}
+
+data class LiveStreamUi(
+    val status: LiveStreamStatus = LiveStreamStatus.IDLE,
+    val error: String? = null,
+    val frame: ImageBitmap? = null,
+    val quality: String = "medium",
+)
+
+data class RobotUiState(
+    val settingsLoaded: Boolean = false,
+    val profile: RobotProfile = RobotProfile(),
+    val preferences: RobotPreferences = RobotPreferences(),
+    val discoveredRobots: List<DiscoveredRobot> = emptyList(),
+    val discoveryRunning: Boolean = false,
+    val discoveryError: String? = null,
+    val pairing: PairingUiState = PairingUiState(),
+    val live: LiveResponse? = null,
+    val liveError: String? = null,
+    val liveLoading: Boolean = false,
+    val lastUpdated: Long? = null,
+    val info: RobotInfo? = null,
+    val diagnostics: DiagnosticsResponse? = null,
+    val diagnosticsLoading: Boolean = false,
+    val diagnosticsError: String? = null,
+    val photo: ImageBitmap? = null,
+    val photoError: String? = null,
+    val photoBusy: Boolean = false,
+    val actionBusy: Boolean = false,
+    val connectionTest: ConnectionTestResult? = null,
+    val testingConnection: Boolean = false,
+    val liveStream: LiveStreamUi = LiveStreamUi(),
+)
+
+sealed interface UiEvent {
+    data class Message(val text: String) : UiEvent
+}
+
+class RobotViewModel(
+    private val repository: RobotRepository,
+    private val discovery: MdnsDiscovery,
+    private val deviceName: String,
+) : ViewModel() {
+    private val _uiState = MutableStateFlow(RobotUiState())
+    val uiState: StateFlow<RobotUiState> = _uiState.asStateFlow()
+
+    private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 16)
+    val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+
+    private val liveMutex = Mutex()
+    private val photoMutex = Mutex()
+    private val diagnosticsMutex = Mutex()
+    private var liveJob: Job? = null
+    private var discoveryJob: Job? = null
+    private var pairingCountdownJob: Job? = null
+    private var liveStreamJob: Job? = null
+    private var lastPhotoKey: Pair<String, Long?>? = null
+    private var lastProfileKey: String? = null
+    private val pendingDeviceId: String = UUID.randomUUID().toString()
+
+    init {
+        viewModelScope.launch {
+            repository.settings.collect { appSettings ->
+                handleSettings(appSettings)
+            }
+        }
+    }
+
+    private fun emitMessage(message: String) {
+        if (message.isNotBlank()) {
+            _events.tryEmit(UiEvent.Message(message))
+        }
+    }
+
+    private fun handleSettings(settings: AppSettings) {
+        val profileKey = listOf(
+            settings.profile.host,
+            settings.profile.port,
+            settings.profile.serverId,
+            settings.profile.certificateFingerprint,
+            settings.profile.deviceToken,
+            settings.profile.deviceId,
+        ).joinToString("|")
+        _uiState.update {
+            it.copy(
+                settingsLoaded = true,
+                profile = settings.profile,
+                preferences = settings.preferences,
+            )
+        }
+        if (profileKey != lastProfileKey) {
+            lastProfileKey = profileKey
+            onProfileChanged(settings.profile)
+        }
+    }
+
+    private fun onProfileChanged(profile: RobotProfile) {
+        liveJob?.cancel()
+        liveJob = null
+        stopLiveStream(resetFrame = true)
+        lastPhotoKey = null
+        _uiState.update {
+            it.copy(
+                live = null,
+                liveError = null,
+                liveLoading = false,
+                lastUpdated = null,
+                info = null,
+                diagnostics = null,
+                diagnosticsError = null,
+                diagnosticsLoading = false,
+                photo = null,
+                photoError = null,
+                photoBusy = false,
+                connectionTest = null,
+            )
+        }
+        if (!profile.configured) return
+        stopDiscovery()
+        liveJob = viewModelScope.launch {
+            while (isActive) {
+                try {
+                    repository.liveEvents(profile).collect { live ->
+                        applyLive(profile, live)
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    // Fall back to REST polling below when SSE is unavailable.
+                }
+                if (!isActive) break
+                val pollStart = System.currentTimeMillis()
+                while (isActive && System.currentTimeMillis() - pollStart < 20_000L) {
+                    refreshLiveInternal(profile, silent = true)
+                    delay(1500L)
+                }
+                delay(1000L)
+            }
+        }
+        viewModelScope.launch { refreshInfo(profile) }
+        viewModelScope.launch { refreshDiagnosticsInternal(profile) }
+    }
+
+    private suspend fun refreshInfo(profile: RobotProfile) {
+        when (val result = repository.info(profile)) {
+            is ApiResult.Success -> _uiState.update { it.copy(info = result.data) }
+            is ApiResult.Failure -> Unit
+        }
+    }
+
+    private fun applyLive(profile: RobotProfile, live: LiveResponse) {
+        _uiState.update {
+            it.copy(
+                live = live,
+                liveError = null,
+                liveLoading = false,
+                lastUpdated = System.currentTimeMillis(),
+            )
+        }
+        if (live.camera.available) {
+            val key = live.camera.mtime.toString() to live.camera.size
+            if (key != lastPhotoKey) {
+                lastPhotoKey = key
+                viewModelScope.launch { refreshPhotoInternal(profile, force = true) }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Discovery and pairing
+    // ------------------------------------------------------------------
+    fun startDiscovery() {
+        if (_uiState.value.profile.configured) return
+        if (discoveryJob?.isActive == true) return
+        _uiState.update {
+            it.copy(discoveryRunning = true, discoveryError = null)
+        }
+        discoveryJob = viewModelScope.launch {
+            try {
+                discovery.discover().collect { robots ->
+                    _uiState.update { it.copy(discoveredRobots = robots) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _uiState.update {
+                    it.copy(discoveryError = error.message ?: "Robot discovery failed.")
+                }
+            } finally {
+                _uiState.update { it.copy(discoveryRunning = false) }
+            }
+        }
+    }
+
+    fun stopDiscovery() {
+        discoveryJob?.cancel()
+        discoveryJob = null
+        _uiState.update { it.copy(discoveryRunning = false) }
+    }
+
+    fun refreshDiscovery() {
+        stopDiscovery()
+        startDiscovery()
+    }
+
+    private fun stopPairingCountdown() {
+        pairingCountdownJob?.cancel()
+        pairingCountdownJob = null
+    }
+
+    private fun resetPairing() {
+        stopPairingCountdown()
+        _uiState.update { it.copy(pairing = PairingUiState()) }
+    }
+
+    fun clearPairingError() {
+        _uiState.update { state ->
+            state.copy(pairing = state.pairing.copy(error = null, message = null))
+        }
+    }
+
+    fun cancelPairing() {
+        resetPairing()
+    }
+
+    private fun startPairingCountdown(seconds: Int) {
+        stopPairingCountdown()
+        _uiState.update { state ->
+            state.copy(pairing = state.pairing.copy(remainingSeconds = seconds))
+        }
+        pairingCountdownJob = viewModelScope.launch {
+            var remaining = seconds
+            while (remoteActive() && remaining > 0) {
+                delay(1000L)
+                remaining = max(0, remaining - 1)
+                _uiState.update { state ->
+                    if (!remoteActive()) state else state.copy(
+                        pairing = state.pairing.copy(remainingSeconds = remaining)
+                    )
+                }
+            }
+            if (remoteActive() && remaining == 0) {
+                _uiState.update { state ->
+                    state.copy(
+                        pairing = state.pairing.copy(
+                            phase = PairingPhase.ERROR,
+                            error = "Pairing timed out. Start pairing again.",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun remoteActive(): Boolean =
+        _uiState.value.pairing.phase == PairingPhase.WAITING ||
+            _uiState.value.pairing.phase == PairingPhase.COMPLETING
+
+    fun startPairingWithDiscoveredRobot(robot: DiscoveredRobot) {
+        if (_uiState.value.pairing.phase == PairingPhase.PROBING ||
+            _uiState.value.pairing.phase == PairingPhase.REQUESTING ||
+            _uiState.value.pairing.phase == PairingPhase.COMPLETING
+        ) {
+            return
+        }
+        stopPairingCountdown()
+        val candidate = RobotCandidate(
+            host = robot.host,
+            port = robot.port,
+            robotName = robot.robotName,
+            serverId = robot.serverId,
+            fingerprint = robot.fingerprint,
+        )
+        _uiState.update {
+            it.copy(
+                pairing = PairingUiState(
+                    phase = PairingPhase.REQUESTING,
+                    candidate = candidate,
+                    robotName = robot.robotName,
+                    safetyCode = robot.safetyCode,
+                    manualHost = robot.host,
+                    manualPort = robot.port.toString(),
+                )
+            )
+        }
+        viewModelScope.launch {
+            when (val result = repository.requestPairing(candidate, deviceName)) {
+                is ApiResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            pairing = it.pairing.copy(
+                                phase = PairingPhase.ERROR,
+                                error = result.message,
+                            )
+                        )
+                    }
+                }
+                is ApiResult.Success -> {
+                    val response = result.data
+                    val responseFingerprint = response.fingerprint
+                        .takeIf { it.isNotBlank() }
+                        ?.let { dev.shatrox.robot.data.CertificatePinning.normalizeFingerprint(it) }
+                    if (responseFingerprint != null &&
+                        responseFingerprint != candidate.fingerprint
+                    ) {
+                        _uiState.update {
+                            it.copy(
+                                pairing = it.pairing.copy(
+                                    phase = PairingPhase.ERROR,
+                                    error = "Robot certificate did not match discovery. Start again.",
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+                    val updated = candidate.copy(
+                        robotName = response.robotName.ifBlank { candidate.robotName },
+                        serverId = response.serverId.ifBlank { candidate.serverId },
+                    )
+                    _uiState.update {
+                        it.copy(
+                            pairing = it.pairing.copy(
+                                phase = PairingPhase.WAITING,
+                                candidate = updated,
+                                robotName = updated.robotName,
+                                safetyCode = response.safetyCode.ifBlank { updated.safetyCode },
+                                code = "",
+                                fingerprintConfirmed = false,
+                                error = null,
+                            )
+                        )
+                    }
+                    startPairingCountdown(response.expiresInSeconds)
+                }
+            }
+        }
+    }
+
+    fun startManualPairing(hostInput: String, portInput: String) {
+        val host = hostInput.trim().trim('[', ']')
+        val port = portInput.trim().toIntOrNull()
+        if (host.isBlank()) {
+            emitMessage("Enter the robot address or hostname.")
+            return
+        }
+        if (port == null || port !in 1..65535) {
+            emitMessage("Enter a valid port (default 8081).")
+            return
+        }
+        if (_uiState.value.pairing.phase == PairingPhase.PROBING ||
+            _uiState.value.pairing.phase == PairingPhase.REQUESTING ||
+            _uiState.value.pairing.phase == PairingPhase.COMPLETING
+        ) {
+            return
+        }
+        stopPairingCountdown()
+        _uiState.update {
+            it.copy(
+                pairing = PairingUiState(
+                    phase = PairingPhase.PROBING,
+                    manualHost = host,
+                    manualPort = port.toString(),
+                    robotName = "Shatrox",
+                )
+            )
+        }
+        viewModelScope.launch {
+            val probe = repository.probeCertificate(host, port)
+            if (probe is ApiResult.Failure) {
+                _uiState.update {
+                    it.copy(
+                        pairing = it.pairing.copy(
+                            phase = PairingPhase.ERROR,
+                            error = probe.message,
+                        )
+                    )
+                }
+                return@launch
+            }
+            val probed = (probe as ApiResult.Success).data
+            val candidate = RobotCandidate(
+                host = host,
+                port = port,
+                robotName = "Shatrox",
+                serverId = "",
+                fingerprint = probed.fingerprint,
+            )
+            _uiState.update {
+                it.copy(
+                    pairing = it.pairing.copy(
+                        phase = PairingPhase.REQUESTING,
+                        candidate = candidate,
+                        safetyCode = probed.safetyCode,
+                    )
+                )
+            }
+            when (val result = repository.requestPairing(candidate, deviceName)) {
+                is ApiResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            pairing = it.pairing.copy(
+                                phase = PairingPhase.ERROR,
+                                error = result.message,
+                            )
+                        )
+                    }
+                }
+                is ApiResult.Success -> {
+                    val response = result.data
+                    val responseFingerprint = response.fingerprint
+                        .takeIf { it.isNotBlank() }
+                        ?.let { dev.shatrox.robot.data.CertificatePinning.normalizeFingerprint(it) }
+                    if (responseFingerprint != null && responseFingerprint != probed.fingerprint) {
+                        _uiState.update {
+                            it.copy(
+                                pairing = it.pairing.copy(
+                                    phase = PairingPhase.ERROR,
+                                    error = "Robot certificate changed. Start pairing again.",
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+                    val updated = candidate.copy(
+                        robotName = response.robotName.ifBlank { "Shatrox" },
+                        serverId = response.serverId.ifBlank { "" },
+                    )
+                    _uiState.update {
+                        it.copy(
+                            pairing = it.pairing.copy(
+                                phase = PairingPhase.WAITING,
+                                candidate = updated,
+                                robotName = updated.robotName,
+                                safetyCode = probed.safetyCode,
+                                code = "",
+                                fingerprintConfirmed = false,
+                                error = null,
+                            )
+                        )
+                    }
+                    startPairingCountdown(response.expiresInSeconds)
+                }
+            }
+        }
+    }
+
+    fun updatePairingCode(value: String) {
+        val digits = value.filter { it.isDigit() }.take(6)
+        _uiState.update {
+            it.copy(pairing = it.pairing.copy(code = digits, error = null))
+        }
+    }
+
+    fun setFingerprintConfirmed(confirmed: Boolean) {
+        _uiState.update {
+            it.copy(pairing = it.pairing.copy(fingerprintConfirmed = confirmed))
+        }
+    }
+
+    fun submitManualPairing() {
+        val pairing = _uiState.value.pairing
+        val candidate = pairing.candidate
+        if (pairing.phase != PairingPhase.WAITING || candidate == null) {
+            emitMessage("Start pairing first.")
+            return
+        }
+        val code = pairing.code.trim()
+        if (code.length != 6 || !code.all { it.isDigit() }) {
+            emitMessage("Enter the six digit code shown on the robot screen.")
+            return
+        }
+        if (!pairing.fingerprintConfirmed) {
+            emitMessage("Confirm that the fingerprint matches the robot screen first.")
+            return
+        }
+        completePairing(candidate, code)
+    }
+
+    fun handleQrScanned(raw: String) {
+        val payload = PairingQr.parse(raw)
+        if (payload == null) {
+            _uiState.update {
+                it.copy(
+                    pairing = it.pairing.copy(
+                        error = "That QR code is not a Shatrox pairing code.",
+                    )
+                )
+            }
+            return
+        }
+        val pairing = _uiState.value.pairing
+        if (pairing.phase != PairingPhase.WAITING || pairing.candidate == null) {
+            _uiState.update {
+                it.copy(
+                    pairing = it.pairing.copy(
+                        error = "Start pairing from the app first, then scan the robot screen.",
+                    )
+                )
+            }
+            return
+        }
+        val candidate = pairing.candidate
+        if (payload.fingerprint != candidate.fingerprint) {
+            _uiState.update {
+                it.copy(
+                    pairing = it.pairing.copy(
+                        error = "QR certificate fingerprint does not match this robot.",
+                    )
+                )
+            }
+            return
+        }
+        if (candidate.serverId.isNotBlank() && payload.serverId.isNotBlank() &&
+            candidate.serverId != payload.serverId
+        ) {
+            _uiState.update {
+                it.copy(
+                    pairing = it.pairing.copy(
+                        error = "QR robot identity does not match this robot.",
+                    )
+                )
+            }
+            return
+        }
+        val updated = candidate.copy(
+            host = payload.host,
+            port = payload.port,
+            robotName = payload.robotName.ifBlank { candidate.robotName },
+            serverId = payload.serverId.ifBlank { candidate.serverId },
+            fingerprint = payload.fingerprint,
+        )
+        _uiState.update {
+            it.copy(
+                pairing = it.pairing.copy(
+                    candidate = updated,
+                    robotName = updated.robotName,
+                    safetyCode = safetyCodeForFingerprint(updated.fingerprint),
+                    code = payload.code,
+                    error = null,
+                )
+            )
+        }
+        completePairing(updated, payload.code)
+    }
+
+    private fun completePairing(candidate: RobotCandidate, code: String) {
+        stopPairingCountdown()
+        _uiState.update {
+            it.copy(pairing = it.pairing.copy(phase = PairingPhase.COMPLETING, error = null))
+        }
+        viewModelScope.launch {
+            when (val result = repository.completePairing(
+                candidate = candidate,
+                code = code,
+                deviceName = deviceName,
+                deviceId = pendingDeviceId,
+            )) {
+                is ApiResult.Success -> {
+                    val profile = result.data
+                    repository.saveProfile(profile)
+                    stopDiscovery()
+                    _uiState.update {
+                        it.copy(
+                            pairing = it.pairing.copy(
+                                phase = PairingPhase.SUCCESS,
+                                message = "Your phone is now paired.",
+                            )
+                        )
+                    }
+                    emitMessage("Your phone is now paired.")
+                }
+                is ApiResult.Failure -> {
+                    val remain = _uiState.value.pairing.remainingSeconds.coerceAtLeast(1)
+                    val stayWaiting = result.code == 400 && result.message.contains("Incorrect code", ignoreCase = true)
+                    _uiState.update {
+                        it.copy(
+                            pairing = it.pairing.copy(
+                                phase = if (stayWaiting) PairingPhase.WAITING else PairingPhase.ERROR,
+                                error = result.message,
+                            )
+                        )
+                    }
+                    if (stayWaiting) {
+                        startPairingCountdown(remain)
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Live state, photo, diagnostics
+    // ------------------------------------------------------------------
+    fun refreshLive() {
+        val profile = _uiState.value.profile
+        if (!profile.configured) return
+        viewModelScope.launch { refreshLiveInternal(profile, silent = false) }
+    }
+
+    private suspend fun refreshLiveInternal(profile: RobotProfile, silent: Boolean) {
+        if (!profile.configured) return
+        liveMutex.withLock {
+            if (!silent) {
+                _uiState.update { it.copy(liveLoading = true) }
+            }
+            when (val result = repository.live(profile)) {
+                is ApiResult.Success -> applyLive(profile, result.data)
+                is ApiResult.Failure -> {
+                    _uiState.update {
+                        it.copy(liveError = result.message, liveLoading = false)
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshPhoto() {
+        val profile = _uiState.value.profile
+        if (!profile.configured) return
+        viewModelScope.launch { refreshPhotoInternal(profile, force = true) }
+    }
+
+    private suspend fun refreshPhotoInternal(profile: RobotProfile, force: Boolean = false) {
+        if (!profile.configured) return
+        photoMutex.withLock {
+            if (!force && _uiState.value.photo != null) return
+            _uiState.update { it.copy(photoBusy = true) }
+            when (val result = repository.latestPhoto(profile)) {
+                is ApiResult.Success -> {
+                    val bitmap = try {
+                        BitmapFactory.decodeByteArray(result.data, 0, result.data.size)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (bitmap != null) {
+                        _uiState.update {
+                            it.copy(
+                                photo = bitmap.asImageBitmap(),
+                                photoError = null,
+                                photoBusy = false,
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(photoError = "Could not decode the camera image.", photoBusy = false)
+                        }
+                    }
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update { it.copy(photoError = result.message, photoBusy = false) }
+                }
+            }
+        }
+    }
+
+    fun refreshDiagnostics() {
+        val profile = _uiState.value.profile
+        if (!profile.configured) {
+            emitMessage("Pair a robot first.")
+            return
+        }
+        viewModelScope.launch { refreshDiagnosticsInternal(profile) }
+    }
+
+    private suspend fun refreshDiagnosticsInternal(profile: RobotProfile) {
+        if (!profile.configured) return
+        diagnosticsMutex.withLock {
+            _uiState.update { it.copy(diagnosticsLoading = true, diagnosticsError = null) }
+            when (val result = repository.diagnostics(profile)) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            diagnostics = result.data,
+                            diagnosticsLoading = false,
+                            diagnosticsError = null,
+                        )
+                    }
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update {
+                        it.copy(diagnosticsLoading = false, diagnosticsError = result.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun runFullDiagnostics() {
+        val profile = _uiState.value.profile
+        if (!profile.configured) {
+            emitMessage("Pair a robot first.")
+            return
+        }
+        viewModelScope.launch {
+            diagnosticsMutex.withLock {
+                _uiState.update { it.copy(diagnosticsLoading = true, diagnosticsError = null) }
+                when (val result = repository.fullDiagnostics(profile)) {
+                    is ApiResult.Success -> {
+                        val report = result.data
+                        _uiState.update {
+                            it.copy(
+                                diagnostics = report,
+                                diagnosticsLoading = false,
+                                diagnosticsError = null,
+                            )
+                        }
+                        val warningText = if (report.warningsCount == 0) {
+                            "No warnings."
+                        } else {
+                            "${report.warningsCount} warning(s)."
+                        }
+                        emitMessage("Full diagnostic complete. $warningText")
+                    }
+                    is ApiResult.Failure -> {
+                        _uiState.update {
+                            it.copy(diagnosticsLoading = false, diagnosticsError = result.message)
+                        }
+                        emitMessage(result.message)
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Controls
+    // ------------------------------------------------------------------
+    private fun performAction(
+        afterSuccess: (suspend (RobotProfile) -> Unit)? = null,
+        block: suspend (RobotProfile) -> ApiResult<ActionResponse>,
+    ) {
+        val profile = _uiState.value.profile
+        if (!profile.configured) {
+            emitMessage("Pair a robot first.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(actionBusy = true) }
+            when (val result = block(profile)) {
+                is ApiResult.Success -> {
+                    val response = result.data
+                    val message = response.message.ifBlank {
+                        if (response.ok) "Done." else "Action failed."
+                    }
+                    emitMessage(message)
+                    if (response.ok) {
+                        afterSuccess?.invoke(profile)
+                    }
+                    refreshLiveInternal(profile, silent = true)
+                }
+                is ApiResult.Failure -> emitMessage(result.message)
+            }
+            _uiState.update { it.copy(actionBusy = false) }
+        }
+    }
+
+    fun sendMotion(action: String, speed: Int, duration: Double, angle: Double) {
+        val request = if (action == "move_forward" || action == "move_backward") {
+            MotionRequest(action = action, speed = speed, duration = duration)
+        } else {
+            MotionRequest(action = action, speed = speed, angle = angle)
+        }
+        performAction { profile -> repository.motion(profile, request) }
+    }
+
+    fun stopRobot() {
+        val profile = _uiState.value.profile
+        if (!profile.configured) {
+            emitMessage("Pair a robot first.")
+            return
+        }
+        viewModelScope.launch {
+            when (val result = repository.stop(profile)) {
+                is ApiResult.Success -> {
+                    emitMessage(result.data.message.ifBlank { "Emergency stop sent." })
+                    refreshLiveInternal(profile, silent = true)
+                }
+                is ApiResult.Failure -> emitMessage(result.message)
+            }
+        }
+    }
+
+    fun setExplore(enabled: Boolean) {
+        performAction { profile -> repository.explore(profile, enabled) }
+    }
+
+    fun setObstacleBehavior(behavior: String) {
+        performAction { profile -> repository.obstacleBehavior(profile, behavior) }
+    }
+
+    fun setVolume(percent: Int) {
+        val profile = _uiState.value.profile
+        if (!profile.configured) {
+            emitMessage("Pair a robot first.")
+            return
+        }
+        val clamped = percent.coerceIn(0, 100)
+        viewModelScope.launch {
+            _uiState.update { it.copy(actionBusy = true) }
+            when (val result = repository.volume(profile, clamped)) {
+                is ApiResult.Success -> {
+                    emitMessage(result.data.message.ifBlank { "Volume updated." })
+                    delay(800L)
+                    refreshLiveInternal(profile, silent = true)
+                }
+                is ApiResult.Failure -> emitMessage(result.message)
+            }
+            _uiState.update { it.copy(actionBusy = false) }
+        }
+    }
+
+    fun captureCamera() {
+        val profile = _uiState.value.profile
+        if (!profile.configured) {
+            emitMessage("Pair a robot first.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(actionBusy = true, photoBusy = true) }
+            when (val result = repository.captureCamera(profile)) {
+                is ApiResult.Success -> {
+                    emitMessage(result.data.message.ifBlank { "Camera capture completed." })
+                    refreshLiveInternal(profile, silent = true)
+                    refreshPhotoInternal(profile, force = true)
+                }
+                is ApiResult.Failure -> emitMessage(result.message)
+            }
+            _uiState.update { it.copy(actionBusy = false, photoBusy = false) }
+        }
+    }
+
+    fun sendAssistant(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) {
+            emitMessage("Type a command first.")
+            return
+        }
+        val profile = _uiState.value.profile
+        if (!profile.configured) {
+            emitMessage("Pair a robot first.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(actionBusy = true) }
+            when (val result = repository.assistant(profile, trimmed)) {
+                is ApiResult.Success -> {
+                    val response = result.data
+                    emitMessage(response.message.ifBlank { if (response.ok) "Command accepted." else "Command rejected." })
+                    if (response.ok) {
+                        delay(600L)
+                        refreshLiveInternal(profile, silent = true)
+                    }
+                }
+                is ApiResult.Failure -> emitMessage(result.message)
+            }
+            _uiState.update { it.copy(actionBusy = false) }
+        }
+    }
+
+    fun startListening() {
+        performAction { profile -> repository.listen(profile, "start") }
+    }
+
+    fun stopListening() {
+        performAction { profile -> repository.listen(profile, "stop") }
+    }
+
+    fun resetConversation() {
+        performAction { profile -> repository.reset(profile) }
+    }
+
+    // ------------------------------------------------------------------
+    // Live MJPEG stream
+    // ------------------------------------------------------------------
+    fun startLiveStream() {
+        val profile = _uiState.value.profile
+        if (!profile.configured || liveStreamJob?.isActive == true) return
+        val quality = _uiState.value.preferences.streamProfile
+        _uiState.update {
+            it.copy(
+                liveStream = it.liveStream.copy(
+                    status = LiveStreamStatus.CONNECTING,
+                    error = null,
+                    quality = quality,
+                )
+            )
+        }
+        liveStreamJob = viewModelScope.launch {
+            var backoffMs = 1000L
+            while (isActive) {
+                try {
+                    repository.cameraStream(profile, quality).collect { bytes ->
+                        val bitmap = try {
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (bitmap != null) {
+                            _uiState.update {
+                                it.copy(
+                                    liveStream = it.liveStream.copy(
+                                        status = LiveStreamStatus.STREAMING,
+                                        error = null,
+                                        frame = bitmap.asImageBitmap(),
+                                        quality = quality,
+                                    )
+                                )
+                            }
+                            backoffMs = 1000L
+                        }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            liveStream = it.liveStream.copy(
+                                status = LiveStreamStatus.PAUSED,
+                                error = "Paused while the robot camera is busy.",
+                            )
+                        )
+                    }
+                    backoffMs = 1500L
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    val raw = error.message.orEmpty()
+                    val friendly = when {
+                        raw.contains("busy", ignoreCase = true) -> "Camera is busy on the robot."
+                        raw.contains("camera", ignoreCase = true) && raw.contains("disabled", ignoreCase = true) ->
+                            "Camera is disabled on the robot."
+                        raw.isNotBlank() -> raw
+                        else -> "Live view unavailable."
+                    }
+                    _uiState.update {
+                        it.copy(
+                            liveStream = it.liveStream.copy(
+                                status = LiveStreamStatus.ERROR,
+                                error = friendly,
+                            )
+                        )
+                    }
+                }
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(5000L)
+                if (isActive) {
+                    _uiState.update {
+                        it.copy(
+                            liveStream = it.liveStream.copy(
+                                status = LiveStreamStatus.CONNECTING,
+                                quality = quality,
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopLiveStream(resetFrame: Boolean = false) {
+        liveStreamJob?.cancel()
+        liveStreamJob = null
+        _uiState.update {
+            it.copy(
+                liveStream = it.liveStream.copy(
+                    status = LiveStreamStatus.IDLE,
+                    error = null,
+                    frame = if (resetFrame) null else it.liveStream.frame,
+                )
+            )
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Settings, power, unpair
+    // ------------------------------------------------------------------
+    fun updatePreferences(preferences: RobotPreferences) {
+        _uiState.update { it.copy(preferences = preferences) }
+        viewModelScope.launch { repository.savePreferences(preferences) }
+    }
+
+    fun testConnection() {
+        val profile = _uiState.value.profile
+        if (!profile.configured) {
+            emitMessage("Pair a robot first.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(testingConnection = true, connectionTest = null) }
+            val result = repository.testConnection(profile)
+            _uiState.update {
+                it.copy(
+                    testingConnection = false,
+                    connectionTest = result,
+                    info = result.robotInfo ?: it.info,
+                )
+            }
+            emitMessage(result.message)
+        }
+    }
+
+    fun unpairRobot() {
+        val profile = _uiState.value.profile
+        if (!profile.configured) {
+            emitMessage("No robot is paired.")
+            return
+        }
+        viewModelScope.launch {
+            when (val result = repository.unpairSelf(profile)) {
+                is ApiResult.Success -> {
+                    repository.clearProfile()
+                    resetPairing()
+                    _uiState.update { it.copy(discoveredRobots = emptyList(), connectionTest = null) }
+                    emitMessage("This phone has been unpaired.")
+                }
+                is ApiResult.Failure -> {
+                    if (result.code == 401 || result.code == 404) {
+                        repository.clearProfile()
+                        resetPairing()
+                        _uiState.update { it.copy(discoveredRobots = emptyList(), connectionTest = null) }
+                        emitMessage("Pairing cleared.")
+                    } else {
+                        emitMessage(result.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun forgetRobotLocally() {
+        viewModelScope.launch {
+            repository.clearProfile()
+            resetPairing()
+            _uiState.update { it.copy(discoveredRobots = emptyList(), connectionTest = null) }
+            emitMessage("Robot removed from this phone.")
+        }
+    }
+
+    fun shutdownRobot() {
+        performPower("shutdown")
+    }
+
+    fun rebootRobot() {
+        performPower("reboot")
+    }
+
+    private fun performPower(action: String) {
+        val profile = _uiState.value.profile
+        if (!profile.configured) {
+            emitMessage("Pair a robot first.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(actionBusy = true) }
+            when (val result = repository.power(profile, action)) {
+                is ApiResult.Success -> emitMessage(result.data.message.ifBlank {
+                    if (action == "shutdown") "Shutting down in 3 seconds." else "Rebooting in 3 seconds."
+                })
+                is ApiResult.Failure -> emitMessage(result.message)
+            }
+            _uiState.update { it.copy(actionBusy = false) }
+        }
+    }
+}

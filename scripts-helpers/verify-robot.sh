@@ -74,6 +74,7 @@ SERVICES=(
     shatrox-volume-monitor
     shatrox-motor-control
     startup-sound
+    shatrox-api
 )
 if [ "$LLM_BACKEND" = "llamacpp" ]; then
     SERVICES=(llama-server "${SERVICES[@]}")
@@ -106,7 +107,7 @@ else
 fi
 
 # 4. Contextual boot error check for robot units
-JOURNAL_UNITS=(-u ai-chatbot -u shatrox-buttons -u shatrox-display -u shatrox-touch-monitor -u shatrox-volume-monitor -u shatrox-motor-control -u startup-sound)
+JOURNAL_UNITS=(-u ai-chatbot -u shatrox-buttons -u shatrox-display -u shatrox-touch-monitor -u shatrox-volume-monitor -u shatrox-motor-control -u startup-sound -u shatrox-api)
 if [ "$LLM_BACKEND" = "llamacpp" ]; then
     JOURNAL_UNITS+=(-u llama-server)
 else
@@ -153,6 +154,52 @@ then
     pass "IPC JSON schemas, chatbot STATUS, and ultrasonic distances valid"
 else
     fail "IPC JSON or socket status verification failed"
+fi
+
+# 5b. Remote HTTPS API TLS material, token store, and authenticated /info
+API_CERT="/etc/ai-chatbot/api-tls/cert.pem"
+API_KEY="/etc/ai-chatbot/api-tls/key.pem"
+API_SID="/etc/ai-chatbot/api-tls/server_id"
+API_TOKEN="/etc/ai-chatbot/api.token"
+API_TOKENS="/etc/ai-chatbot/api_tokens.json"
+if python3 - "$API_CERT" "$API_KEY" "$API_SID" "$API_TOKEN" "$API_TOKENS" << 'PYEOF'
+import os, stat, sys
+paths = sys.argv[1:]
+for path in paths:
+    st = os.stat(path)
+    assert stat.S_ISREG(st.st_mode), f"not a regular file: {path}"
+    assert st.st_mode & 0o777 == 0o600, f"bad mode {oct(st.st_mode & 0o777)} for {path}"
+assert os.path.getsize(sys.argv[1]) > 200
+assert os.path.getsize(sys.argv[3]) > 0
+assert os.path.getsize(sys.argv[4]) > 0
+PYEOF
+then
+    pass "API TLS files, bootstrap token, and token store present with mode 0600"
+else
+    fail "API TLS files/token/token store missing or permissions invalid"
+fi
+
+if python3 - "$API_TOKEN" << 'PYEOF'
+import json, ssl, sys, urllib.request
+token = open(sys.argv[1], encoding="utf-8").read().strip()
+ctx = ssl._create_unverified_context()
+with urllib.request.urlopen("https://127.0.0.1:8081/api/v1/health", timeout=3, context=ctx) as resp:
+    health = json.loads(resp.read().decode("utf-8"))
+assert health.get("status") == "ok" and health.get("service") == "shatrox-api"
+request = urllib.request.Request(
+    "https://127.0.0.1:8081/api/v1/info",
+    headers={"Authorization": f"Bearer {token}"},
+)
+with urllib.request.urlopen(request, timeout=3, context=ctx) as resp:
+    info = json.loads(resp.read().decode("utf-8"))
+assert info.get("api_version") == 1
+assert len(info.get("certificate_fingerprint", "")) == 64
+assert info.get("capabilities", {}).get("camera_stream") is True
+PYEOF
+then
+    pass "Remote API HTTPS health and authenticated /info valid"
+else
+    fail "Remote API HTTPS health or authenticated /info failed"
 fi
 
 # 6. Hardware buses: I2C 0x40 and GPIO consumers

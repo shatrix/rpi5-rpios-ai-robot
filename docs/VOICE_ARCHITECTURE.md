@@ -36,13 +36,23 @@ flowchart LR
     WEB["web_search.py<br/>Brave client + sanitizer<br/>grounded summary path"]
     REPEAT["repeat_command.py<br/>deterministic echo parser<br/>no LLM / no actions"]
     BRAVE["Brave Search API<br/>api.search.brave.com<br/>query text only"]
-    QML["QML Tactile Amber face<br/>state.json / motion.json"]
+    ANDROID["Android companion app<br/>TLS pinning / QR pairing / MJPEG"]
+    API["robot_api.py (shatrox-api)<br/>HTTPS REST/SSE/pairing/camera lease"]
+    PAIR["Pairing manager<br/>6-digit code / QR PNG / hashed tokens"]
+    QML["QML Tactile Amber face<br/>state.json / motion.json / pairing overlay"]
     MET["VoiceMetrics<br/>/var/log/robot-voice-metrics.jsonl"]
-    CFG["/etc/ai-chatbot/config.ini<br/>[conversation] [streaming] [telemetry]<br/>[diagnostics] [web_search] [repeat_command]"]
+    CFG["/etc/ai-chatbot/config.ini<br/>[conversation] [streaming] [telemetry]<br/>[diagnostics] [web_search] [repeat_command] [api]"]
 
     MIC --> WAKE
     WAKE --> ASR
     ASR --> ROUTER
+    ANDROID <-->|"pinned HTTPS LAN"| API
+    API -->|"PAIR_REQUEST/PAIR -> pairing state"| PAIR
+    API -->|"TEXT_QUERY / ANNOUNCE / POWER_PREP"| ROUTER
+    API -->|"motor socket"| ACT
+    API -->|"Pulse collectors"| PULSE
+    API -->|"rpicam-vid MJPEG + camera lease"| ACT
+    PAIR -->|"pairing.json / pairing-qr.png"| QML
     ROUTER -->|"direct commands (time/date/distance/camera/stop/explore/volume/vision)"| ACT
     ROUTER -->|"SYSTEM_DIAGNOSTICS direct"| PULSE
     ROUTER -->|"WEB_SEARCH direct"| WEB
@@ -73,6 +83,7 @@ flowchart LR
     CFG -.-> PULSE
     CFG -.-> WEB
     CFG -.-> REPEAT
+    CFG -.-> API
 ```
 
 Key processes:
@@ -87,7 +98,10 @@ Key processes:
 | `motor_controller.py` | PCA9685 motors, ultrasonic safety, motion JSON, motor Unix socket | Timed socket moves/turns ACK immediately (`async: true`); generation-checked stop timer |
 | `system_tools.py` | Tool functions, command regex category detection, Pulse/web/repeat Stage 1 categories, motor socket client | Naturalized response text before TTS; repeat checked first when enabled so payload command words are never actions; Pulse checked last so explicit action commands keep precedence; vision cancel events |
 | `voice_metrics.py` | Privacy-aware JSONL telemetry and summarizer | `include_text=false` by default; text/secret fields redacted |
-| `qml/shatrox-display.qml` | Robot face and Q&A drawer | Boots with the Rox app-icon badge (fades into the live face); `follow_up` renders as listening |
+| `qml/shatrox-display.qml` | Robot face, Q&A drawer, and pairing overlay | Boots with the Rox app-icon badge (fades into the live face); `follow_up` renders as listening; polls `pairing.json`/`pairing-qr.png` to show QR, 6-digit code, fingerprint, countdown, and success/timeout/error states |
+| `robot_api.py` | `shatrox-api.service` HTTPS API, mDNS advertisement, pairing/token manager, SSE live stream, diagnostics proxy, camera stream lease, confirmed power | TLS-only; per-device tokens stored hashed; pairing app-driven with robot screen/speech; access logs omit tokens/codes/bodies |
+| `camera_lease.py` | Cross-process camera arbitration and JPEG frame parser | Single camera owner: `rpicam-vid` MJPEG stream yields to `rpicam-still` captures and vice versa |
+| `android/` (`dev.shatrox.robot`) | Kotlin/Compose companion app | Discovery, TLS-pinned pairing/QR scanner, Monitor/Control/Diagnostics/Settings, MJPEG live view, power dialogs, light/dark Tactile Amber themes |
 
 ## 2. Turn State Machine
 
@@ -656,6 +670,16 @@ action commands keep precedence. Stage 2 receives only the matching tool
 schema (`CATEGORY_TOOL_MAP`); if the LLM returns no tool call, the chatbot asks
 for clarification. Regular chat never exposes tools.
 
+**Android remote API entry points:** the Android app does not add voice
+categories. Its paired HTTPS `POST /api/v1/control/assistant` sends
+`TEXT_QUERY: <text>` to `ai-chatbot.sock`, which enters the same
+`answer_question()` router/TTS/follow-up pipeline shown above when the robot
+is idle/wake-listening (busy states return `BUSY: <state>`). Pairing speech uses
+`ANNOUNCE: <text>` (ordered Piper speech, wake word paused, no history), and
+power actions use `POWER_PREP` (quiet cancel + motor stop without the
+emergency-stop spoken notice). Pairing/unpairing themselves are app-only; no
+voice pairing command categories exist.
+
 ## 12. Telemetry Flow
 
 ```mermaid
@@ -715,6 +739,10 @@ internal VLM requests still emit normal `llm_*` events.
 | Human corpus recording | `scripts-helpers/record-human-corpus` | `tests/unit/test_contracts.py` install-contract check |
 | Install/config migration + sysctl | `scripts/08-install-services.sh`, `configs/sysctl-ai-robot.conf` | `tests/unit/test_contracts.py` |
 | llama-server memory safety | `services/llama-server.service` (`--cache-ram 0`) | `tests/unit/test_contracts.py`, 60-min soak evidence |
+| Remote HTTPS API, TLS pairing, tokens, SSE, power, mDNS | `python/robot_api.py`, `services/shatrox-api.service` | `tests/unit/test_robot_api.py`, `tests/unit/test_contracts.py` |
+| Camera lease arbitration, MJPEG framing/preemption | `python/camera_lease.py`, `python/robot_api.py`, capture callers | `tests/unit/test_camera_lease.py`, `tests/unit/test_vision_navigation.py`, `tests/unit/test_system_diagnostics.py` |
+| Android app (TLS pinning, pairing QR/manual, screens, live MJPEG, power, themes) | `android/` | `android/app/src/test/...`, `android/app/src/androidTest/.../UiScreensTest.kt` |
+| Pairing overlay UI | `qml/shatrox-display.qml` | `tests/unit/test_contracts.py` QML path contract, `tests/unit/test_robot_api.py` overlay state |
 
 ## 14. Feature Flags and Rollback
 
@@ -728,10 +756,11 @@ internal VLM requests still emit normal `llm_*` events.
 | `[diagnostics] enabled` | `true` (template; code fallback `false`) | Pulse parsing skipped; diagnostic phrases follow existing chat/tool path |
 | `[web_search] enabled` | `true` (template; code fallback `false`) | No WEB_SEARCH routing/API calls; search phrases follow local chat path |
 | `[repeat_command] enabled` | `true` (template; code fallback `false`) | No REPEAT_COMMAND routing; repeat phrases follow existing chat path |
+| `[api] enabled` | `true` (template; code fallback `true`) | `shatrox-api` still answers `/api/v1/health` with `enabled=false`; all other endpoints return HTTP 503 `api_disabled`; no pairing/control/stream from the app |
 
 Rollback procedure: edit `/etc/ai-chatbot/config.ini`, set the flags to false,
-and `sudo systemctl restart ai-chatbot`; no schema/database migration is
-required.
+and `sudo systemctl restart ai-chatbot` (and `shatrox-api` for `[api]`); no
+schema/database migration is required.
 
 ## 15. Deployment, Config Migration, and Memory Safety
 
@@ -739,12 +768,14 @@ required.
 flowchart LR
     REPO["repo source of truth"] -->|"./deploy-to-rpi.sh"| PI["~/rpi5-rpios-ai-robot on Pi"]
     PI -->|"sudo ./setup.sh --force --step 08"| INST["Install runtime code, QML, services, helpers"]
-    INST --> CFG["Config migration: old prompts -> final spoken prompt<br/>threshold 0.3 -> 0.5<br/>audio_auto_gain 15 -> 0; audio_noise_suppression 2 -> 0<br/>adds [diagnostics] keys (enabled=true)<br/>adds [web_search] keys (enabled=true)<br/>adds [repeat_command] keys (enabled=true)<br/>camera nav keys + 280x210 -> 224x168"]
-    INST --> SVC["llama-server.service:<br/>--cache-ram 0; drop --cache-reuse 256"]
+    INST --> CFG["Config migration: old prompts -> final spoken prompt<br/>threshold 0.3 -> 0.5<br/>audio_auto_gain 15 -> 0; audio_noise_suppression 2 -> 0<br/>adds [diagnostics] keys (enabled=true)<br/>adds [web_search] keys (enabled=true)<br/>adds [repeat_command] keys (enabled=true)<br/>adds [api] keys (enabled=true, TLS/pairing/stream)<br/>camera nav keys + 280x210 -> 224x168"]
+    INST --> SVC["llama-server.service:<br/>--cache-ram 0; drop --cache-reuse 256<br/>shatrox-api.service: HTTPS API"]
     INST --> SYS["/etc/sysctl.d/99-ai-robot.conf:<br/>vm.swappiness = 10"]
+    INST --> APIKEY["API init: /etc/ai-chatbot/api-tls/{cert,key,server_id}<br/>api.token (0600); api_tokens.json; qrcode + zeroconf installed"]
     CFG --> RUN["Restart affected services; verify-robot.sh"]
     SVC --> RUN
     SYS --> RUN
+    APIKEY --> RUN
 ```
 
 - **Wake threshold:** production and template use `wake_word.threshold = 0.5`
@@ -779,8 +810,83 @@ flowchart LR
   preserving explicit custom values. Rollback to the old defaults is config-only
   (`280x210`, `350`, `93`, `false`); benchmark/validation results are in
   [VISION_NAVIGATION_RESULTS.md](results/VISION_NAVIGATION_RESULTS.md).
+- **Android companion / remote API:** step 08 installs `robot_api.py`,
+  `camera_lease.py`, `shatrox-api.service`, `qrcode`, and `zeroconf`, and runs
+  `robot_api.py --init` to create/preserve TLS material, server ID, bootstrap
+  token, and paired token store. Step 08 adds missing `[api]` config keys while
+  preserving an explicit `enabled=false` rollback. The QML pairing overlay reads
+  `/run/ai-robot/pairing.json` and `pairing-qr.png`. Full details are in
+  [ANDROID_APP.md](ANDROID_APP.md), the design in
+  [plans/ANDROID_APP_PLAN.md](plans/ANDROID_APP_PLAN.md), and validation in
+  [results/ANDROID_APP_RESULTS.md](results/ANDROID_APP_RESULTS.md).
 - **Evidence and reproducible helpers:** `scripts-helpers/record-human-corpus`
   records the 30-phrase human corpus; `scripts-helpers/voice-bench` produces
   true-human WER/router results; phone acoustic session/K1 calibration and
   soak gate JSON/CSV reports live under `/var/lib/ai-chatbot/voice-benchmark/`
   on the Pi and are summarized in [VOICE_PHASE1_RESULTS.md](results/VOICE_PHASE1_RESULTS.md).
+
+## 16. Android Companion App and Remote API Flow
+
+The Android app (`android/`, `dev.shatrox.robot`) drives the HTTPS-only
+`robot_api.py` service. Pairing is app-driven only; the robot displays the QR
+and code on its QML face and speaks through the existing Piper TTS path.
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant A as Android app
+    participant R as robot_api (HTTPS)
+    participant C as ai-chatbot
+    participant S as QML robot screen
+    participant T as Token store
+
+    A->>R: mDNS discovery (_shatrox._tcp) or manual address
+    U->>A: Tap Pair
+    A->>R: TLS probe + POST /api/v1/pair/request (pinned cert)
+    R->>C: STATUS check idle/wake_listening
+    R->>S: pairing.json active + QR PNG + 6-digit code + safety fingerprint + 120 s countdown
+    R->>C: ANNOUNCE "Pairing mode. Scan the QR code on my screen or enter the six digit code in the app."
+    U->>A: Scan QR (pins cert + fills code) or enter 6-digit code + confirm fingerprint
+    A->>R: POST /api/v1/pair {code, device_name, device_id}
+    R->>T: store SHA-256(token) + device metadata
+    R-->>A: {token, server_id, robot_name, api_version}
+    R->>S: pairing.json success state
+    R->>C: ANNOUNCE "Your phone is now paired."
+    A->>A: Keystore-encrypt token; save single robot profile
+```
+
+```mermaid
+flowchart LR
+    A["Android app<br/>Monitor / Control / Diagnostics / Settings"] -->|"GET /live + /events (SSE) + polling fallback"| R["robot_api HTTPS"]
+    A -->|"POST /control/*"| R
+    A -->|"GET /camera/latest"| R
+    A -->|"GET /camera/stream (MJPEG, live while driving)"| R
+    A -->|"POST /system/power (confirm + hold)"| R
+    R -->|"chatbot socket: STATUS / TEXT_QUERY / ANNOUNCE / POWER_PREP / STOP_MOTION"| C["ai-chatbot"]
+    R -->|"motor socket: get_status / move / stop / explore / behavior"| M["motor_controller"]
+    R -->|"read-only Pulse collectors"| D["system_diagnostics"]
+    R -->|"camera lease + rpicam-vid frames"| CAM["Camera Module 3"]
+    C -->|"camera_capture_slot"| CAM
+    D -->|"camera_capture_slot (full diagnostic)"| CAM
+    V["vision navigation captures"] -->|"camera_capture_slot"| CAM
+    ST["Android stream client"] -->|"newest-frame decode + backoff reconnect"| A
+    R -->|"202 accepted: POWER_PREP + motor stop + 3 s spoken warning"| PWR["shutdown -h now / systemctl reboot"]
+```
+
+- **Token auth:** per-device tokens are returned once at pairing and stored
+  hashed (`api_tokens.json`, `0600`); the bootstrap token remains for CLI
+  checks. `POST /api/v1/pair/self` revokes the calling device's token; the app
+  Unpair button clears its local profile. Pairing fails cleanly on bad codes
+  (5-attempt limit), expiry (`pairing_expired` spoken timeout), rate limit
+  (429), and busy robot (409, no screen change). No raw tokens/codes are logged.
+- **Live camera:** `rpicam-vid --codec mjpeg` per selected Low/Medium/High
+  profile; `camera_lease.py` makes the live stream yield when a still capture,
+  vision navigation, or full diagnostic needs the camera. App rendering keeps
+  only the newest frame and reconnects with backoff; Emergency Stop and drive
+  controls use separate HTTPS calls and never wait for the stream.
+- **Power:** requires exact `confirm: SHUTDOWN|REBOOT`; the server sends
+  `POWER_PREP`, stops motors with fallback, returns 202, and speaks the
+  3-second warning before invoking the OS power action. If neither stop path
+  can be confirmed, it returns 503 `power_prep_failed` and does not power off.
+- **Themes:** the app ships dark and light Shatrox Tactile Amber themes with a
+  System/Light/Dark setting; dynamic Material You colors are disabled.

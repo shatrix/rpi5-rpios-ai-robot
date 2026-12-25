@@ -1340,21 +1340,30 @@ def _camera_capture_test():
     try:
         with tempfile.NamedTemporaryFile(prefix="pulse-camera-", suffix=".jpg", delete=False) as f:
             path = f.name
-        res = _run_first_available(
-            [
+        try:
+            from camera_lease import camera_capture_slot
+            slot_cm = camera_capture_slot(timeout=8.0, wait_for_stream=6.0)
+        except ImportError:
+            from contextlib import nullcontext
+            slot_cm = nullcontext(True)
+        with slot_cm as acquired:
+            if not acquired:
+                return {"ok": False, "error": "camera_busy"}
+            res = _run_first_available(
                 [
-                    "rpicam-still", "-o", path, "-t", "350",
-                    "--width", "336", "--height", "252",
-                    "--rotation", "180", "--nopreview",
+                    [
+                        "rpicam-still", "-o", path, "-t", "350",
+                        "--width", "336", "--height", "252",
+                        "--rotation", "180", "--nopreview",
+                    ],
+                    [
+                        "libcamera-still", "-o", path, "-t", "350",
+                        "--width", "336", "--height", "252",
+                        "--rotation", "180", "--nopreview",
+                    ],
                 ],
-                [
-                    "libcamera-still", "-o", path, "-t", "350",
-                    "--width", "336", "--height", "252",
-                    "--rotation", "180", "--nopreview",
-                ],
-            ],
-            timeout=8.0,
-        )
+                timeout=8.0,
+            )
         if not res.get("ok") or not path:
             return {"ok": False, "error": "capture_failed"}
         try:

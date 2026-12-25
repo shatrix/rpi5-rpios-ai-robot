@@ -7,6 +7,8 @@ vosk>=0.3.45
 requests
 Pillow
 soundfile
+qrcode
+zeroconf
 
 # Wake Word Detection & Audio Processing
 # Note: On Python 3.13 / aarch64, install openwakeword with --no-deps (uses onnxruntime)

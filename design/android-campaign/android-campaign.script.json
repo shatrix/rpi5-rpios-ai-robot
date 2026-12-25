@@ -1,0 +1,766 @@
+[
+ {
+  "command": "frame.create",
+  "params": {
+   "x": 0,
+   "y": 0,
+   "width": 1080,
+   "height": 1920,
+   "name": "shatrox-android-hero",
+   "props": {
+    "clip": true,
+    "fills": [
+     {
+      "type": "linearGradient",
+      "stops": [
+       "#12100C",
+       "#0E0D0A"
+      ],
+      "from": [
+       0.5,
+       0.0
+      ],
+      "to": [
+       0.5,
+       1.0
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "command": "node.create",
+  "params": {
+   "type": "ellipse",
+   "x": 30,
+   "y": 840,
+   "width": 1020,
+   "height": 1020,
+   "parent": 2,
+   "name": "amber-glow",
+   "props": {
+    "fill": "#F5B82E",
+    "opacity": 0.11
+   }
+  }
+ },
+ {
+  "command": "effect.add",
+  "params": {
+   "ids": [
+    3
+   ],
+   "type": "layerBlur",
+   "effect": {
+    "type": "layerBlur",
+    "radius": 190
+   }
+  }
+ },
+ {
+  "command": "node.create",
+  "params": {
+   "type": "ellipse",
+   "x": 690,
+   "y": -140,
+   "width": 560,
+   "height": 560,
+   "parent": 2,
+   "name": "signal-glow",
+   "props": {
+    "fill": "#FF7A2F",
+    "opacity": 0.07
+   }
+  }
+ },
+ {
+  "command": "effect.add",
+  "params": {
+   "ids": [
+    4
+   ],
+   "type": "layerBlur",
+   "effect": {
+    "type": "layerBlur",
+    "radius": 170
+   }
+  }
+ },
+ {
+  "command": "node.create",
+  "params": {
+   "type": "ellipse",
+   "x": -220,
+   "y": 1260,
+   "width": 560,
+   "height": 560,
+   "parent": 2,
+   "name": "highlight-glow",
+   "props": {
+    "fill": "#FFE08A",
+    "opacity": 0.04
+   }
+  }
+ },
+ {
+  "command": "effect.add",
+  "params": {
+   "ids": [
+    5
+   ],
+   "type": "layerBlur",
+   "effect": {
+    "type": "layerBlur",
+    "radius": 170
+   }
+  }
+ },
+ {
+  "command": "node.create",
+  "params": {
+   "type": "ellipse",
+   "x": -20,
+   "y": 734,
+   "width": 1120,
+   "height": 1120,
+   "parent": 2,
+   "name": "sensor-halo",
+   "props": {
+    "fill": "none",
+    "strokes": [
+     "#F5B82E"
+    ],
+    "strokeWeight": 2,
+    "opacity": 0.16
+   }
+  }
+ },
+ {
+  "command": "image.place",
+  "params": {
+   "path": "brand/logo/shatrox-logo-dark-1600.png",
+   "x": 64,
+   "y": 60,
+   "width": 407,
+   "height": 120,
+   "parent": 2,
+   "name": "shatrox-logo",
+   "mode": "fit"
+  }
+ },
+ {
+  "command": "shape.rectangle",
+  "params": {
+   "x": 740,
+   "y": 94,
+   "width": 260,
+   "height": 50,
+   "parent": 2,
+   "name": "companion-badge",
+   "props": {
+    "cornerRadius": 25.0,
+    "fill": "#1A1813",
+    "strokes": [
+     "#3A352C"
+    ],
+    "strokeWeight": 2
+   }
+  }
+ },
+ {
+  "command": "node.create",
+  "params": {
+   "type": "ellipse",
+   "x": 758,
+   "y": 114,
+   "width": 10,
+   "height": 10,
+   "parent": 2,
+   "name": "badge-live-dot",
+   "props": {
+    "fill": "#FF7A2F"
+   }
+  }
+ },
+ {
+  "command": "text.create",
+  "params": {
+   "text": "ANDROID COMPANION",
+   "x": 778,
+   "y": 106,
+   "parent": 2,
+   "props": {
+    "fontFamily": "IBM Plex Mono",
+    "fontStyle": "Medium",
+    "fontSize": 20,
+    "fill": "#C7BFAF",
+    "lineHeight": "130%",
+    "textAlign": "left",
+    "letterSpacing": "1px"
+   },
+   "name": "companion-badge-label"
+  }
+ },
+ {
+  "command": "text.create",
+  "params": {
+   "text": "Your robot,\nin your pocket.",
+   "x": 80,
+   "y": 196,
+   "parent": 2,
+   "props": {
+    "fontFamily": "Sora",
+    "fontStyle": "ExtraBold",
+    "fontSize": 116,
+    "fill": "#F4EFE6",
+    "lineHeight": "112%",
+    "textAlign": "left"
+   },
+   "name": "headline",
+   "width": 920
+  }
+ },
+ {
+  "command": "text.create",
+  "params": {
+   "text": "Monitor, drive, and diagnose your robot —\npaired securely on your local network.",
+   "x": 82,
+   "y": 488,
+   "parent": 2,
+   "props": {
+    "fontFamily": "Sora",
+    "fontStyle": "Regular",
+    "fontSize": 38,
+    "fill": "#C7BFAF",
+    "lineHeight": "145%",
+    "textAlign": "left"
+   },
+   "name": "subline",
+   "width": 920
+  }
+ },
+ {
+  "command": "shape.rectangle",
+  "params": {
+   "x": 80,
+   "y": 636,
+   "width": 187,
+   "height": 52,
+   "parent": 2,
+   "name": "feature-pill-1",
+   "props": {
+    "cornerRadius": 26.0,
+    "fill": "#1A1813",
+    "strokes": [
+     "#3A352C"
+    ],
+    "strokeWeight": 1.5
+   }
+  }
+ },
+ {
+  "command": "node.create",
+  "params": {
+   "type": "ellipse",
+   "x": 96,
+   "y": 657,
+   "width": 10,
+   "height": 10,
+   "parent": 2,
+   "name": "feature-pill-dot-1",
+   "props": {
+    "fill": "#FF7A2F"
+   }
+  }
+ },
+ {
+  "command": "text.create",
+  "params": {
+   "text": "LIVE MJPEG",
+   "x": 116,
+   "y": 648,
+   "parent": 2,
+   "props": {
+    "fontFamily": "IBM Plex Mono",
+    "fontStyle": "Medium",
+    "fontSize": 21,
+    "fill": "#F4EFE6",
+    "lineHeight": "130%",
+    "textAlign": "left",
+    "letterSpacing": "1px"
+   },
+   "name": "feature-pill-label-1"
+  }
+ },
+ {
+  "command": "shape.rectangle",
+  "params": {
+   "x": 281,
+   "y": 636,
+   "width": 214,
+   "height": 52,
+   "parent": 2,
+   "name": "feature-pill-2",
+   "props": {
+    "cornerRadius": 26.0,
+    "fill": "#1A1813",
+    "strokes": [
+     "#3A352C"
+    ],
+    "strokeWeight": 1.5
+   }
+  }
+ },
+ {
+  "command": "node.create",
+  "params": {
+   "type": "ellipse",
+   "x": 297,
+   "y": 657,
+   "width": 10,
+   "height": 10,
+   "parent": 2,
+   "name": "feature-pill-dot-2",
+   "props": {
+    "fill": "#F5B82E"
+   }
+  }
+ },
+ {
+  "command": "text.create",
+  "params": {
+   "text": "DRIVE + STOP",
+   "x": 317,
+   "y": 648,
+   "parent": 2,
+   "props": {
+    "fontFamily": "IBM Plex Mono",
+    "fontStyle": "Medium",
+    "fontSize": 21,
+    "fill": "#F4EFE6",
+    "lineHeight": "130%",
+    "textAlign": "left",
+    "letterSpacing": "1px"
+   },
+   "name": "feature-pill-label-2"
+  }
+ },
+ {
+  "command": "shape.rectangle",
+  "params": {
+   "x": 509,
+   "y": 636,
+   "width": 282,
+   "height": 52,
+   "parent": 2,
+   "name": "feature-pill-3",
+   "props": {
+    "cornerRadius": 26.0,
+    "fill": "#1A1813",
+    "strokes": [
+     "#3A352C"
+    ],
+    "strokeWeight": 1.5
+   }
+  }
+ },
+ {
+  "command": "node.create",
+  "params": {
+   "type": "ellipse",
+   "x": 525,
+   "y": 657,
+   "width": 10,
+   "height": 10,
+   "parent": 2,
+   "name": "feature-pill-dot-3",
+   "props": {
+    "fill": "#FFE08A"
+   }
+  }
+ },
+ {
+  "command": "text.create",
+  "params": {
+   "text": "PULSE DIAGNOSTICS",
+   "x": 545,
+   "y": 648,
+   "parent": 2,
+   "props": {
+    "fontFamily": "IBM Plex Mono",
+    "fontStyle": "Medium",
+    "fontSize": 21,
+    "fill": "#F4EFE6",
+    "lineHeight": "130%",
+    "textAlign": "left",
+    "letterSpacing": "1px"
+   },
+   "name": "feature-pill-label-3"
+  }
+ },
+ {
+  "command": "shape.rectangle",
+  "params": {
+   "x": 805,
+   "y": 636,
+   "width": 201,
+   "height": 52,
+   "parent": 2,
+   "name": "feature-pill-4",
+   "props": {
+    "cornerRadius": 26.0,
+    "fill": "#1A1813",
+    "strokes": [
+     "#3A352C"
+    ],
+    "strokeWeight": 1.5
+   }
+  }
+ },
+ {
+  "command": "node.create",
+  "params": {
+   "type": "ellipse",
+   "x": 821,
+   "y": 657,
+   "width": 10,
+   "height": 10,
+   "parent": 2,
+   "name": "feature-pill-dot-4",
+   "props": {
+    "fill": "#F5B82E"
+   }
+  }
+ },
+ {
+  "command": "text.create",
+  "params": {
+   "text": "LOCAL-FIRST",
+   "x": 841,
+   "y": 648,
+   "parent": 2,
+   "props": {
+    "fontFamily": "IBM Plex Mono",
+    "fontStyle": "Medium",
+    "fontSize": 21,
+    "fill": "#F4EFE6",
+    "lineHeight": "130%",
+    "textAlign": "left",
+    "letterSpacing": "1px"
+   },
+   "name": "feature-pill-label-4"
+  }
+ },
+ {
+  "command": "shape.rectangle",
+  "params": {
+   "x": 257,
+   "y": 724,
+   "width": 566,
+   "height": 1164,
+   "parent": 2,
+   "name": "phone-body",
+   "props": {
+    "cornerRadius": 72,
+    "fill": "#07090B",
+    "strokes": [
+     "#3A352C"
+    ],
+    "strokeWeight": 2
+   }
+  }
+ },
+ {
+  "command": "effect.add",
+  "params": {
+   "ids": [
+    25
+   ],
+   "type": "dropShadow",
+   "effect": {
+    "type": "dropShadow",
+    "color": "#000000B3",
+    "offset": [
+     0,
+     38
+    ],
+    "radius": 68,
+    "spread": 0
+   }
+  }
+ },
+ {
+  "command": "image.place",
+  "params": {
+   "path": "images/android/shatrox-android-monitor-dark.png",
+   "x": 272,
+   "y": 739,
+   "width": 536,
+   "height": 1134,
+   "parent": 2,
+   "name": "monitor-screen",
+   "mode": "fill"
+  }
+ },
+ {
+  "command": "node.set",
+  "params": {
+   "ids": [
+    26
+   ],
+   "cornerRadius": 57
+  }
+ },
+ {
+  "command": "frame.create",
+  "params": {
+   "x": 1200,
+   "y": 0,
+   "width": 1024,
+   "height": 500,
+   "name": "shatrox-android-feature-graphic",
+   "props": {
+    "clip": true,
+    "fills": [
+     {
+      "type": "linearGradient",
+      "stops": [
+       "#100E0A",
+       "#1B140A"
+      ],
+      "from": [
+       0.0,
+       0.5
+      ],
+      "to": [
+       1.0,
+       0.5
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "command": "node.create",
+  "params": {
+   "type": "ellipse",
+   "x": -170,
+   "y": -80,
+   "width": 760,
+   "height": 760,
+   "parent": 27,
+   "name": "amber-glow",
+   "props": {
+    "fill": "#F5B82E",
+    "opacity": 0.12
+   }
+  }
+ },
+ {
+  "command": "effect.add",
+  "params": {
+   "ids": [
+    28
+   ],
+   "type": "layerBlur",
+   "effect": {
+    "type": "layerBlur",
+    "radius": 170
+   }
+  }
+ },
+ {
+  "command": "node.create",
+  "params": {
+   "type": "ellipse",
+   "x": 820,
+   "y": -220,
+   "width": 520,
+   "height": 520,
+   "parent": 27,
+   "name": "signal-glow",
+   "props": {
+    "fill": "#FF7A2F",
+    "opacity": 0.05
+   }
+  }
+ },
+ {
+  "command": "effect.add",
+  "params": {
+   "ids": [
+    29
+   ],
+   "type": "layerBlur",
+   "effect": {
+    "type": "layerBlur",
+    "radius": 160
+   }
+  }
+ },
+ {
+  "command": "shape.rectangle",
+  "params": {
+   "x": 58,
+   "y": 58,
+   "width": 372,
+   "height": 760,
+   "parent": 27,
+   "name": "phone-body",
+   "props": {
+    "cornerRadius": 47,
+    "fill": "#07090B",
+    "strokes": [
+     "#3A352C"
+    ],
+    "strokeWeight": 2
+   }
+  }
+ },
+ {
+  "command": "effect.add",
+  "params": {
+   "ids": [
+    30
+   ],
+   "type": "dropShadow",
+   "effect": {
+    "type": "dropShadow",
+    "color": "#000000B3",
+    "offset": [
+     0,
+     26
+    ],
+    "radius": 48,
+    "spread": 0
+   }
+  }
+ },
+ {
+  "command": "image.place",
+  "params": {
+   "path": "images/android/shatrox-android-monitor-dark.png",
+   "x": 70,
+   "y": 70,
+   "width": 348,
+   "height": 736,
+   "parent": 27,
+   "name": "monitor-screen",
+   "mode": "fill"
+  }
+ },
+ {
+  "command": "node.set",
+  "params": {
+   "ids": [
+    31
+   ],
+   "cornerRadius": 35
+  }
+ },
+ {
+  "command": "image.place",
+  "params": {
+   "path": "brand/logo/shatrox-logo-dark-1600.png",
+   "x": 464,
+   "y": 36,
+   "width": 314,
+   "height": 93,
+   "parent": 27,
+   "name": "shatrox-logo",
+   "mode": "fit"
+  }
+ },
+ {
+  "command": "node.create",
+  "params": {
+   "type": "ellipse",
+   "x": 819,
+   "y": 74,
+   "width": 8,
+   "height": 8,
+   "parent": 27,
+   "name": "badge-live-dot",
+   "props": {
+    "fill": "#FF7A2F"
+   }
+  }
+ },
+ {
+  "command": "text.create",
+  "params": {
+   "text": "COMPANION APP",
+   "x": 835,
+   "y": 66,
+   "parent": 27,
+   "props": {
+    "fontFamily": "IBM Plex Mono",
+    "fontStyle": "Medium",
+    "fontSize": 17,
+    "fill": "#C7BFAF",
+    "lineHeight": "130%",
+    "textAlign": "left",
+    "letterSpacing": "1px"
+   },
+   "name": "companion-badge-label"
+  }
+ },
+ {
+  "command": "text.create",
+  "params": {
+   "text": "Your robot,\nin your pocket.",
+   "x": 476,
+   "y": 148,
+   "parent": 27,
+   "props": {
+    "fontFamily": "Sora",
+    "fontStyle": "ExtraBold",
+    "fontSize": 60,
+    "fill": "#F4EFE6",
+    "lineHeight": "108%",
+    "textAlign": "left"
+   },
+   "name": "headline",
+   "width": 492
+  }
+ },
+ {
+  "command": "text.create",
+  "params": {
+   "text": "Monitor, drive, and diagnose your robot.\nPaired securely on your local network.",
+   "x": 478,
+   "y": 302,
+   "parent": 27,
+   "props": {
+    "fontFamily": "Sora",
+    "fontStyle": "Regular",
+    "fontSize": 24,
+    "fill": "#C7BFAF",
+    "lineHeight": "145%",
+    "textAlign": "left"
+   },
+   "name": "subline",
+   "width": 490
+  }
+ },
+ {
+  "command": "text.create",
+  "params": {
+   "text": "LIVE MJPEG  ·  DRIVE + STOP  ·  PULSE DIAGNOSTICS",
+   "x": 478,
+   "y": 408,
+   "parent": 27,
+   "props": {
+    "fontFamily": "IBM Plex Mono",
+    "fontStyle": "Medium",
+    "fontSize": 17,
+    "fill": "#F5B82E",
+    "lineHeight": "130%",
+    "textAlign": "left"
+   },
+   "name": "feature-line"
+  }
+ }
+]

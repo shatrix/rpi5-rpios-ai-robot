@@ -165,6 +165,7 @@ State transition: transcribing -> wake_listening
 | Web search | "search the web for Raspberry Pi 5 price" / "look up the latest Raspberry Pi news" | Sanitized Brave results summarized locally with source; clean fallback on error |
 | Web source follow-up | "where did you find that" | Names remembered source(s) without a new API call |
 | Repeat after me | "repeat after me anything" / "say after me hello" | Instant direct echo (`anything` / `hello`), no LLM/tools/network |
+| Android app / API | Pair via app + robot screen QR/6-digit code | TLS-pinned pairing, live monitor/control/diagnostics/MJPEG/power; app-only pairing (no voice pairing commands) |
 | Regular chat | "tell me a joke" / "how does memory work" | Local LLM chat without robot tools |
 | Mic cleanup | Silent for 10s | Mic icon clears |
 
@@ -471,3 +472,128 @@ Hands-on voice checks (speak after "Hey Jarvis"; follow-up window stays open):
 7. **Rollback check:** set `[repeat_command] enabled = false`, `sudo systemctl restart ai-chatbot`, say "repeat after me hello" -> normal chat path; restore `true` and restart.
 
 See [docs/plans/REPEAT_COMMAND_PLAN.md](docs/plans/REPEAT_COMMAND_PLAN.md) for trigger grammar, privacy details, and validation evidence.
+
+---
+
+## Android Companion App and Remote API Verification
+
+Automated coverage lives in `tests/unit/test_robot_api.py` (HTTPS/TLS material,
+health/auth, live aggregation, diagnostics, motion/explore/volume/assistant/
+listen/reset, camera snapshot/stream multipart, pairing request/code/lockout/
+expiry/rate-limit/QR overlay/hashed tokens/self-unpair, SSE snapshots, SSE/MJPEG
+framing, confirmed shutdown/reboot with injected power runner, mDNS
+properties/lifecycle), `tests/unit/test_camera_lease.py` (JPEG frame parser,
+capture request staleness, stream lease yielding, capture-slot priority,
+`rpicam-vid`-like session framing/preemption), and chatbot tests for
+`TEXT_QUERY`, `ANNOUNCE`, and `POWER_PREP` in
+`tests/unit/test_chatbot_client.py`. Android JVM tests live under
+`android/app/src/test` (`PairingQrTest`, `CertificatePinningTest`,
+`RobotRepositoryTest`) and instrumented Compose tests in
+`android/app/src/androidTest/java/dev/shatrox/robot/UiScreensTest.kt`.
+
+Local checks:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 pytest -v
+python3 -m py_compile python/*.py
+python3 -m ruff check python/ tests/
+
+cd android
+export ANDROID_HOME=/path/to/Android/Sdk
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+export JAVA_HOME=/path/to/jdk-21
+./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am instrument -w -e class dev.shatrox.robot.UiScreensTest \
+  dev.shatrox.robot.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+On the Pi after deploy + step 08 + restart:
+
+```bash
+sudo systemctl status shatrox-api
+sudo ls -l /etc/ai-chatbot/api-tls /etc/ai-chatbot/api.token /etc/ai-chatbot/api_tokens.json
+# expect 0600 root:root for cert/key/server_id/token/token-store (dir 0700)
+curl -sk https://127.0.0.1:8081/api/v1/health
+# expect {"status":"ok","service":"shatrox-api","api_version":1,"enabled":true,...}
+sudo grep -A16 '^\[api\]' /etc/ai-chatbot/config.ini
+sudo journalctl -u shatrox-api -n 100 --no-pager
+bash scripts-helpers/verify-robot.sh   # includes API service/TLS/health/info checks
+```
+
+Expected logs for the API:
+
+```text
+Shatrox API listening on https://0.0.0.0:8081 (enabled=True, robot=..., id=...)
+GET /api/v1/health -> 200 (... ms)
+POST /api/v1/pair/request -> 200 (... ms)
+POST /api/v1/pair -> 200 (... ms)
+GET /api/v1/info -> 200 (... ms)
+GET /api/v1/live -> 200 (... ms)
+GET /api/v1/camera/stream -> 200 (... ms)
+POST /api/v1/system/power -> 202 (... ms)
+```
+
+Access logs contain only method, path, HTTP status, and latency; tokens, pairing
+codes, query strings, and request bodies are never logged.
+
+Hands-on pairing/control checks on a physical Android 17 phone:
+
+1. **Discovery:** launch the app with no saved pairing; confirm Nearby robots
+   lists `_shatrox._tcp` robots (or use **Enter address manually** with the
+   robot IP and port `8081`).
+2. **Start pairing from app:** tap **Pair**; verify the robot screen switches
+   to `PAIRING MODE` with QR code, large 6-digit code, safety fingerprint, and
+   countdown, and the robot speaks: `Pairing mode. Scan the QR code on my screen
+   or enter the six digit code in the app.`
+3. **QR pairing:** scan the robot QR with the app; confirm certificate pins,
+   pairing completes, robot speaks `Your phone is now paired.`, screen briefly
+   shows `PHONE PAIRED`, and the app opens Monitor showing the robot name.
+4. **Manual code pairing (second device or camera denied):** confirm the app
+   shows the same `XXXX-XXXX` safety fingerprint as the robot screen, enter the
+   6-digit code, check the fingerprint confirmation box, and pair. Verify wrong
+   codes report remaining attempts (max 5) and lock out with robot speech
+   `Pairing failed.`; let a window expire to verify HTTP 410/`pairing_expired`
+   and `Pairing timed out.`; confirm robot-busy returns 409 without changing
+   the screen, and repeated pair requests return 429 rate limit.
+5. **Security:** inspect `/etc/ai-chatbot/api_tokens.json`; confirm only
+   SHA-256 hashes and device metadata are stored (no plaintext token). Confirm
+   insecure/certificate-mismatched connections fail and app shows a
+   fingerprint-mismatch error rather than connecting.
+6. **Monitor:** verify assistant state, motion/obstacle, service health,
+   sensor distances, volume, camera snapshot, and **Capture & describe** update.
+7. **Control:** test **EMERGENCY STOP** from Control and top bar, drive pad
+   forward/back/left/right with speed/duration/angle, explore start/stop,
+   obstacle behavior, volume slider/Mute/50%, typed assistant commands
+   (`what time is it`, `find my phone`, `check your vitals`), listen start/stop,
+   and reset conversation.
+8. **Live camera while driving:** enable **Live view while driving** on
+   Control; verify MJPEG frames update (`rpicam-vid` Low/Medium/High quality)
+   while drive commands work. Trigger `CAMERA_CAPTURE` or vision search during
+   streaming; confirm stream pauses/ends cleanly, still capture succeeds, app
+   reconnects, and no orphan `rpicam-vid` remains (`pgrep -a rpicam-vid`).
+   Confirm Emergency Stop acts immediately while streaming and backgrounding
+   the app stops the stream.
+9. **Diagnostics:** run Refresh and **Full diagnostic**; verify warnings-first
+   summary, vitals/storage/network/IP/services/devices/system cards, and
+   temporary camera capture cleanup.
+10. **Power:** in Settings open **Shut down robot** / **Reboot robot**; verify
+    the confirmation dialog requires hold-to-confirm, robot speaks `Shutting
+    down in 3 seconds.` / `Rebooting in 3 seconds.`, motors stop first, app
+    disables controls and shows reconnecting/offline state, and reboot
+    reconnects after the Pi returns. Test `power_prep_failed` by stopping motor
+    and chatbot services briefly (API returns 503 without powering off).
+11. **Unpair:** tap **Unpair this phone**; confirm the app clears the pairing
+    and the robot rejects that device token (HTTP 401). Verify **Forget robot
+    locally** clears only phone data and leaves server tokens intact.
+12. **Themes:** switch System / Light / Dark in Settings; verify all screens
+    follow Tactile Amber brand colors in both light and dark modes and survive
+    rotation/restart.
+13. **Rollback:** set `[api] enabled = false` in `/etc/ai-chatbot/config.ini`,
+    `sudo systemctl restart shatrox-api`, verify `/api/v1/health` returns 200
+    with `enabled=false` and `/api/v1/live` returns 503 `api_disabled`; restore
+    `true` and restart. For full stop: `sudo systemctl disable --now shatrox-api`.
+
+See [docs/ANDROID_APP.md](docs/ANDROID_APP.md) for the complete API/pairing/stream
+reference and [docs/results/ANDROID_APP_RESULTS.md](docs/results/ANDROID_APP_RESULTS.md)
+for validation evidence.

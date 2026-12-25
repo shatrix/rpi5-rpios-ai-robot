@@ -11,6 +11,9 @@ measured validation records.
 - [Voice Pipeline Architecture](VOICE_ARCHITECTURE.md) - current runtime
   component, state, routing, streaming, cancellation, motor, diagnostics,
   web-search, repeat-echo, telemetry, and deployment flows
+- [Android Companion App and Remote API](ANDROID_APP.md) - app usage, TLS
+  pairing, QR/manual pairing, remote API reference, MJPEG teleop, power
+  control, light/dark brand themes, build/install, and troubleshooting
 - [Verification Guide](../VERIFICATION_GUIDE.md) - hands-on tests and expected
   logs/telemetry
 - [Project README](../README.md) - overview, setup, configuration, complete
@@ -33,6 +36,9 @@ above and the evidence is under `results/`.
   echo command design, grammar, tests, and rollback
 - [Vision Navigation Hardening and Speed Plan](plans/VISION_NAVIGATION_PLAN.md) -
   settled-motion search/come-here design, cancel safety, and nav speed plan
+- [Android Companion App and Remote API Plan](plans/ANDROID_APP_PLAN.md) -
+  approved plan for the Android app, TLS pairing, MJPEG teleop, diagnostics,
+  power control, brand design system, and phased verification
 - [Arm Upgrade Plan](plans/ARM_UPGRADE_PLAN.md) - planned, not implemented arm
   extension
 
@@ -53,6 +59,9 @@ evidence live under `results/`:
   implementation, live Pi measurements, privacy, and rollback
 - [Vision Navigation Validation Results](results/VISION_NAVIGATION_RESULTS.md) -
   search/come-here hardening, capture/VLM benchmarks, and Pi validation
+- [Android Companion App Results](results/ANDROID_APP_RESULTS.md) - local and
+  device validation for the Android app, remote API, TLS pairing, live stream,
+  power control, and themes
 
 ## Organization rule
 

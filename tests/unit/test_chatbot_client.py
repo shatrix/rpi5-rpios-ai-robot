@@ -338,3 +338,103 @@ def test_handle_command_explore_matches_voice_path(chatbot_module, monkeypatch):
     assert bot.explore_active is True
     assert spoken == [result_text]
     assert bot.conversation_history[-1] == {"role": "assistant", "content": result_text}
+
+
+def test_handle_command_text_query_queues_worker_and_hides_text_in_logs(
+    chatbot_module, monkeypatch
+):
+    bot = _make_bot(chatbot_module, monkeypatch)
+    bot.wake_word_enabled = True
+    bot.set_state(chatbot_module.State.WAKE_LISTENING)
+    done = threading.Event()
+    seen = {}
+
+    def fake_answer(text):
+        seen["text"] = text
+        seen["state"] = bot.state.value
+        done.set()
+
+    monkeypatch.setattr(bot, "answer_question", fake_answer)
+    logs = []
+    monkeypatch.setattr(bot, "log", lambda msg, level="INFO": logs.append(str(msg)))
+
+    assert bot.handle_command("TEXT_QUERY:   what   time is it?  ") == "QUEUED"
+    assert done.wait(2.0)
+    assert seen["text"] == "what time is it?"
+    assert seen["state"] == "transcribing"
+    assert any("TEXT_QUERY accepted" in line for line in logs)
+    assert not any("what time is it" in line for line in logs)
+    assert not any("what   time" in line for line in logs)
+
+
+def test_handle_command_text_query_guards_state_and_bounds(chatbot_module, monkeypatch):
+    bot = _make_bot(chatbot_module, monkeypatch)
+    bot.wake_word_enabled = True
+    bot.set_state(chatbot_module.State.SPEAKING)
+    assert bot.handle_command("TEXT_QUERY: hello") == "BUSY: speaking"
+
+    bot.set_state(chatbot_module.State.WAKE_LISTENING)
+    assert bot.handle_command("TEXT_QUERY:    ") == "EMPTY"
+    assert bot.handle_command("TEXT_QUERY: " + "x" * 501) == "TOO_LONG"
+
+
+def test_handle_command_text_query_worker_error_recovers_to_idle(
+    chatbot_module, monkeypatch
+):
+    bot = _make_bot(chatbot_module, monkeypatch)
+    bot.wake_word_enabled = True
+    bot.set_state(chatbot_module.State.WAKE_LISTENING)
+    recovered = threading.Event()
+
+    def failing_answer(text):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(bot, "answer_question", failing_answer)
+    monkeypatch.setattr(bot, "trigger_display_event", lambda event: None)
+    monkeypatch.setattr(bot, "_return_to_idle_state", lambda: recovered.set())
+
+    assert bot.handle_command("TEXT_QUERY: hello") == "QUEUED"
+    assert recovered.wait(2.0)
+
+
+def test_handle_command_announce_queues_speech_in_order(chatbot_module, monkeypatch):
+    bot = _make_bot(chatbot_module, monkeypatch)
+    calls = []
+    done = threading.Event()
+
+    def fake_speak(text, allow_follow_up=True):
+        calls.append((text, allow_follow_up))
+        if len(calls) == 2:
+            done.set()
+
+    monkeypatch.setattr(bot, "speak_answer", fake_speak)
+    logs = []
+    monkeypatch.setattr(bot, "log", lambda msg, level="INFO": logs.append(str(msg)))
+
+    assert bot.handle_command("ANNOUNCE: Pairing mode. Scan the QR code.") == "QUEUED"
+    assert bot.handle_command("ANNOUNCE: Your phone is now paired.") == "QUEUED"
+    assert done.wait(2.0)
+    assert calls == [
+        ("Pairing mode. Scan the QR code.", False),
+        ("Your phone is now paired.", False),
+    ]
+    assert not any("Scan the QR code" in line for line in logs)
+    assert bot.handle_command("ANNOUNCE:   ") == "EMPTY"
+
+
+def test_handle_command_power_prep_stops_quietly(chatbot_module, monkeypatch):
+    bot = _make_bot(chatbot_module, monkeypatch)
+    bot.wake_word_enabled = True
+    bot.set_state(chatbot_module.State.WAKE_LISTENING)
+    bot.explore_active = True
+    stopped = []
+    notifications = []
+    monkeypatch.setattr(system_tools, "motor_stop", lambda: (stopped.append(True) or "Motors stopped"))
+    monkeypatch.setattr(bot, "speak_notification", lambda text: notifications.append(text))
+
+    assert bot.handle_command("POWER_PREP") == "OK"
+    assert stopped == [True]
+    assert notifications == []
+    assert bot.explore_active is False
+    assert bot.state == chatbot_module.State.WAKE_LISTENING
+    assert robot_ipc.read_motion_state()["action"] == "stopped"

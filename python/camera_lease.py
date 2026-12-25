@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Cross-process camera arbitration and MJPEG frame helpers.
+
+The Raspberry Pi camera is a single-owner device: ``rpicam-still`` captures
+used by the assistant/vision navigation/diagnostics and the ``rpicam-vid``
+MJPEG teleop stream must never open the camera at the same time.
+
+Arbitration uses three files under ``robot_ipc.RUNTIME_DIR``:
+- ``camera.capture.lock`` serializes still-capture callers.
+- ``camera.device.lock`` is an exclusive ``flock`` held while the camera is
+  in use (by a still capture or by the stream process).
+- ``camera.capture.request`` is a marker written by a waiting capture caller
+  so the stream can yield the camera, then resume after the capture clears it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import fcntl
+import os
+import time
+
+import robot_ipc
+
+CAPTURE_LOCK_NAME = "camera.capture.lock"
+DEVICE_LOCK_NAME = "camera.device.lock"
+CAPTURE_REQUEST_NAME = "camera.capture.request"
+MAX_CAPTURE_REQUEST_AGE = 30.0
+
+
+def _path(name):
+    return os.path.join(robot_ipc.RUNTIME_DIR, name)
+
+
+def _acquire_flock(fd, timeout=0.0, poll=0.05):
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(poll)
+        except OSError as exc:
+            if exc.errno in (errno.EAGAIN, errno.EACCES):
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(poll)
+                continue
+            raise
+
+
+def _release_flock(fd):
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+def _write_capture_request():
+    path = _path(CAPTURE_REQUEST_NAME)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, f"{os.getpid()} {time.time():.3f}\n".encode("ascii"))
+    finally:
+        os.close(fd)
+    try:
+        os.utime(path, None)
+    except OSError:
+        pass
+
+
+def _remove_capture_request():
+    try:
+        os.unlink(_path(CAPTURE_REQUEST_NAME))
+    except OSError:
+        pass
+
+
+def capture_request_pending(max_age=MAX_CAPTURE_REQUEST_AGE):
+    """Return True while a still-capture caller is waiting/using the camera."""
+    path = _path(CAPTURE_REQUEST_NAME)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    if time.time() - st.st_mtime > max_age:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def camera_capture_slot(timeout=8.0, wait_for_stream=6.0, poll=0.05):
+    """Reserve exclusive camera access for a still capture.
+
+    Yields True when the camera was reserved (caller must release through the
+    context manager) or False when the lease could not be obtained in time.
+    """
+    try:
+        os.makedirs(robot_ipc.RUNTIME_DIR, exist_ok=True)
+        capture_fd = os.open(_path(CAPTURE_LOCK_NAME), os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        # Degrade to an unarbitrated capture on hosts without the runtime dir.
+        yield True
+        return
+    device_fd = None
+    acquired = False
+    request_written = False
+    try:
+        if not _acquire_flock(capture_fd, timeout=timeout, poll=poll):
+            yield False
+            return
+        _write_capture_request()
+        request_written = True
+        device_fd = os.open(_path(DEVICE_LOCK_NAME), os.O_CREAT | os.O_RDWR, 0o600)
+        deadline = time.monotonic() + max(0.0, float(wait_for_stream))
+        while True:
+            if _acquire_flock(device_fd, timeout=0.0, poll=poll):
+                acquired = True
+                break
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(poll)
+        if not acquired:
+            yield False
+            return
+        yield True
+    finally:
+        if device_fd is not None:
+            if acquired:
+                _release_flock(device_fd)
+            try:
+                os.close(device_fd)
+            except OSError:
+                pass
+        if request_written:
+            _remove_capture_request()
+        _release_flock(capture_fd)
+        try:
+            os.close(capture_fd)
+        except OSError:
+            pass
+
+
+class CameraStreamLease:
+    """Exclusive camera device lease used by the MJPEG stream owner."""
+
+    def __init__(self, timeout=2.0, poll=0.05):
+        self.timeout = float(timeout)
+        self.poll = float(poll)
+        self._fd = None
+
+    @property
+    def active(self):
+        return self._fd is not None
+
+    def acquire(self):
+        if self._fd is not None:
+            return True
+        os.makedirs(robot_ipc.RUNTIME_DIR, exist_ok=True)
+        fd = os.open(_path(DEVICE_LOCK_NAME), os.O_CREAT | os.O_RDWR, 0o600)
+        deadline = time.monotonic() + self.timeout
+        try:
+            while True:
+                if capture_request_pending():
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(self.poll)
+                    continue
+                if _acquire_flock(fd, timeout=0.0, poll=self.poll):
+                    self._fd = fd
+                    return True
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(self.poll)
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return False
+
+    def release(self):
+        if self._fd is not None:
+            _release_flock(self._fd)
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+            self._fd = None
+
+    def yield_if_capture_waiting(self):
+        """Release the lease when a still capture is waiting; return True if yielded."""
+        if self._fd is not None and capture_request_pending():
+            self.release()
+            return True
+        return False
+
+
+class JpegStreamParser:
+    """Extract complete JPEG frames (SOI..EOI) from a byte stream.
+
+    Works for both raw concatenated JPEG frames (``rpicam-vid --codec mjpeg -o -``)
+    and multipart-wrapped streams. Corrupt/oversized data is dropped safely.
+    """
+
+    def __init__(self, max_buffer=4 * 1024 * 1024):
+        self.max_buffer = int(max_buffer)
+        self._buf = bytearray()
+        self.dropped_bytes = 0
+
+    def feed(self, chunk):
+        if not chunk:
+            return []
+        self._buf.extend(chunk)
+        if len(self._buf) > self.max_buffer * 2:
+            self.dropped_bytes += len(self._buf) - self.max_buffer
+            del self._buf[: len(self._buf) - self.max_buffer]
+        frames = []
+        while True:
+            start = self._buf.find(b"\xff\xd8")
+            if start < 0:
+                if self._buf and self._buf[-1] == 0xFF:
+                    self._buf[:] = self._buf[-1:]
+                else:
+                    self._buf.clear()
+                break
+            if start > 0:
+                self.dropped_bytes += start
+                del self._buf[:start]
+            end = self._buf.find(b"\xff\xd9", 2)
+            if end < 0:
+                if len(self._buf) > self.max_buffer:
+                    self.dropped_bytes += len(self._buf)
+                    self._buf.clear()
+                break
+            frame = bytes(self._buf[: end + 2])
+            del self._buf[: end + 2]
+            frames.append(frame)
+        return frames

@@ -82,6 +82,22 @@ def test_config_ini_required_sections_and_keys():
             "summary_max_tokens",
         },
         "repeat_command": {"enabled", "max_chars"},
+        "api": {
+            "enabled",
+            "host",
+            "port",
+            "robot_name",
+            "token_file",
+            "tls_cert_file",
+            "tls_key_file",
+            "server_id_file",
+            "token_store_file",
+            "pairing_ttl_seconds",
+            "pairing_max_attempts",
+            "pairing_rate_limit",
+            "pairing_rate_window_seconds",
+            "stream_profile",
+        },
         "stop_control": {
             "voice_stop_enabled",
             "stop_phrases",
@@ -453,6 +469,68 @@ def test_stop_control_module_installed_by_step_08():
     assert "/usr/local/bin/stop_control.py" in step08
 
 
+def test_remote_api_config_migration_preserves_explicit_false(tmp_path):
+    script = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    m = re.search(
+        r"python3 - \"\$SCRIPT_DIR/config/ai-chatbot\.ini\" /etc/ai-chatbot/config\.ini << 'PYEOF'\n(.*?)\nPYEOF",
+        script,
+        re.S,
+    )
+    assert m, "Could not locate inline config migration in step 08"
+
+    default_cfg = configparser.ConfigParser()
+    default_cfg.read(REPO_ROOT / "config" / "ai-chatbot.ini")
+    old = configparser.ConfigParser()
+    old.read_dict({section: dict(default_cfg.items(section)) for section in default_cfg.sections()})
+    old.remove_section("api")
+    target = tmp_path / "target.ini"
+    with target.open("w", encoding="utf-8") as f:
+        old.write(f)
+
+    res = subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    migrated = configparser.ConfigParser()
+    migrated.read(target)
+    assert migrated.has_section("api")
+    assert migrated.get("api", "enabled").strip() == "true"
+    assert migrated.get("api", "host").strip() == "0.0.0.0"
+    assert migrated.get("api", "port").strip() == "8081"
+    assert migrated.get("api", "tls_cert_file").strip() == "/etc/ai-chatbot/api-tls/cert.pem"
+    assert migrated.get("api", "tls_key_file").strip() == "/etc/ai-chatbot/api-tls/key.pem"
+    assert migrated.get("api", "token_store_file").strip() == "/etc/ai-chatbot/api_tokens.json"
+    assert migrated.get("api", "pairing_ttl_seconds").strip() == "120"
+    assert migrated.get("api", "stream_profile").strip() == "medium"
+
+    migrated.set("api", "enabled", "false")
+    with target.open("w", encoding="utf-8") as f:
+        migrated.write(f)
+    res = subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    migrated.read(target)
+    assert migrated.get("api", "enabled").strip() == "false"
+
+
+def test_remote_api_module_installed_by_step_08():
+    step08 = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    assert "python/robot_api.py" in step08
+    assert "/usr/local/bin/robot_api.py" in step08
+    assert "python/camera_lease.py" in step08
+    assert "/usr/local/bin/camera_lease.py" in step08
+    assert "qrcode" in step08
+    assert "zeroconf" in step08
+    assert "robot_api.py --init" in step08
+
+
 def test_qml_ipc_paths_match_runtime_dir_and_writers():
     qml = (REPO_ROOT / "qml" / "shatrox-display.qml").read_text(encoding="utf-8")
     props = re.findall(r'property string \w+File:\s*"([^"]+)"', qml)
@@ -465,6 +543,8 @@ def test_qml_ipc_paths_match_runtime_dir_and_writers():
         "/run/ai-robot/touch-trigger",
         "/run/ai-robot/photo-trigger",
         "/run/ai-robot/latest-photo.jpg",
+        "/run/ai-robot/pairing.json",
+        "/run/ai-robot/pairing-qr.png",
         "/run/ai-robot/volume-status",
         "/sys/class/thermal/thermal_zone0/temp",
     }
@@ -676,10 +756,12 @@ def test_docs_are_organized_and_markdown_links_resolve():
     # dedicated subfolders so the tree is easy to scan.
     assert {p.name for p in docs.glob("*.md")} == {
         "README.md",
+        "ANDROID_APP.md",
         "HARDWARE_CONNECTIONS.md",
         "VOICE_ARCHITECTURE.md",
     }
     assert {p.name for p in (docs / "plans").glob("*.md")} == {
+        "ANDROID_APP_PLAN.md",
         "ARM_UPGRADE_PLAN.md",
         "PULSE_SYSTEM_DIAGNOSTICS_PLAN.md",
         "REPEAT_COMMAND_PLAN.md",
@@ -687,6 +769,7 @@ def test_docs_are_organized_and_markdown_links_resolve():
         "VOICE_ROADMAP.md",
     }
     assert {p.name for p in (docs / "results").glob("*.md")} == {
+        "ANDROID_APP_RESULTS.md",
         "PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md",
         "VISION_NAVIGATION_RESULTS.md",
         "VOICE_PHASE0_BASELINE.md",
@@ -724,6 +807,26 @@ def test_docs_are_organized_and_markdown_links_resolve():
             assert resolved.exists(), (
                 f"Broken link in {md_file.relative_to(REPO_ROOT)}: {target}"
             )
+
+
+def test_android_campaign_hero_and_source_are_present():
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "images/android/shatrox-android-feature-graphic.png" in readme
+    assert "images/android/shatrox-android-hero.png" not in readme
+    required = [
+        "images/android/shatrox-android-feature-graphic.png",
+        "images/android/shatrox-android-hero.png",
+        "images/android/shatrox-android-monitor-dark.png",
+        "design/android-campaign/android-campaign.figcraft",
+        "design/android-campaign/android-campaign.script.json",
+        "design/android-campaign/build_campaign.py",
+    ]
+    for rel in required:
+        assert (REPO_ROOT / rel).is_file(), f"Missing Android campaign asset: {rel}"
+    script = (REPO_ROOT / "design/android-campaign/android-campaign.script.json").read_text(
+        encoding="utf-8"
+    )
+    assert "/home/" not in script and "shatrix" not in script
 
 
 def test_no_exif_gps_in_repo_images():

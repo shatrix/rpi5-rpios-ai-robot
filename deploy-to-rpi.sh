@@ -102,6 +102,13 @@ RSYNC_OPTS=(
     --exclude '.pytest_cache'
     --exclude '.ruff_cache'
     --exclude 'deploy-to-rpi.sh'
+    --exclude 'android/.gradle'
+    --exclude 'android/.kotlin'
+    --exclude 'android/build'
+    --exclude 'android/app/build'
+    --exclude 'android/local.properties'
+    --exclude 'android/.idea'
+    --exclude '*.iml'
 )
 
 if [ "$DRY_RUN" = true ]; then

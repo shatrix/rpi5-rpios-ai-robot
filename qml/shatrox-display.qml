@@ -43,6 +43,18 @@ ApplicationWindow {
     property bool isConfused: false
     property bool volHighlight: false
 
+    // Pairing overlay state (/run/ai-robot/pairing.json)
+    property bool pairingActive: false
+    property string pairingState: "idle"
+    property string pairingCode: ""
+    property string pairingQrSource: ""
+    property string pairingSafetyCode: ""
+    property string pairingRobotName: "Shatrox"
+    property string pairingPhoneName: ""
+    property string pairingMessage: ""
+    property real pairingExpiresAt: 0
+    property int pairingRemainingSeconds: 0
+
     // Organic motion state
     property real gazeX: 0
     property real gazeY: 0
@@ -1011,6 +1023,156 @@ ApplicationWindow {
     }
 
     // ============================================================
+    // ANDROID PAIRING OVERLAY (QR + 6-digit code + speech status)
+    // ============================================================
+    Rectangle {
+        id: pairingOverlay
+        anchors.fill: parent
+        color: "#0E0D0A"
+        visible: root.pairingActive
+        z: 1100
+
+        Rectangle {
+            x: 0
+            y: 0
+            width: parent.width
+            height: 3
+            color: root.colAmber
+        }
+
+        Text {
+            id: pairingTitle
+            x: 24
+            y: 16
+            text: root.pairingState === "success" ? "PHONE PAIRED"
+                : root.pairingState === "expired" ? "PAIRING TIMED OUT"
+                : root.pairingState === "error" ? "PAIRING FAILED"
+                : "PAIRING MODE"
+            color: root.colAmber
+            font.family: "Monospace"
+            font.pixelSize: 20
+            font.bold: true
+            font.letterSpacing: 2
+        }
+
+        Text {
+            anchors.right: parent.right
+            anchors.rightMargin: 24
+            y: 20
+            text: root.pairingRobotName
+            color: root.colHud
+            font.family: "Monospace"
+            font.pixelSize: 13
+        }
+
+        // QR code panel (active state only)
+        Rectangle {
+            id: pairingQrPanel
+            x: 24
+            y: 62
+            width: 196
+            height: 196
+            radius: 12
+            color: "#FFFFFF"
+            visible: root.pairingState === "active"
+
+            Image {
+                id: pairingQrImage
+                anchors.centerIn: parent
+                width: 176
+                height: 176
+                source: root.pairingQrSource
+                cache: false
+                smooth: false
+                fillMode: Image.PreserveAspectFit
+            }
+        }
+
+        Column {
+            x: root.pairingState === "active" ? 244 : 24
+            y: root.pairingState === "active" ? 66 : 112
+            width: root.pairingState === "active" ? 212 : 432
+            spacing: 8
+
+            Text {
+                visible: root.pairingState === "active"
+                text: "SCAN QR OR ENTER CODE"
+                color: root.colHud
+                font.family: "Monospace"
+                font.pixelSize: 12
+                font.bold: true
+            }
+
+            Text {
+                visible: root.pairingState === "active"
+                text: root.pairingCode
+                color: root.colAmberBright
+                font.family: "Monospace"
+                font.pixelSize: 54
+                font.bold: true
+                font.letterSpacing: 5
+            }
+
+            Text {
+                visible: root.pairingState === "active"
+                text: "Verify fingerprint: " + root.pairingSafetyCode
+                color: root.colText
+                font.family: "Monospace"
+                font.pixelSize: 13
+            }
+
+            Text {
+                visible: root.pairingState === "active"
+                text: "Expires in " + root.pairingRemainingSeconds + " s"
+                color: root.pairingRemainingSeconds <= 15 ? root.colAccent : root.colHud
+                font.family: "Monospace"
+                font.pixelSize: 13
+            }
+
+            Text {
+                visible: root.pairingState === "active"
+                text: "Waiting for your phone in the Shatrox app..."
+                color: root.colTextMuted
+                font.family: "Monospace"
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+                width: parent.width
+            }
+
+            Text {
+                visible: root.pairingState === "success"
+                text: root.pairingMessage !== "" ? root.pairingMessage : "Your phone is now paired."
+                color: root.colAmberBright
+                font.family: "Monospace"
+                font.pixelSize: 24
+                font.bold: true
+                wrapMode: Text.Wrap
+                width: parent.width
+            }
+
+            Text {
+                visible: root.pairingState === "success" && root.pairingPhoneName !== ""
+                text: root.pairingPhoneName
+                color: root.colText
+                font.family: "Monospace"
+                font.pixelSize: 16
+            }
+
+            Text {
+                visible: root.pairingState === "expired" || root.pairingState === "error"
+                text: root.pairingMessage !== "" ? root.pairingMessage
+                    : (root.pairingState === "expired" ? "Pairing timed out. Start pairing again from the app."
+                                                      : "Pairing failed. Start pairing again from the app.")
+                color: root.colAccent
+                font.family: "Monospace"
+                font.pixelSize: 20
+                wrapMode: Text.Wrap
+                width: parent.width
+            }
+        }
+    }
+
+    // ============================================================
     // ORGANIC MOTION TIMERS (Low CPU, event-driven)
     // ============================================================
 
@@ -1355,6 +1517,49 @@ ApplicationWindow {
         }
     }
 
+    // Android pairing overlay monitor (/run/ai-robot/pairing.json)
+    Timer {
+        id: pairingMonitor
+        interval: 250
+        running: true
+        repeat: true
+
+        property string pairingFile: "/run/ai-robot/pairing.json"
+        property string pairingQrFile: "/run/ai-robot/pairing-qr.png"
+
+        onTriggered: {
+            var content = fileReader.readFile(pairingFile)
+            if (content === "") {
+                root.pairingActive = false
+                root.pairingState = "idle"
+                root.pairingQrSource = ""
+                return
+            }
+            try {
+                var parsed = JSON.parse(content)
+                var state = parsed.state || "idle"
+                root.pairingState = state
+                root.pairingActive = state !== "idle"
+                root.pairingRobotName = parsed.robot_name || "Shatrox"
+                root.pairingCode = parsed.code || ""
+                root.pairingSafetyCode = parsed.safety_code || ""
+                root.pairingPhoneName = parsed.phone_name || ""
+                root.pairingMessage = parsed.message || ""
+                root.pairingExpiresAt = parsed.expires_at || 0
+                root.pairingQrSource = state === "active" ? "file://" + pairingQrFile : ""
+                if (state === "active" && root.pairingExpiresAt > 0) {
+                    root.pairingRemainingSeconds = Math.max(0, Math.ceil(root.pairingExpiresAt - Date.now() / 1000))
+                } else {
+                    root.pairingRemainingSeconds = 0
+                }
+            } catch (e) {
+                root.pairingActive = false
+                root.pairingState = "idle"
+                root.pairingQrSource = ""
+            }
+        }
+    }
+
     // Brand boot badge: Rox app icon on Obsidian background, then live face
     Timer {
         id: brandSplashTimer
@@ -1425,5 +1630,6 @@ ApplicationWindow {
         volumeMonitor.triggered()
         stateMonitor.triggered()
         motionMonitor.triggered()
+        pairingMonitor.triggered()
     }
 }

@@ -8,6 +8,11 @@ __pycache__/
 # Local test files
 *.log
 .DS_Store
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
 
 # IDE
 .vscode/
@@ -27,3 +32,19 @@ models/*.zip
 # Uncomment these if models are too big:
 # *.gguf
 # *.bin
+
+# Android / Gradle local artifacts and signing secrets
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/captures/
+android/local.properties
+android/.idea/
+*.iml
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties
+signing.properties

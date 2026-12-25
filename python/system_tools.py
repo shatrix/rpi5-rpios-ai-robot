@@ -12,7 +12,13 @@ import socket
 import os
 import time
 import threading
+from contextlib import nullcontext
 import robot_ipc
+
+try:
+    from camera_lease import camera_capture_slot
+except ImportError:
+    camera_capture_slot = None
 
 try:
     import system_diagnostics
@@ -692,6 +698,20 @@ def _capture_vision_frame(camera_cmd, prefix, chatbot, cancel_event=None):
         '--rotation', '180',
         '--nopreview',
     ])
+    slot_cm = (
+        camera_capture_slot(timeout=6.0, wait_for_stream=4.0)
+        if camera_capture_slot is not None
+        else nullcontext(True)
+    )
+    with slot_cm as acquired:
+        if not acquired:
+            chatbot.log("Camera capture skipped: camera is busy", "WARN")
+            return None
+        return _run_still_capture(args, image_path, chatbot, cancel_event)
+
+
+def _run_still_capture(args, image_path, chatbot, cancel_event):
+    """Run one rpicam-still capture while the camera lease is already held."""
     proc = None
     try:
         proc = subprocess.Popen(
