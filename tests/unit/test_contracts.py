@@ -37,7 +37,14 @@ def test_config_ini_required_sections_and_keys():
         "llm": {"backend", "think", "num_ctx", "keep_alive", "max_tokens"},
         "llamacpp": {"server_url", "model_name", "timeout"},
         "ollama": {"ollama_host", "network_timeout"},
-        "camera": {"enable", "vision_resolution", "nav_vision_resolution"},
+        "camera": {
+            "enable",
+            "vision_resolution",
+            "nav_vision_resolution",
+            "nav_capture_timeout_ms",
+            "nav_jpeg_quality",
+            "nav_immediate_capture",
+        },
         "fillers": {"enabled", "initial_delay", "repeat_min", "repeat_max", "max_count", "cache_dir", "phrases"},
         "wake_word": {"enabled", "model_path", "threshold"},
         "audio": {"speaker_device"},
@@ -269,6 +276,63 @@ def test_phase3_web_search_config_migration_and_install_contract(tmp_path):
     rerun = configparser.ConfigParser()
     rerun.read(target)
     assert rerun.get("web_search", "enabled").strip() == "false"
+
+
+def test_vision_nav_config_defaults_and_migration_contract(tmp_path):
+    script = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    assert "camera.nav_vision_resolution" in script
+
+    m = re.search(
+        r"python3 - \"\$SCRIPT_DIR/config/ai-chatbot\.ini\" /etc/ai-chatbot/config\.ini << 'PYEOF'\n(.*?)\nPYEOF",
+        script,
+        re.S,
+    )
+    assert m, "Could not locate inline config migration in step 08"
+
+    default_cfg = configparser.ConfigParser()
+    default_cfg.read(REPO_ROOT / "config" / "ai-chatbot.ini")
+    assert default_cfg.get("camera", "nav_vision_resolution") == "224x168"
+    assert default_cfg.get("camera", "nav_capture_timeout_ms") == "50"
+    assert default_cfg.get("camera", "nav_jpeg_quality") == "75"
+    assert default_cfg.get("camera", "nav_immediate_capture") == "true"
+
+    old = configparser.ConfigParser()
+    old.read_dict({section: dict(default_cfg.items(section)) for section in default_cfg.sections()})
+    old.set("camera", "nav_vision_resolution", "280x210")
+    old.remove_option("camera", "nav_capture_timeout_ms")
+    old.remove_option("camera", "nav_jpeg_quality")
+    old.remove_option("camera", "nav_immediate_capture")
+    target = tmp_path / "target.ini"
+    with target.open("w", encoding="utf-8") as f:
+        old.write(f)
+
+    res = subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    migrated = configparser.ConfigParser()
+    migrated.read(target)
+    assert migrated.get("camera", "nav_vision_resolution") == "224x168"
+    assert migrated.get("camera", "nav_capture_timeout_ms") == "50"
+    assert migrated.get("camera", "nav_jpeg_quality") == "75"
+    assert migrated.get("camera", "nav_immediate_capture") == "true"
+
+    migrated.set("camera", "nav_vision_resolution", "320x240")
+    with target.open("w", encoding="utf-8") as f:
+        migrated.write(f)
+    res2 = subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+    )
+    assert res2.returncode == 0, res2.stderr
+    rerun = configparser.ConfigParser()
+    rerun.read(target)
+    assert rerun.get("camera", "nav_vision_resolution") == "320x240"
 
 
 def test_repeat_command_config_migration_and_install_contract(tmp_path):
@@ -563,8 +627,8 @@ def test_docs_command_inventory_and_mermaid_fences_have_no_gaps():
     assert len(categories) >= 17
     readme_commands = readme[readme.index("**Complete voice command reference**"):]
     readme_commands = readme_commands[:readme_commands.index("Motion/vision commands are interruptible")]
-    arch_routing = architecture[architecture.index("## 10. Command Routing and Precedence"):]
-    arch_routing = arch_routing[:arch_routing.index("## 11. Telemetry Flow")]
+    arch_routing = architecture[architecture.index("## 11. Command Routing and Precedence"):]
+    arch_routing = arch_routing[:arch_routing.index("## 12. Telemetry Flow")]
     for category in categories:
         assert f"`{category}`" in readme_commands, f"README command reference missing {category}"
         assert f"`{category}`" in arch_routing, f"VOICE_ARCHITECTURE routing map missing {category}"
@@ -619,10 +683,12 @@ def test_docs_are_organized_and_markdown_links_resolve():
         "ARM_UPGRADE_PLAN.md",
         "PULSE_SYSTEM_DIAGNOSTICS_PLAN.md",
         "REPEAT_COMMAND_PLAN.md",
+        "VISION_NAVIGATION_PLAN.md",
         "VOICE_ROADMAP.md",
     }
     assert {p.name for p in (docs / "results").glob("*.md")} == {
         "PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md",
+        "VISION_NAVIGATION_RESULTS.md",
         "VOICE_PHASE0_BASELINE.md",
         "VOICE_PHASE1_GATE_CLOSURE.md",
         "VOICE_PHASE1_RESULTS.md",

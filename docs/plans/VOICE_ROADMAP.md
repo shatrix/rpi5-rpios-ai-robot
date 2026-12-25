@@ -16,7 +16,7 @@ command are implemented and validated; see
 [REPEAT_COMMAND_PLAN.md](REPEAT_COMMAND_PLAN.md). The complete command
 reference is in [README.md](../../README.md#controls-and-voice-commands) and the
 routing/precedence chart is in
-[VOICE_ARCHITECTURE.md](../VOICE_ARCHITECTURE.md#10-command-routing-and-precedence).
+[VOICE_ARCHITECTURE.md](../VOICE_ARCHITECTURE.md#11-command-routing-and-precedence).
 
 **Scope:** Phase 2 = acoustic robustness (software AEC/echo handling, wake/stop
 reliability, ASR/endpointing quality) — still planned/not implemented. Phase 3
@@ -103,6 +103,15 @@ Repeat-after-me echo command (implemented alongside Phase 3): feature-flagged
 deterministic payload extraction/echo, no LLM/tools/network, payload isolation,
 and privacy-safe length-only telemetry. See
 [REPEAT_COMMAND_PLAN.md](REPEAT_COMMAND_PLAN.md).
+
+Vision navigation hardening/speed (implemented, 2026-12-25): `VISION_SEARCH`
+and `VISION_COME_HERE` now wait for settled async motion before capture, stop
+motors on all cancel/error paths, retry camera/VLM once then abort cleanly,
+restore search heading, search toward the last-seen side, and use faster nav
+capture/VLM settings (`224x168`, `--immediate`, `-q 75`, `max_tokens 8`,
+exact-token prompts). See
+[VISION_NAVIGATION_PLAN.md](VISION_NAVIGATION_PLAN.md) and
+[VISION_NAVIGATION_RESULTS.md](../results/VISION_NAVIGATION_RESULTS.md).
 
 ---
 

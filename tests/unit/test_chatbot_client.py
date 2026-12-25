@@ -153,6 +153,21 @@ def test_display_state_and_confused_event_via_robot_ipc(chatbot_module, isolated
     assert st_after["event_ts"] > 0.0
 
 
+def test_nav_vision_config_defaults_and_clamps(chatbot_module, monkeypatch):
+    bot = _make_bot(chatbot_module, monkeypatch)
+    assert bot.get_nav_vision_resolution() == ("224", "168")
+    assert bot.get_nav_capture_timeout_ms() == 50
+    assert bot.get_nav_jpeg_quality() == 75
+    assert bot.get_nav_immediate_capture() is True
+
+    bot.config["camera"]["nav_capture_timeout_ms"] = "99999"
+    bot.config["camera"]["nav_jpeg_quality"] = "0"
+    bot.config["camera"]["nav_immediate_capture"] = "false"
+    assert bot.get_nav_capture_timeout_ms() == 2000
+    assert bot.get_nav_jpeg_quality() == 10
+    assert bot.get_nav_immediate_capture() is False
+
+
 def test_stop_recording_handoff_uses_captured_audio_file(chatbot_module, tmp_path, monkeypatch):
     bot = _make_bot(chatbot_module, monkeypatch)
     old_file = tmp_path / "old-recording.wav"

@@ -31,6 +31,8 @@ above and the evidence is under `results/`.
   deterministic self-awareness/diagnostics design
 - [Repeat After Me Command Plan](plans/REPEAT_COMMAND_PLAN.md) - deterministic
   echo command design, grammar, tests, and rollback
+- [Vision Navigation Hardening and Speed Plan](plans/VISION_NAVIGATION_PLAN.md) -
+  settled-motion search/come-here design, cancel safety, and nav speed plan
 - [Arm Upgrade Plan](plans/ARM_UPGRADE_PLAN.md) - planned, not implemented arm
   extension
 
@@ -49,6 +51,8 @@ evidence live under `results/`:
   Pulse local/Pi validation and package notes
 - [Brave Web Search Results](results/WEB_SEARCH_RESULTS.md) - Phase 3
   implementation, live Pi measurements, privacy, and rollback
+- [Vision Navigation Validation Results](results/VISION_NAVIGATION_RESULTS.md) -
+  search/come-here hardening, capture/VLM benchmarks, and Pi validation
 
 ## Organization rule
 

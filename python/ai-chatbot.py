@@ -635,7 +635,10 @@ class AIChatBot:
             'enable': 'true',
             'resolution': '640x480',
             'vision_resolution': '336x252',
-            'nav_vision_resolution': '280x210'
+            'nav_vision_resolution': '224x168',
+            'nav_capture_timeout_ms': '50',
+            'nav_jpeg_quality': '75',
+            'nav_immediate_capture': 'true'
         }
         config['behavior'] = {
             'chat_history_timeout': '300',
@@ -1488,8 +1491,35 @@ class AIChatBot:
         return self._parse_resolution('vision_resolution', 336, 252)
 
     def get_nav_vision_resolution(self):
-        """Parse [camera] nav_vision_resolution (default '280x210') into (width, height) strings"""
-        return self._parse_resolution('nav_vision_resolution', 280, 210)
+        """Parse [camera] nav_vision_resolution (default '224x168') into (width, height) strings"""
+        return self._parse_resolution('nav_vision_resolution', 224, 168)
+
+    def get_nav_capture_timeout_ms(self):
+        """Parse [camera] nav_capture_timeout_ms (default 50 ms, clamped 1-2000)."""
+        camera = self.config['camera'] if self.config.has_section('camera') else {}
+        try:
+            value = int(camera.get('nav_capture_timeout_ms', 50))
+        except Exception:
+            value = 50
+        return max(1, min(2000, value))
+
+    def get_nav_jpeg_quality(self):
+        """Parse [camera] nav_jpeg_quality (default 75, clamped 10-100)."""
+        camera = self.config['camera'] if self.config.has_section('camera') else {}
+        try:
+            value = int(camera.get('nav_jpeg_quality', 75))
+        except Exception:
+            value = 75
+        return max(10, min(100, value))
+
+    def get_nav_immediate_capture(self):
+        """Parse [camera] nav_immediate_capture (default true)."""
+        if not self.config.has_section('camera'):
+            return True
+        try:
+            return self.config['camera'].getboolean('nav_immediate_capture', fallback=True)
+        except Exception:
+            return True
 
     def _call_ollama(self, client, model, messages, options, tools=None):
         """Invoke Ollama chat with keep_alive and think flags (with safe fallback for older SDKs)"""

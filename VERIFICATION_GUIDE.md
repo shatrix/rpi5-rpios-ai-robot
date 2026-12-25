@@ -156,7 +156,7 @@ State transition: transcribing -> wake_listening
 | Stop | "stop" / "stop moving" | Direct motor stop / emergency stop |
 | Motor moves/turns | "move forward 2 seconds" / "turn left 90 degrees" | Stage 2 scoped motor tool; ACK immediate, stops after duration |
 | Explore / distance | "explore" / "how far is the obstacle?" | Direct explore mode / direct ultrasonic distance |
-| Vision search / come here | "find my phone" / "come here" / "follow me" | Background vision worker; "stop" or K1 interrupts |
+| Vision search / come here | "find my phone" / "come here" / "follow me" | Settled-motion background vision worker; exact-token VLM; "stop" or K1 always stops motors |
 | System shutdown | "shutdown system" / "power off" | Explicit Stage 2 scoped shutdown (test only when intended) |
 | Pulse vitals | "check your vitals" | Instant direct reply (<=2 sentences, no LLM) |
 | Pulse devices | "check your connected devices" | Quick read-only services/devices summary |
@@ -237,6 +237,53 @@ Hands-on checks:
 5. **Stuck listening / watchdog recovery:** if the robot is stuck in `listening` with no active recording, sending `START_RECORDING` (K1) must recover/start a new K1 turn. If an audio/VAD stall leaves a recording active past its limit, the watchdog must emit `WATCHDOG: ... forcing cleanup`, clear the `LISTENING...` indicator, return state to `wake_listening` (or `idle` if wake word disabled), and make wake/K1 responsive again. Either path emits `recording_watchdog_recovery` + `recording_discarded` + `turn_ended(outcome=discarded)` when called by the watchdog; max/no-speech paths log `Max recording time reached` or `No speech ... timeout`.
 
 Expected phase telemetry events: `follow_up_started`, `follow_up_timeout` or `follow_up_exit`, `llm_first_delta`, `tts_completed.first_audio_ms`, `tts_cancelled`, `turn_cancelled`, and on stuck-recording recovery `recording_watchdog_recovery`, `recording_discarded`, `turn_ended(outcome=discarded)`. See `docs/results/VOICE_PHASE1_RESULTS.md` for measured Phase 1 results and evidence (all gates passed 2026-12-24, including human WER and phone acoustic calibration), `docs/VOICE_ARCHITECTURE.md` for Mermaid architecture/flow/deployment diagrams, `docs/results/VOICE_PHASE1_GATE_CLOSURE.md` for the gate-closure runbook, and `tools/phase1-gates/README.md` for the curated regression harnesses (useful after microphone/model/motor changes; not runtime code).
+
+---
+
+## Vision Navigation Verification (Search / Come-Here)
+
+Automated coverage lives in `tests/unit/test_vision_navigation.py` (21 tests: motion wait/cancel/timeout, capture `--immediate`/quality/size flags and cancel, camera/VLM retry-and-abort, search 8-position/restore-heading flow, pre-start cancel, turn error stop, come-here turn/forward settle order, last-seen-side search, final-attempt behavior, blocked obstacle handling, exact-token parsing) plus config/migration contracts in `tests/unit/test_contracts.py` and getters in `tests/unit/test_chatbot_client.py`. Benchmarks use `tools/vision-nav-bench.py`.
+
+Local checks:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 pytest -v tests/unit/test_vision_navigation.py
+python3 -m py_compile python/*.py tools/vision-nav-bench.py
+python3 -m ruff check python/ tests/ tools/vision-nav-bench.py
+```
+
+On the Pi after deploy + step 08 + restart:
+
+```bash
+sudo grep -A10 '^\[camera\]' /etc/ai-chatbot/config.ini
+# Expect nav_vision_resolution=224x168, nav_capture_timeout_ms=50,
+# nav_jpeg_quality=75, nav_immediate_capture=true (or custom values)
+sudo bash scripts-helpers/verify-robot.sh
+
+# Reproducible capture/VLM latency benchmark (read-only camera/VLM, no motion)
+python3 tools/vision-nav-bench.py --capture-res 224x168 --immediate \
+  --capture-timeout-ms 50 --quality 75 --max-tokens 8 --task all \
+  --object phone --repeats 1 --json-out /tmp/vision-nav-bench.json
+```
+
+Expected logs/telemetry:
+
+- `Vision search started for: <object>` / `Vision come-here mode started`
+- `Searching position N/8`; turn completion happens before the next capture
+- `Using local llama-server (vision): ...` on VLM calls
+- `vision_navigation_started` with `mode=search|come_here`; `vision_navigation_completed` with `result_chars`; cancelled runs emit `vision_navigation_cancelled` and suppress completion TTS
+- Never logged: image contents or target/person description beyond existing privacy-safe lengths
+
+Hands-on checks (clear floor, person/object visible; use K1 or voice stop whenever needed):
+
+1. **"Hey Jarvis, find my phone"** -> rotates in 45-degree steps, pausing between positions before capture; announces `Found it! The phone is ...` or `I couldn't find the phone nearby...`; a miss completes the final turn back to the starting heading.
+2. **"Hey Jarvis, come here"** / **"follow me"** -> approaches in short settled steps, stops with `I'm here!` on close approach, stops safely on obstacle; if the person leaves the frame it searches toward the last-seen side.
+3. **Cancel safety:** say `stop`/press K1/send `STOP_MOTION` during a turn or forward step -> motors stop immediately, loop exits, no stale completion reply is spoken.
+4. **Camera failure:** with the camera unavailable/covered so capture fails twice -> stops motors and replies `Camera capture failed.` (does not run all 8/15 retries or claim the object/person is absent).
+5. **VLM failure:** if llama-server vision is unavailable for two attempts -> stops motors and replies `Vision model is unavailable right now.`
+6. **Rollback/speed check:** compare config values and benchmark output; rollback to old nav settings is config-only: `nav_vision_resolution = 280x210`, `nav_capture_timeout_ms = 350`, `nav_jpeg_quality = 93`, `nav_immediate_capture = false`, then `sudo systemctl restart ai-chatbot`.
+
+See [docs/plans/VISION_NAVIGATION_PLAN.md](docs/plans/VISION_NAVIGATION_PLAN.md) and [docs/results/VISION_NAVIGATION_RESULTS.md](docs/results/VISION_NAVIGATION_RESULTS.md) for design, benchmark data, and Pi validation evidence; flow chart is in [docs/VOICE_ARCHITECTURE.md](docs/VOICE_ARCHITECTURE.md) section 10.
 
 ---
 

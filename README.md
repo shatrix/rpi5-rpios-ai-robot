@@ -160,8 +160,8 @@ All voice intents, socket commands, and routing precedence are listed in [Contro
 ### Vision and Robot Face
 
 - Press **K3** to capture an image and describe it with the local VLM.
-- **Vision search:** Rotates in 45-degree steps, captures compact frames (`280x210`), queries the VLM, and announces the object location.
-- **Come-here mode:** Tracks a person with short turn/approach commands and stops on close approach or obstacle.
+- **Vision search:** Rotates in 45-degree steps, waits for each turn to settle, captures compact frames (`224x168` default) with fast immediate capture, queries the local VLM with exact one-token prompts, and announces the object location; a miss completes the circle back to the starting heading.
+- **Come-here mode:** Tracks a person with settled turn/approach steps, searches toward the last-seen side when the person leaves the frame, and stops safely on close approach, obstacle, or cancellation.
 - **Tactile Amber face:** Expressive amber eyes, saccades, blinking, breathing, obstacle reflexes, Q&A drawer with a 6-second post-speech hold, camera viewfinder overlay, temperature dot, and speaker-cone volume indicator.
 
 ### Measured Local Performance
@@ -173,8 +173,10 @@ Measured on Raspberry Pi 5 (4 GB RAM) with the default offline stack:
 | Short text Q&A (warm) | **3.3s (~13.4 t/s)** | 4.1s (~10.5 t/s) |
 | Zero-parameter commands (time/date/distance/stop/camera) | **<0.1s** | <0.1s |
 | Camera description (`336x252`) | **5.4s** | 9.3s |
-| Vision search / person tracking (`280x210`) | **3.2s/frame** | 6.2s/frame |
+| Vision search / person tracking (legacy `280x210` baseline) | **3.2s/frame** | 6.2s/frame |
 | Resident RSS (model pinned) | **~1.43 GB** | ~1.3 GB |
+
+Current vision-navigation defaults (`224x168`, `--immediate`, exact one-token prompts) measured **2.2-2.5 s first-run VLM + ~0.3-0.5 s capture** per orientation on the Pi; see [docs/results/VISION_NAVIGATION_RESULTS.md](docs/results/VISION_NAVIGATION_RESULTS.md).
 
 ---
 
@@ -243,7 +245,7 @@ flowchart TD
     R -->|"12 MOTOR_EXPLORE"| EXPL["Direct explore mode"]
     R -->|"13 DISTANCE_QUERY"| DIST["Direct ultrasonic distance"]
     R -->|"14 WEB_SEARCH (enabled)"| WEB["Direct web search handler<br/>source follow-up or Brave + local summary/fallback"]
-    R -->|"15-16 VISION_SEARCH / VISION_COME_HERE"| VIS["Direct background vision worker<br/>interruptible with stop or K1"]
+    R -->|"15-16 VISION_SEARCH / VISION_COME_HERE"| VIS["Direct background vision worker<br/>settled motion, cancel-safe<br/>interruptible with stop or K1"]
     R -->|"17 SYSTEM_DIAGNOSTICS (enabled)"| PULSE["Direct read-only Pulse diagnostics"]
     R -->|"no category"| CHAT["Regular local LLM chat<br/>no robot tools"]
     REP --> OUT["TTS / Q&A display / telemetry / follow-up"]
@@ -360,8 +362,8 @@ Logs use `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/run/ai-robot/d
 | Pulse diagnostics | `SYSTEM_DIAGNOSTICS` | Stage 1 direct deterministic, read-only | "check your vitals", "do you have internet connection", "what is your local IP address", "what's the current used storage", "check your connected devices", "run full diagnostic" |
 | Web search | `WEB_SEARCH` | Stage 1 direct Brave query + local summary (feature-flagged) | "search the web for Raspberry Pi 5 price", "look up the latest Raspberry Pi news", "what's the current weather", "what is the weather tomorrow" |
 | Web source follow-up | `WEB_SEARCH` | Stage 1 direct local memory, no API call | "where did you find that", "what was your source", "where is that from" |
-| Vision search | `VISION_SEARCH` | Stage 1 direct background worker | "find my phone", "look for the red ball", "scan for my keys", "where is the cat in this room" |
-| Come here / follow | `VISION_COME_HERE` | Stage 1 direct background worker | "come here", "come to me", "follow me" |
+| Vision search | `VISION_SEARCH` | Stage 1 direct background worker: settled 45-degree scan, exact-token VLM, cancel-safe stop, heading restore | "find my phone", "look for the red ball", "scan for my keys", "where is the cat in this room" |
+| Come here / follow | `VISION_COME_HERE` | Stage 1 direct background worker: settled approach steps, last-seen-side search, obstacle/cancel safety | "come here", "come to me", "follow me" |
 | System shutdown | `SHUTDOWN_COMMAND` | Stage 2 scoped `shutdown_system` tool | "shutdown system", "shut down", "power off", "turn off the robot" |
 | Regular chat | `CHAT` (no category) | Local LLM chat without robot tools | "tell me a joke", "how does memory work?", "what is the capital of Egypt?" |
 
@@ -456,9 +458,23 @@ Restart `ai-chatbot` after changing backend settings. Network Ollama mode falls 
 Key runtime defaults:
 
 - `[llm] think = false`, `keep_alive = -1`, `num_ctx = 2048`, `max_tokens = 60`
-- `[camera] vision_resolution = 336x252`, `nav_vision_resolution = 280x210`
+- `[camera] vision_resolution = 336x252`, `nav_vision_resolution = 224x168`, `nav_capture_timeout_ms = 50`, `nav_jpeg_quality = 75`, `nav_immediate_capture = true`
 - `[wake_word] model_path = /usr/share/openwakeword-models/hey_jarvis_v0.1.onnx`, `threshold = 0.5`, `audio_auto_gain = 0`, `audio_noise_suppression = 0`
 - Wake threshold 0.5 replaces old 0.3 default (old 0.3 produced false wake triggers in noisy baseline; 0 false wakes in the 60-min noisy-household soak); setup step 08 migrates legacy `0.3`/`15`/`2` values to these verified defaults.
+- Setup step 08 migrates the old nav `280x210` default to `224x168` and preserves custom values; rollback is config-only (`280x210`, `350`, `93`, `false`).
+
+### Vision Navigation (Search / Come-Here)
+
+Configured under `[camera]`; `VISION_SEARCH` (`find my ...`, `look for ...`) and `VISION_COME_HERE` (`come here`, `follow me`) are Stage 1 direct background workers with cancel-safe settled motion and no LLM command parser.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `nav_vision_resolution` | `224x168` | Frame size sent to the nav VLM; smaller is faster (e.g. `160x120`) while larger preserves detail (`280x210` legacy baseline) |
+| `nav_capture_timeout_ms` | `50` | `rpicam-still -t` delay for nav frames (ms, clamped 1-2000) |
+| `nav_jpeg_quality` | `75` | Nav JPEG quality (clamped 10-100) |
+| `nav_immediate_capture` | `true` | Pass `--immediate` to skip the preview phase (~300 ms faster); `false` restores delayed capture |
+
+Every nav motion step waits for `motion.json` to reach `stopped` before the next capture and sends motor stop on cancel/timeout/error. Camera/VLM failures retry once then abort with a clear error instead of reporting "couldn't find". Nav VLM requests use `temperature=0.0`, `num_predict=8`, and exact one-token prompts. Bench on the Pi with `python3 tools/vision-nav-bench.py --capture-res 224x168 --immediate --capture-timeout-ms 50 --quality 75 --max-tokens 8`. See [docs/results/VISION_NAVIGATION_RESULTS.md](docs/results/VISION_NAVIGATION_RESULTS.md) for measured Pi latency/accuracy tradeoffs and [docs/VOICE_ARCHITECTURE.md](docs/VOICE_ARCHITECTURE.md) section 10 for the flow chart.
 
 ### Stop Controls While Moving
 
@@ -813,6 +829,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 | `scripts-helpers/` | `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, `voice-bench`, `voice-bench-corpus.json`, `record-human-corpus`, deprecated `import-ollama-models.sh` |
 | `config/`, `configs/` | Default `ai-chatbot.ini`, logrotate config, tmpfiles config, `sysctl-ai-robot.conf` (`vm.swappiness = 10`) |
 | `tools/phase1-gates/` | Curated Phase 1 gate/soak/acoustic regression harnesses; not installed at runtime (see its `README.md`) |
+| `tools/vision-nav-bench.py` | Reproducible nav capture/VLM latency and answer benchmark harness |
 | `brand/` | Visual identity: Rox mascot, Shatrox lockups, app icon, brand sheet, SIL OFL fonts, vector sources, build script, and usage rules |
 | `tests/` | Unit, contract, privacy, and mocked-E2E suites |
 | `docs/` | [Documentation Index](docs/README.md): current reference docs at top level (`HARDWARE_CONNECTIONS.md`, `VOICE_ARCHITECTURE.md`), plans/roadmaps in `plans/`, and baselines/results/validation records in `results/` |

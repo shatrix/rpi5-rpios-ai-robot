@@ -527,7 +527,65 @@ flowchart LR
   is never logged or emitted in telemetry; the normal Q&A display shows the
   spoken reply. No `llm_request_started`/`llm_first_delta` events occur.
 
-## 10. Command Routing and Precedence
+## 10. Vision Navigation Flow
+
+Vision search (`VISION_SEARCH`: `find my ...`, `look for ...`) and come-here
+(`VISION_COME_HERE`: `come here`, `follow me`) run in an interruptible
+background worker implemented in `python/system_tools.py`. The worker registers
+a per-run cancel event, returns the chatbot to `wake_listening` immediately,
+and uses shared motion/capture helpers so async motor commands never overlap
+the next frame capture. Defaults: `nav_vision_resolution=224x168`,
+`nav_capture_timeout_ms=50`, `nav_jpeg_quality=75`,
+`nav_immediate_capture=true`, VLM `temperature=0.0`, `num_predict=8`.
+
+```mermaid
+flowchart TD
+    CMD["VISION_SEARCH or VISION_COME_HERE"] --> REG["Register per-run cancel event; return to wake_listening"]
+    REG --> CAP["_capture_vision_frame<br/>rpicam-still immediate nav settings<br/>configurable resolution/quality"]
+    CAP -->|"2 failures"| CAMERR["Stop motors<br/>'Camera capture failed.'"]
+    CAP --> VLM["_query_nav_vision_with_retry<br/>exact one-token prompt, max_tokens 8"]
+    VLM -->|"2 failures"| LLMERR["Stop motors<br/>'Vision model is unavailable right now.'"]
+    VLM --> DECIDE["Parse token and decide next action"]
+    DECIDE -->|"search found"| FOUND["Show overlay; return found result"]
+    DECIDE -->|"search miss"| TURN["_run_vision_motion turn_right 45<br/>(restore heading after final miss)"]
+    DECIDE -->|"come-here person visible"| APPROACH["_run_vision_motion turn (optional)<br/>+ move_forward 1.0-1.5 s"]
+    DECIDE -->|"come-here no person"| SCAN["_run_vision_motion turn toward<br/>last-seen side or right 45"]
+    DECIDE -->|"come-here close"| CLOSE["Stop motors; return 'I'm here!'"]
+    TURN --> WAIT["_wait_for_motion_stopped<br/>poll motion.json; cancel-aware"]
+    APPROACH --> WAIT
+    SCAN --> WAIT
+    WAIT -->|"stopped + settle"| CAP
+    WAIT -->|"cancel"| STOP["Stop motors; return cancelled; suppress stale TTS"]
+    WAIT -->|"timeout/error/blocked"| SAFE["Stop motors; return obstacle/motor error"]
+    FOUND --> MET["Telemetry: vision_navigation_started/completed/cancelled"]
+    CAMERR --> MET
+    LLMERR --> MET
+    CLOSE --> MET
+    STOP --> MET
+    SAFE --> MET
+```
+
+- **Search:** 8 positions (45-degree right turns) with capture only after the
+  turn settles; exact-token VLM prompt `YES_LEFT/YES_CENTER/YES_RIGHT/NO`
+  (parser also accepts free text); found frame becomes the photo overlay; on
+  miss the final 45-degree turn returns the robot to its starting heading.
+- **Come-here:** waits for every turn/forward move to settle before the next
+  capture; `YES_CLOSE` stops with `I'm here!`; left/right turn 20 degrees then
+  move forward 1.0 s at 60%; centered moves 1.5 s; generic person 1.0 s; no
+  person rotates 45 degrees toward the last-seen side (or right if none);
+  up to 15 attempts; obstacle-blocked/timeout/error stops safely.
+- **Cancel and failure safety:** every cancel/error path sends motor stop;
+  camera frames are captured with a cancel-aware `rpicam-still` process and
+  deleted after use (except the found overlay); one retry is allowed for
+  camera or VLM failures, then the command aborts cleanly. Search/come-here
+  never expose robot tools to the VLM.
+- **Speed:** nav resolution `224x168` (vs normal camera description
+  `336x252`), immediate capture (`--immediate`, `-q 75`, `--thumb none`, small
+  `-t`), and tight output limits cut Pi first-run VLM latency by ~33-36%
+  (baseline benchmark and rollback in
+  [results/VISION_NAVIGATION_RESULTS.md](results/VISION_NAVIGATION_RESULTS.md)).
+
+## 11. Command Routing and Precedence
 
 `detect_command_category()` in `python/system_tools.py` evaluates Stage 1 in
 a fixed priority order. The complete map of every voice command category,
@@ -584,8 +642,8 @@ flowchart TD
 | 12 | `MOTOR_EXPLORE` | "explore", "start exploring", "roam around", "wander around" | Direct `motor_explore()` | No |
 | 13 | `DISTANCE_QUERY` | "how far is the obstacle", "what's the distance", "check distance" | Direct `get_distance()` | No |
 | 14 | `WEB_SEARCH` | explicit search, current-info/weather hints, "where did you find that" | Direct `_handle_web_search`: source follow-up from memory, or Brave query + sanitized local summary/fallback; no robot tools exposed | Summary only |
-| 15 | `VISION_SEARCH` | "find my phone", "look for the red ball", "scan for my keys" | Direct background vision worker; interruptible with `stop`/K1 | No command parser |
-| 16 | `VISION_COME_HERE` | "come here", "come to me", "follow me" | Direct background vision worker; interruptible with `stop`/K1 | No command parser |
+| 15 | `VISION_SEARCH` | "find my phone", "look for the red ball", "scan for my keys" | Direct background vision worker: settled 45-degree scan, exact-token VLM, cancel-safe stop, heading restore; interruptible with `stop`/K1 | No command parser |
+| 16 | `VISION_COME_HERE` | "come here", "come to me", "follow me" | Direct background vision worker: settled approach steps, last-seen-side search, obstacle/cancel safety; interruptible with `stop`/K1 | No command parser |
 | 17 | `SYSTEM_DIAGNOSTICS` | "check your vitals", "check your devices", "what is your local IP", "run full diagnostic" | Direct read-only Pulse collectors/formatter | No |
 | none | `CHAT` | "tell me a joke", "how does memory work", general questions | Local LLM chat with recent history and no robot tools | Yes |
 
@@ -598,7 +656,7 @@ action commands keep precedence. Stage 2 receives only the matching tool
 schema (`CATEGORY_TOOL_MAP`); if the LLM returns no tool call, the chatbot asks
 for clarification. Regular chat never exposes tools.
 
-## 11. Telemetry Flow
+## 12. Telemetry Flow
 
 ```mermaid
 flowchart LR
@@ -636,12 +694,15 @@ search results are sanitized; source follow-ups and query-empty/error paths do
 not call the LLM. Repeat-after-me adds `repeat_command_completed` (plus
 `route_selected`/`direct_command_completed` with `category=REPEAT_COMMAND`)
 and never calls the LLM or tools; only lengths/enums/timings are recorded.
+Vision navigation adds `vision_navigation_started/completed/cancelled` (only
+mode/result char length, never object/person names or image content); its
+internal VLM requests still emit normal `llm_*` events.
 
-## 12. Module Ownership / Change Map
+## 13. Module Ownership / Change Map
 
 | Concern | Owner | Tests |
 |---|---|---|
-| Chat router / Stage 1 categories / tools | `python/system_tools.py` | `tests/unit/test_system_tools.py` |
+| Chat router / Stage 1 categories / tools / vision navigation | `python/system_tools.py` | `tests/unit/test_system_tools.py`, `tests/unit/test_vision_navigation.py` |
 | Pulse deterministic parser, collectors, formatter, full diagnostic | `python/system_diagnostics.py` | `tests/unit/test_system_diagnostics.py`, `tests/unit/test_voice_metrics.py` corpus invariant |
 | Phase 3 Brave client, secret loader, trigger parser, sanitizer, cache | `python/web_search.py` | `tests/unit/test_web_search.py`, `tests/unit/test_voice_metrics.py` |
 | Repeat-after-me parser, payload cleaner, config/CLI | `python/repeat_command.py` | `tests/unit/test_repeat_command.py` |
@@ -655,7 +716,7 @@ and never calls the LLM or tools; only lengths/enums/timings are recorded.
 | Install/config migration + sysctl | `scripts/08-install-services.sh`, `configs/sysctl-ai-robot.conf` | `tests/unit/test_contracts.py` |
 | llama-server memory safety | `services/llama-server.service` (`--cache-ram 0`) | `tests/unit/test_contracts.py`, 60-min soak evidence |
 
-## 13. Feature Flags and Rollback
+## 14. Feature Flags and Rollback
 
 | Flag | Production value | Off behavior |
 |---|---|---|
@@ -672,13 +733,13 @@ Rollback procedure: edit `/etc/ai-chatbot/config.ini`, set the flags to false,
 and `sudo systemctl restart ai-chatbot`; no schema/database migration is
 required.
 
-## 14. Deployment, Config Migration, and Memory Safety
+## 15. Deployment, Config Migration, and Memory Safety
 
 ```mermaid
 flowchart LR
     REPO["repo source of truth"] -->|"./deploy-to-rpi.sh"| PI["~/rpi5-rpios-ai-robot on Pi"]
     PI -->|"sudo ./setup.sh --force --step 08"| INST["Install runtime code, QML, services, helpers"]
-    INST --> CFG["Config migration: old prompts -> final spoken prompt<br/>threshold 0.3 -> 0.5<br/>audio_auto_gain 15 -> 0; audio_noise_suppression 2 -> 0<br/>adds [diagnostics] keys (enabled=true)<br/>adds [web_search] keys (enabled=true)<br/>adds [repeat_command] keys (enabled=true)"]
+    INST --> CFG["Config migration: old prompts -> final spoken prompt<br/>threshold 0.3 -> 0.5<br/>audio_auto_gain 15 -> 0; audio_noise_suppression 2 -> 0<br/>adds [diagnostics] keys (enabled=true)<br/>adds [web_search] keys (enabled=true)<br/>adds [repeat_command] keys (enabled=true)<br/>camera nav keys + 280x210 -> 224x168"]
     INST --> SVC["llama-server.service:<br/>--cache-ram 0; drop --cache-reuse 256"]
     INST --> SYS["/etc/sysctl.d/99-ai-robot.conf:<br/>vm.swappiness = 10"]
     CFG --> RUN["Restart affected services; verify-robot.sh"]
@@ -712,6 +773,12 @@ flowchart LR
   missing `[repeat_command]` keys (preserving an explicit `enabled=false`
   rollback). Parser/router/Pi validation and rollback are in
   [REPEAT_COMMAND_PLAN.md](plans/REPEAT_COMMAND_PLAN.md).
+- **Vision navigation tuning:** step 08 adds `[camera]`
+  `nav_capture_timeout_ms`, `nav_jpeg_quality`, `nav_immediate_capture`, and
+  migrates the old default `nav_vision_resolution=280x210` to `224x168` while
+  preserving explicit custom values. Rollback to the old defaults is config-only
+  (`280x210`, `350`, `93`, `false`); benchmark/validation results are in
+  [VISION_NAVIGATION_RESULTS.md](results/VISION_NAVIGATION_RESULTS.md).
 - **Evidence and reproducible helpers:** `scripts-helpers/record-human-corpus`
   records the 30-phrase human corpus; `scripts-helpers/voice-bench` produces
   true-human WER/router results; phone acoustic session/K1 calibration and

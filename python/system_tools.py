@@ -32,6 +32,16 @@ except ImportError:
 # Motor control socket path
 MOTOR_SOCKET = robot_ipc.MOTOR_SOCKET
 
+# Vision-navigation reliability / speed defaults
+_VISION_CAPTURE_ERROR_LIMIT = 2
+_VISION_MODEL_ERROR_LIMIT = 2
+_VISION_CAPTURE_FAILURE_MESSAGE = "Camera capture failed."
+_VISION_QUERY_MAX_TOKENS = 8
+_VISION_QUERY_TEMPERATURE = 0.0
+_MOTION_POLL_INTERVAL_S = 0.05
+_VISION_SETTLE_SECONDS = 0.05
+_VISION_MOTION_TIMEOUT_S = 5.0
+
 _VOLUME_UNITS = {
     "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
     "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
@@ -589,28 +599,184 @@ def _detect_camera_cmd():
     return None
 
 
-def _capture_vision_frame(camera_cmd, prefix, chatbot):
-    """Capture an upside-down-corrected JPEG frame for fast local vision navigation"""
+def _stop_navigation_motors():
+    """Best-effort motor stop used on all vision-navigation abort paths."""
+    try:
+        return _send_motor_command({"action": "stop"})
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+def _wait_for_motion_stopped(cancel_event=None, timeout=_VISION_MOTION_TIMEOUT_S,
+                             poll_interval=_MOTION_POLL_INTERVAL_S):
+    """Wait until motion.json reports stopped; returns stopped/cancelled/timeout."""
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            return "cancelled"
+        try:
+            motion = robot_ipc.read_motion_state()
+        except Exception:
+            motion = {"action": "stopped"}
+        if str(motion.get("action", "stopped")) == "stopped":
+            return "stopped"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "timeout"
+        delay = min(poll_interval, remaining)
+        if cancel_event is not None:
+            if cancel_event.wait(delay):
+                return "cancelled"
+        else:
+            time.sleep(delay)
+
+
+def _run_vision_motion(command_dict, cancel_event, timeout=_VISION_MOTION_TIMEOUT_S):
+    """Send one async motor command and wait for it to settle/cancel safely."""
+    response = _send_motor_command(command_dict)
+    status = response.get("status")
+    if status == "error":
+        return {"status": "error", "response": response}
+    if status == "blocked":
+        return {"status": "blocked", "response": response}
+    wait_result = _wait_for_motion_stopped(cancel_event=cancel_event, timeout=timeout)
+    if wait_result == "cancelled":
+        _stop_navigation_motors()
+        return {"status": "cancelled", "response": response}
+    if wait_result == "timeout":
+        _stop_navigation_motors()
+        return {"status": "timeout", "response": response}
+    return {"status": "ok", "response": response}
+
+
+def _capture_vision_frame(camera_cmd, prefix, chatbot, cancel_event=None):
+    """Capture an upside-down-corrected JPEG frame for fast local vision navigation."""
     os.makedirs(_CAMERA_DIR, exist_ok=True)
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     image_path = os.path.join(_CAMERA_DIR, f"{prefix}_{timestamp}.jpg")
-    # Compact 280x210 default for multi-step vision loops (~6s/step on RPi 5)
-    cam_w, cam_h = chatbot.get_nav_vision_resolution() if hasattr(chatbot, 'get_nav_vision_resolution') else ('280', '210')
-    
+    cam_w, cam_h = (
+        chatbot.get_nav_vision_resolution()
+        if hasattr(chatbot, 'get_nav_vision_resolution')
+        else ('224', '168')
+    )
+    timeout_ms = 50
+    quality = 75
+    immediate = True
     try:
-        subprocess.run([
-            camera_cmd,
-            '-o', image_path,
-            '-t', '350',
-            '--width', cam_w,
-            '--height', cam_h,
-            '--rotation', '180',
-            '--nopreview'
-        ], timeout=5, check=True)
+        if hasattr(chatbot, 'get_nav_capture_timeout_ms'):
+            timeout_ms = int(chatbot.get_nav_capture_timeout_ms())
+    except Exception:
+        timeout_ms = 50
+    try:
+        if hasattr(chatbot, 'get_nav_jpeg_quality'):
+            quality = int(chatbot.get_nav_jpeg_quality())
+    except Exception:
+        quality = 75
+    try:
+        if hasattr(chatbot, 'get_nav_immediate_capture'):
+            immediate = bool(chatbot.get_nav_immediate_capture())
+    except Exception:
+        immediate = True
+    timeout_ms = max(1, min(2000, timeout_ms))
+    quality = max(10, min(100, quality))
+
+    args = [camera_cmd, '-o', image_path]
+    if immediate:
+        args.append('--immediate')
+    args.extend([
+        '-t', str(timeout_ms),
+        '--width', cam_w,
+        '--height', cam_h,
+        '-q', str(quality),
+        '--thumb', 'none',
+        '--rotation', '180',
+        '--nopreview',
+    ])
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            args,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        deadline = time.monotonic() + 5.0
+        while proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                if os.path.exists(image_path):
+                    os.remove(image_path)
+                return None
+            if time.monotonic() >= deadline:
+                proc.kill()
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+                if os.path.exists(image_path):
+                    os.remove(image_path)
+                chatbot.log("Camera capture timed out", "ERROR")
+                return None
+            if cancel_event is not None:
+                if cancel_event.wait(_MOTION_POLL_INTERVAL_S):
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+                    if os.path.exists(image_path):
+                        os.remove(image_path)
+                    return None
+            else:
+                time.sleep(_MOTION_POLL_INTERVAL_S)
+        _, stderr = proc.communicate(timeout=1.0)
+        if proc.returncode != 0:
+            chatbot.log(
+                f"Camera capture failed (exit {proc.returncode}): {(stderr or '').strip()[-160:]}",
+                "ERROR",
+            )
+            if os.path.exists(image_path):
+                os.remove(image_path)
+            return None
         return image_path
     except Exception as e:
+        if proc is not None:
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
+        if os.path.exists(image_path):
+            try:
+                os.remove(image_path)
+            except Exception:
+                pass
         chatbot.log(f"Camera capture failed: {e}", "ERROR")
         return None
+
+
+def _capture_nav_frame_with_retry(camera_cmd, prefix, chatbot, cancel_event,
+                                  limit=_VISION_CAPTURE_ERROR_LIMIT):
+    """Capture one nav frame, retrying once on transient failure."""
+    for attempt in range(max(1, int(limit))):
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        image_path = _capture_vision_frame(
+            camera_cmd, prefix, chatbot, cancel_event=cancel_event
+        )
+        if image_path:
+            return image_path
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        if attempt + 1 < limit:
+            chatbot.log(f"Retrying camera capture ({attempt + 2}/{limit})", "WARN")
+    return None
 
 
 def _show_photo_overlay(image_path, chatbot):
@@ -637,15 +803,19 @@ def _query_vision_model(chatbot, image_path, prompt):
             response = chatbot.ollama_chat(
                 messages,
                 model_type='vision',
-                temperature=0.1,
-                num_predict=16,
+                temperature=_VISION_QUERY_TEMPERATURE,
+                num_predict=_VISION_QUERY_MAX_TOKENS,
             )
             return response['message']['content'].strip().upper()
         except Exception as e:
             chatbot.log(f"Vision model query failed: {e}", "ERROR")
             return None
-    
-    options = {'num_ctx': 2048, 'temperature': 0.1, 'num_predict': 16}
+
+    options = {
+        'num_ctx': 2048,
+        'temperature': _VISION_QUERY_TEMPERATURE,
+        'num_predict': _VISION_QUERY_MAX_TOKENS,
+    }
     if chatbot.use_network_ollama:
         vision_model = chatbot.config['ollama']['network_vision_model']
         try:
@@ -672,21 +842,34 @@ def _query_vision_model(chatbot, image_path, prompt):
         return None
 
 
+def _query_nav_vision_with_retry(chatbot, image_path, prompt, limit=_VISION_MODEL_ERROR_LIMIT):
+    """Query the VLM for one nav frame, retrying once on backend failure."""
+    for attempt in range(max(1, int(limit))):
+        answer = _query_vision_model(chatbot, image_path, prompt)
+        if answer is not None:
+            return answer
+        if attempt + 1 < limit:
+            chatbot.log(f"Retrying vision model query ({attempt + 2}/{limit})", "WARN")
+    return None
+
+
 def _parse_search_response(answer):
     """
     Parse vision search answer.
     Returns (found: bool, location_phrase: str).
+    Accepts exact tokens (YES_LEFT/YES_CENTER/YES_RIGHT) and free text.
     """
     if not answer or re.match(r'^\s*NO\b', answer):
         return False, ""
-    if not re.search(r'\bYES\b', answer):
+    normalized = re.sub(r'YES_(LEFT|RIGHT|CENTER)\b', r'YES \1', answer)
+    if not re.search(r'\bYES\b', normalized):
         return False, ""
-    
-    if re.search(r'\bLEFT\b', answer):
+
+    if re.search(r'\bLEFT\b', normalized):
         return True, "to my left"
-    if re.search(r'\bRIGHT\b', answer):
+    if re.search(r'\bRIGHT\b', normalized):
         return True, "to my right"
-    if re.search(r'\bCENTER\b', answer):
+    if re.search(r'\bCENTER\b', normalized):
         return True, "straight ahead"
     return True, "ahead"
 
@@ -722,202 +905,296 @@ def _speak_status(chatbot, text):
 def vision_search_object(question, chatbot, cancel_event=None):
     """
     Search for an object by rotating 360 degrees and querying the vision model.
-    Interruptible via vision_stop() / motor_stop() or the passed cancel_event.
+    Waits for each turn to settle before capturing and stops on cancellation.
     """
     cancel_ev = _register_vision_cancel_event(cancel_event)
-    
+
     target_object = _extract_object_from_command(question)
     if not target_object:
         return "I'm not sure what you want me to find. Please say 'find my' followed by the object name."
-    
+
     camera_cmd = _detect_camera_cmd()
     if not camera_cmd:
         return "Camera not available for search."
-    
+
     chatbot.log(f"Vision search started for: {target_object}")
+    if cancel_ev.is_set():
+        _stop_navigation_motors()
+        return "Search cancelled."
     _speak_status(chatbot, f"Searching for {target_object}")
-    
+
     SEARCH_POSITIONS = 8
     TURN_ANGLE = 45
-    TURN_SPEED = 100  # Calibrated for 48mm Mecanum in-place turn
-    SETTLE_SECONDS = 0.25
-    
-    consecutive_vision_errors = 0
-    
-    for position in range(SEARCH_POSITIONS):
-        if cancel_ev.is_set():
-            chatbot.log("Vision search interrupted by stop command")
-            return "Search cancelled."
-        
-        chatbot.log(f"Searching position {position + 1}/{SEARCH_POSITIONS}")
-        image_path = _capture_vision_frame(camera_cmd, "search", chatbot)
-        if not image_path:
-            continue
-        
-        if cancel_ev.is_set():
-            if os.path.exists(image_path):
-                os.remove(image_path)
-            return "Search cancelled."
-        
-        prompt = (
-            f"Is there a {target_object} visible in this image? "
-            f"Start your answer with YES or NO. If YES, also say LEFT, CENTER, or RIGHT."
-        )
-        answer = _query_vision_model(chatbot, image_path, prompt)
-        
-        if answer is None:
-            if os.path.exists(image_path):
-                os.remove(image_path)
-            consecutive_vision_errors += 1
-            if consecutive_vision_errors >= 2:
-                return "Vision model is unavailable right now."
-            continue
-        
-        consecutive_vision_errors = 0
-        chatbot.log(f"Vision response: {answer}")
-        
-        found, location = _parse_search_response(answer)
-        if found:
-            _show_photo_overlay(image_path, chatbot)
-            result = f"Found it! The {target_object} is {location}."
-            chatbot.log(result)
-            return result
-        
-        if os.path.exists(image_path):
-            os.remove(image_path)
-        
-        if cancel_ev.is_set():
-            return "Search cancelled."
-        
-        # Turn to next position (motor_controller blocks until turn finishes)
-        if position < SEARCH_POSITIONS - 1:
-            motor_resp = _send_motor_command({
-                "action": "turn_right",
-                "speed": TURN_SPEED,
-                "angle": TURN_ANGLE
-            })
-            if motor_resp.get("status") == "error":
-                chatbot.log(f"Motor error during search: {motor_resp.get('message')}", "ERROR")
-                return "I cannot turn to keep searching because the motor controller is unavailable."
-            if cancel_ev.wait(SETTLE_SECONDS):
+    TURN_SPEED = 100
+
+    try:
+        for position in range(SEARCH_POSITIONS):
+            if cancel_ev.is_set():
+                _stop_navigation_motors()
+                chatbot.log("Vision search interrupted by stop command")
                 return "Search cancelled."
-    
-    result = f"I couldn't find the {target_object} nearby. It might not be visible from here."
-    chatbot.log(result)
-    return result
+
+            chatbot.log(f"Searching position {position + 1}/{SEARCH_POSITIONS}")
+            image_path = _capture_nav_frame_with_retry(
+                camera_cmd, "search", chatbot, cancel_ev
+            )
+            if cancel_ev.is_set():
+                if image_path and os.path.exists(image_path):
+                    os.remove(image_path)
+                _stop_navigation_motors()
+                return "Search cancelled."
+            if not image_path:
+                _stop_navigation_motors()
+                chatbot.log("Vision search aborted: camera capture failed", "ERROR")
+                return _VISION_CAPTURE_FAILURE_MESSAGE
+
+            prompt = (
+                f"Is there a {target_object} visible in this image? "
+                "Reply with exactly one token: YES_LEFT, YES_CENTER, YES_RIGHT, or NO."
+            )
+            answer = _query_nav_vision_with_retry(chatbot, image_path, prompt)
+            if cancel_ev.is_set():
+                if os.path.exists(image_path):
+                    os.remove(image_path)
+                _stop_navigation_motors()
+                return "Search cancelled."
+
+            if answer is None:
+                if os.path.exists(image_path):
+                    os.remove(image_path)
+                _stop_navigation_motors()
+                return "Vision model is unavailable right now."
+
+            chatbot.log(f"Vision response: {answer}")
+            found, location = _parse_search_response(answer)
+            if found:
+                _show_photo_overlay(image_path, chatbot)
+                result = f"Found it! The {target_object} is {location}."
+                chatbot.log(result)
+                return result
+            if os.path.exists(image_path):
+                os.remove(image_path)
+
+            if cancel_ev.is_set():
+                _stop_navigation_motors()
+                return "Search cancelled."
+
+            if position < SEARCH_POSITIONS - 1:
+                turn_result = _run_vision_motion(
+                    {"action": "turn_right", "speed": TURN_SPEED, "angle": TURN_ANGLE},
+                    cancel_ev,
+                )
+                if turn_result["status"] == "cancelled":
+                    return "Search cancelled."
+                if turn_result["status"] in ("error", "timeout"):
+                    chatbot.log(
+                        "Motor error during search: "
+                        f"{turn_result.get('response', {}).get('message', turn_result['status'])}",
+                        "ERROR",
+                    )
+                    _stop_navigation_motors()
+                    return "I cannot turn to keep searching because the motor controller is unavailable."
+                if cancel_ev.wait(_VISION_SETTLE_SECONDS):
+                    _stop_navigation_motors()
+                    return "Search cancelled."
+
+        # 8 positions with 7 turns leave the robot at 315 degrees; finish the
+        # circle so a miss restores the original heading.
+        if cancel_ev.is_set():
+            _stop_navigation_motors()
+            return "Search cancelled."
+        restore_result = _run_vision_motion(
+            {"action": "turn_right", "speed": TURN_SPEED, "angle": TURN_ANGLE},
+            cancel_ev,
+        )
+        if restore_result["status"] == "cancelled":
+            return "Search cancelled."
+        if restore_result["status"] in ("error", "timeout"):
+            chatbot.log("Failed to restore heading after vision search", "WARN")
+        elif cancel_ev.wait(_VISION_SETTLE_SECONDS):
+            _stop_navigation_motors()
+            return "Search cancelled."
+
+        result = f"I couldn't find the {target_object} nearby. It might not be visible from here."
+        chatbot.log(result)
+        return result
+    except Exception:
+        _stop_navigation_motors()
+        raise
 
 
 def vision_come_here(chatbot, cancel_event=None):
     """
-    Approach a visible person using camera frames + vision model + motor commands.
+    Approach a visible person using camera frames + vision model + settled motor steps.
     Interruptible via vision_stop() / motor_stop() or the passed cancel_event.
     """
     cancel_ev = _register_vision_cancel_event(cancel_event)
-    
+
     camera_cmd = _detect_camera_cmd()
     if not camera_cmd:
         return "Camera not available."
-    
+
     chatbot.log("Vision come-here mode started")
+    if cancel_ev.is_set():
+        _stop_navigation_motors()
+        return "Coming to you cancelled."
     _speak_status(chatbot, "Looking for you")
-    
+
     MAX_ATTEMPTS = 15
     TURN_SPEED = 100
-    SETTLE_SECONDS = 0.25
-    consecutive_vision_errors = 0
-    
-    for attempt in range(MAX_ATTEMPTS):
-        if cancel_ev.is_set():
-            chatbot.log("Come-here mode interrupted")
-            _send_motor_command({"action": "stop"})
-            return "Coming to you cancelled."
-        
-        chatbot.log(f"Come-here attempt {attempt + 1}/{MAX_ATTEMPTS}")
-        image_path = _capture_vision_frame(camera_cmd, "comehere", chatbot)
-        if not image_path:
-            continue
-        
-        if cancel_ev.is_set():
+    FORWARD_SPEED = 60
+    SIDE_TURN_ANGLE = 20
+    SEARCH_TURN_ANGLE = 45
+    FORWARD_SIDE_DURATION = 1.0
+    FORWARD_CENTER_DURATION = 1.5
+    FORWARD_YES_DURATION = 1.0
+    last_seen_side = None
+
+    def _abort(message):
+        _stop_navigation_motors()
+        return message
+
+    try:
+        for attempt in range(MAX_ATTEMPTS):
+            if cancel_ev.is_set():
+                chatbot.log("Come-here mode interrupted")
+                return _abort("Coming to you cancelled.")
+
+            chatbot.log(f"Come-here attempt {attempt + 1}/{MAX_ATTEMPTS}")
+            image_path = _capture_nav_frame_with_retry(
+                camera_cmd, "comehere", chatbot, cancel_ev
+            )
+            if cancel_ev.is_set():
+                if image_path and os.path.exists(image_path):
+                    os.remove(image_path)
+                return _abort("Coming to you cancelled.")
+            if not image_path:
+                chatbot.log("Come-here aborted: camera capture failed", "ERROR")
+                return _abort(_VISION_CAPTURE_FAILURE_MESSAGE)
+
+            prompt = (
+                "Is there a person in this image? Reply with exactly one token: "
+                "YES_LEFT, YES_CENTER, YES_RIGHT, YES_CLOSE, or NO. "
+                "Use YES_CLOSE if the person takes up most of the frame."
+            )
+            answer = _query_nav_vision_with_retry(chatbot, image_path, prompt)
             if os.path.exists(image_path):
                 os.remove(image_path)
-            return "Coming to you cancelled."
-        
-        prompt = (
-            "Is there a person in this image? Reply with exactly one token: "
-            "YES_LEFT, YES_CENTER, YES_RIGHT, YES_CLOSE, or NO. "
-            "Use YES_CLOSE if the person takes up most of the frame."
-        )
-        answer = _query_vision_model(chatbot, image_path, prompt)
-        
-        if os.path.exists(image_path):
-            os.remove(image_path)
-        
-        if answer is None:
-            consecutive_vision_errors += 1
-            if consecutive_vision_errors >= 2:
-                _send_motor_command({"action": "stop"})
-                return "Vision model is unavailable right now."
-            continue
-        
-        consecutive_vision_errors = 0
-        chatbot.log(f"Vision response: {answer}")
-        
-        if cancel_ev.is_set():
-            _send_motor_command({"action": "stop"})
-            return "Coming to you cancelled."
-        
-        position = _parse_come_here_response(answer)
-        
-        if position == 'CLOSE':
-            _send_motor_command({"action": "stop"})
-            result = "I'm here!"
-            chatbot.log(result)
-            return result
-        
-        if position == 'LEFT':
-            chatbot.log("Person on left - turning left and moving forward")
-            resp = _send_motor_command({"action": "turn_left", "speed": TURN_SPEED, "angle": 20})
-            if resp.get("status") == "error":
-                return "Motor controller is unavailable."
-            if cancel_ev.wait(0.15):
-                return "Coming to you cancelled."
-            resp = _send_motor_command({"action": "move_forward", "speed": 60, "duration": 1.0})
-        elif position == 'RIGHT':
-            chatbot.log("Person on right - turning right and moving forward")
-            resp = _send_motor_command({"action": "turn_right", "speed": TURN_SPEED, "angle": 20})
-            if resp.get("status") == "error":
-                return "Motor controller is unavailable."
-            if cancel_ev.wait(0.15):
-                return "Coming to you cancelled."
-            resp = _send_motor_command({"action": "move_forward", "speed": 60, "duration": 1.0})
-        elif position == 'CENTER':
-            chatbot.log("Person centered - moving forward")
-            resp = _send_motor_command({"action": "move_forward", "speed": 60, "duration": 1.5})
-        elif position == 'YES':
-            chatbot.log("Person detected - moving forward cautiously")
-            resp = _send_motor_command({"action": "move_forward", "speed": 60, "duration": 1.0})
-        else:
-            chatbot.log("No person detected - rotating to search")
-            resp = _send_motor_command({"action": "turn_right", "speed": TURN_SPEED, "angle": 45})
-        
-        if resp.get("status") == "error":
-            return "Motor controller is unavailable."
-        if resp.get("status") == "blocked":
-            _send_motor_command({"action": "stop"})
-            if position in ('CENTER', 'LEFT', 'RIGHT', 'YES'):
-                result = "I'm here!"
+            if cancel_ev.is_set():
+                return _abort("Coming to you cancelled.")
+
+            if answer is None:
+                return _abort("Vision model is unavailable right now.")
+
+            chatbot.log(f"Vision response: {answer}")
+            position = _parse_come_here_response(answer)
+
+            if position == 'CLOSE':
+                chatbot.log("Person close - stopping")
+                return _abort("I'm here!")
+            if position in ('LEFT', 'RIGHT', 'CENTER', 'YES'):
+                last_seen_side = position
+
+            if position in ('LEFT', 'RIGHT', 'CENTER', 'YES'):
+                if position == 'LEFT':
+                    chatbot.log("Person on left - turning left and moving forward")
+                    turn_result = _run_vision_motion(
+                        {"action": "turn_left", "speed": TURN_SPEED, "angle": SIDE_TURN_ANGLE},
+                        cancel_ev,
+                    )
+                elif position == 'RIGHT':
+                    chatbot.log("Person on right - turning right and moving forward")
+                    turn_result = _run_vision_motion(
+                        {"action": "turn_right", "speed": TURN_SPEED, "angle": SIDE_TURN_ANGLE},
+                        cancel_ev,
+                    )
+                else:
+                    turn_result = None
+
+                if turn_result is not None:
+                    if turn_result["status"] == "cancelled":
+                        return "Coming to you cancelled."
+                    if turn_result["status"] in ("error", "timeout", "blocked"):
+                        chatbot.log(
+                            "Motor error during come-here turn: "
+                            f"{turn_result.get('response', {}).get('message', turn_result['status'])}",
+                            "ERROR",
+                        )
+                        return _abort("Motor controller is unavailable.")
+                    if cancel_ev.wait(_VISION_SETTLE_SECONDS):
+                        return _abort("Coming to you cancelled.")
+
+                if position == 'CENTER':
+                    chatbot.log("Person centered - moving forward")
+                    forward_duration = FORWARD_CENTER_DURATION
+                elif position == 'YES':
+                    chatbot.log("Person detected - moving forward cautiously")
+                    forward_duration = FORWARD_YES_DURATION
+                else:
+                    forward_duration = FORWARD_SIDE_DURATION
+
+                forward_result = _run_vision_motion(
+                    {
+                        "action": "move_forward",
+                        "speed": FORWARD_SPEED,
+                        "duration": forward_duration,
+                    },
+                    cancel_ev,
+                )
+                if forward_result["status"] == "cancelled":
+                    return "Coming to you cancelled."
+                if forward_result["status"] == "blocked":
+                    chatbot.log(f"Come-here stopped on obstacle ({position})", "ERROR")
+                    if position in ('CENTER', 'LEFT', 'RIGHT', 'YES'):
+                        return _abort("I'm here!")
+                    return _abort("There is an obstacle in my way.")
+                if forward_result["status"] in ("error", "timeout"):
+                    chatbot.log(
+                        "Motor error during come-here move: "
+                        f"{forward_result.get('response', {}).get('message', forward_result['status'])}",
+                        "ERROR",
+                    )
+                    if forward_result["status"] == "timeout":
+                        return _abort("There is an obstacle in my way.")
+                    return _abort("Motor controller is unavailable.")
+                if cancel_ev.wait(_VISION_SETTLE_SECONDS):
+                    return _abort("Coming to you cancelled.")
             else:
-                result = "There is an obstacle in my way."
-            chatbot.log(f"Come-here stopped on obstacle ({position}): {result}")
-            return result
-        
-        if cancel_ev.wait(SETTLE_SECONDS):
-            return "Coming to you cancelled."
-    
-    _send_motor_command({"action": "stop"})
-    result = "I couldn't find you. Please make sure you're visible and try again."
-    chatbot.log(result)
-    return result
+                # Do not spend an extra scan turn after the final attempt.
+                if attempt == MAX_ATTEMPTS - 1:
+                    break
+                # Search toward the last-seen side (or continue a right sweep).
+                if last_seen_side == 'LEFT':
+                    chatbot.log("No person detected - rotating left to search")
+                    turn_action = {
+                        "action": "turn_left",
+                        "speed": TURN_SPEED,
+                        "angle": SEARCH_TURN_ANGLE,
+                    }
+                else:
+                    chatbot.log("No person detected - rotating right to search")
+                    turn_action = {
+                        "action": "turn_right",
+                        "speed": TURN_SPEED,
+                        "angle": SEARCH_TURN_ANGLE,
+                    }
+                turn_result = _run_vision_motion(turn_action, cancel_ev)
+                if turn_result["status"] == "cancelled":
+                    return "Coming to you cancelled."
+                if turn_result["status"] in ("error", "timeout", "blocked"):
+                    chatbot.log(
+                        "Motor error during come-here search: "
+                        f"{turn_result.get('response', {}).get('message', turn_result['status'])}",
+                        "ERROR",
+                    )
+                    return _abort("Motor controller is unavailable.")
+                if cancel_ev.wait(_VISION_SETTLE_SECONDS):
+                    return _abort("Coming to you cancelled.")
+
+        return _abort("I couldn't find you. Please make sure you're visible and try again.")
+    except Exception:
+        _stop_navigation_motors()
+        raise
 
 
 # Map of function names to actual functions

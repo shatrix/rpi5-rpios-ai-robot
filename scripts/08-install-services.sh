@@ -155,6 +155,12 @@ for audio_key, old_value in (("audio_auto_gain", "15"), ("audio_noise_suppressio
     if target_cfg.has_option("wake_word", audio_key) and target_cfg.get("wake_word", audio_key).strip() == old_value:
         target_cfg.set("wake_word", audio_key, new_value)
         added.append(f"wake_word.{audio_key}")
+# Migrate the old default nav resolution to the faster verified default;
+# preserve explicit custom values.
+NEW_NAV_RES = default_cfg.get("camera", "nav_vision_resolution", fallback="224x168")
+if target_cfg.has_option("camera", "nav_vision_resolution") and target_cfg.get("camera", "nav_vision_resolution").strip() == "280x210":
+    target_cfg.set("camera", "nav_vision_resolution", NEW_NAV_RES)
+    added.append("camera.nav_vision_resolution")
 if added:
     with open(target_path, "w") as f:
         target_cfg.write(f)
