@@ -146,7 +146,7 @@ This is concrete Phase 2 input: the current wake threshold 0.3 produces false
 triggers in normal living noise, and the current fixed 1.5 s silence/timeout
 path plus non-streaming response creates multi-second turns. Phase 2 must
 re-test wake-word false triggers and AEC/stop behavior in both quiet and noisy
-household conditions. See [VOICE_ROADMAP.md](VOICE_ROADMAP.md) for the recorded
+household conditions. See [VOICE_ROADMAP.md](../plans/VOICE_ROADMAP.md) for the recorded
 Phase 2/3 scope and proposed gates.
 
 ## 5. Verification at Phase 0 Completion

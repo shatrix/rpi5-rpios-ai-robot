@@ -18,7 +18,7 @@ Shatrox turns a Raspberry Pi 5 into a self-contained robot with natural voice in
 
 The repository includes a stateful installer, systemd services, hardware wiring references, automated tests, CI checks, and an on-device verification suite so the robot can be reproduced and maintained reliably.
 
-[Hardware Connections Guide](docs/HARDWARE_CONNECTIONS.md) | [Verification Guide](VERIFICATION_GUIDE.md) | [3D Printable Parts](https://github.com/shatrix/rpi5_robot_openscad) | [Contributor and Agent Notes](AGENTS.md)
+[Documentation Index](docs/README.md) | [Hardware Connections Guide](docs/HARDWARE_CONNECTIONS.md) | [Verification Guide](VERIFICATION_GUIDE.md) | [3D Printable Parts](https://github.com/shatrix/rpi5_robot_openscad) | [Contributor and Agent Notes](AGENTS.md)
 
 ---
 
@@ -263,27 +263,27 @@ sequence, async motor, Pulse/web/repeat flow, deployment/config-migration, and
 telemetry diagrams are in
 [docs/VOICE_ARCHITECTURE.md](docs/VOICE_ARCHITECTURE.md). All Phase 1 gates passed;
 measured results and evidence are in
-[docs/VOICE_PHASE1_RESULTS.md](docs/VOICE_PHASE1_RESULTS.md), and the exact
+[docs/results/VOICE_PHASE1_RESULTS.md](docs/results/VOICE_PHASE1_RESULTS.md), and the exact
 gate-closure procedure is in
-[docs/VOICE_PHASE1_GATE_CLOSURE.md](docs/VOICE_PHASE1_GATE_CLOSURE.md).
+[docs/results/VOICE_PHASE1_GATE_CLOSURE.md](docs/results/VOICE_PHASE1_GATE_CLOSURE.md).
 The pre-Phase-2 **Pulse** deterministic self-awareness/diagnostics commands are
 implemented: ask "check your vitals", "how much storage is used", "do you have
 internet connection", "what is your local IP address", "check your connected
 devices", or "run full diagnostic" for fast read-only answers without an LLM
 call. See
-[docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md)
-and [docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md).
+[docs/plans/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/plans/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md)
+and [docs/results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](docs/results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md).
 **Phase 3 Brave web search** is also implemented and feature-flagged: ask
 "search the web for Raspberry Pi 5 price", "look up the latest Raspberry Pi
 news", or high-precision current-info questions such as "what is the weather
 in Berlin tomorrow". Results are sanitized, summarized locally with source
 attribution, and fall back cleanly offline/on API errors. See
-[docs/WEB_SEARCH_RESULTS.md](docs/WEB_SEARCH_RESULTS.md). The deterministic
+[docs/results/WEB_SEARCH_RESULTS.md](docs/results/WEB_SEARCH_RESULTS.md). The deterministic
 **repeat after me** echo command is implemented too: say "repeat after me
 anything", "say after me hello", or other accepted variants for a direct,
 no-LLM spoken echo; see
-[docs/REPEAT_COMMAND_PLAN.md](docs/REPEAT_COMMAND_PLAN.md). Phase 2 acoustic
-robustness remains planned in [docs/VOICE_ROADMAP.md](docs/VOICE_ROADMAP.md).
+[docs/plans/REPEAT_COMMAND_PLAN.md](docs/plans/REPEAT_COMMAND_PLAN.md). Phase 2 acoustic
+robustness remains planned in [docs/plans/VOICE_ROADMAP.md](docs/plans/VOICE_ROADMAP.md).
 
 ### Runtime Services
 
@@ -522,7 +522,7 @@ Configured under `[diagnostics]` (Stage 1 `SYSTEM_DIAGNOSTICS` direct commands; 
 | `pmic_min_voltage` | `4.75` | Pi 5 5V input-rail warning threshold |
 | `llama_health_url` | `http://127.0.0.1:8080/health` | Local model health check for device/full diagnostics |
 
-Supported intents: `vitals` (temp/CPU/RAM/swap/throttle/PMIC rail; motor battery honestly unavailable), `storage` (used/free), `network` (online/offline, interface type), `ip` (private LAN IPv4 only), `devices` (services, motor controller/ultrasonic via socket `get_status`, USB audio, camera, display/buttons, runtime IPC, USB), `self_check`, `system_info`, and explicit `run full diagnostic` (adds a temporary validated/deleted camera capture; never moves motors, changes volume, saves user photos, or shuts down). Replies are <=2 warning-first sentences; telemetry logs only intents/counts/timings/rules (never IP, hostname, SSID, or raw text). See [docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) and [docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md).
+Supported intents: `vitals` (temp/CPU/RAM/swap/throttle/PMIC rail; motor battery honestly unavailable), `storage` (used/free), `network` (online/offline, interface type), `ip` (private LAN IPv4 only), `devices` (services, motor controller/ultrasonic via socket `get_status`, USB audio, camera, display/buttons, runtime IPC, USB), `self_check`, `system_info`, and explicit `run full diagnostic` (adds a temporary validated/deleted camera capture; never moves motors, changes volume, saves user photos, or shuts down). Replies are <=2 warning-first sentences; telemetry logs only intents/counts/timings/rules (never IP, hostname, SSID, or raw text). See [docs/plans/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/plans/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) and [docs/results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](docs/results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md).
 
 ### Brave Web Search (Phase 3)
 
@@ -544,7 +544,7 @@ Configured under `[web_search]` (Stage 1 `WEB_SEARCH` direct path; code fallback
 | `auto_search` | `true` | Also route high-precision current-info questions (weather/news/price/score) |
 | `summary_max_tokens` | `60` | Local LLM summary cap (one or two short spoken sentences) |
 
-Triggers cover explicit phrases ("search the web for ...", "look up ...", "google ...", "web search ..."), current-info hints when `auto_search=true` (including "what's the current weather", "what's the weather today", "is it raining", weather/forecast/news/price/score questions), and local source follow-ups ("where did you find that") from remembered source names without a new API call. Weather queries without a location use the Pi-local `default_location` (for example "what's the current weather" -> "... in City, Country"); explicit locations like "weather in Berlin tomorrow" are not overridden. Weather queries also receive the target unit phrase (e.g. "in celsius") and Brave request `units=metric`, snippets are pre-converted to the target unit, and the prompt tells the local model to ignore unitless temperature numbers; explicit F/C values in snippets and answers are converted, and source attribution matches the result whose numbers appear in the answer. This prevents the small model from relabeling Fahrenheit numbers as Celsius. Search snippets are treated as untrusted data, stripped of HTML/URLs/markdown, passed to local `llama-server` with no robot tools exposed, and returned with natural source attribution; timeout/HTTP/empty/offline errors and LLM failures have plain fallbacks with no fabricated citation. Telemetry logs counts/timings/error codes only (never query text, snippets, answers, source names, or the API key); only sanitized query text and result count leave the Pi to Brave. Validate on Pi: `sudo python3 /usr/local/bin/web_search.py "what's the current weather"`. See [docs/WEB_SEARCH_RESULTS.md](docs/WEB_SEARCH_RESULTS.md).
+Triggers cover explicit phrases ("search the web for ...", "look up ...", "google ...", "web search ..."), current-info hints when `auto_search=true` (including "what's the current weather", "what's the weather today", "is it raining", weather/forecast/news/price/score questions), and local source follow-ups ("where did you find that") from remembered source names without a new API call. Weather queries without a location use the Pi-local `default_location` (for example "what's the current weather" -> "... in City, Country"); explicit locations like "weather in Berlin tomorrow" are not overridden. Weather queries also receive the target unit phrase (e.g. "in celsius") and Brave request `units=metric`, snippets are pre-converted to the target unit, and the prompt tells the local model to ignore unitless temperature numbers; explicit F/C values in snippets and answers are converted, and source attribution matches the result whose numbers appear in the answer. This prevents the small model from relabeling Fahrenheit numbers as Celsius. Search snippets are treated as untrusted data, stripped of HTML/URLs/markdown, passed to local `llama-server` with no robot tools exposed, and returned with natural source attribution; timeout/HTTP/empty/offline errors and LLM failures have plain fallbacks with no fabricated citation. Telemetry logs counts/timings/error codes only (never query text, snippets, answers, source names, or the API key); only sanitized query text and result count leave the Pi to Brave. Validate on Pi: `sudo python3 /usr/local/bin/web_search.py "what's the current weather"`. See [docs/results/WEB_SEARCH_RESULTS.md](docs/results/WEB_SEARCH_RESULTS.md).
 
 ### Repeat After Me (Echo Command)
 
@@ -555,7 +555,7 @@ Configured under `[repeat_command]` (Stage 1 `REPEAT_COMMAND`; direct, no LLM, n
 | `enabled` | `true` in template, `false` in code defaults | Enable deterministic repeat-after-me; `false` rolls back to existing chat path |
 | `max_chars` | `400` | Maximum payload characters accepted; longer payloads get a short refusal |
 
-Examples: "repeat after me anything" -> says `anything`; "repeat after me: Hello, World!" -> says `Hello, World!`; "say after me hello", "echo hello", "repeat what I said we are live", "copy me hello", "repeat back to me hi", and ASR variant "repeat me hi" work too. Wake/politeness prefixes ("Hey Jarvis", "can you", "please", etc.), optional colon/comma, outer quotes, smart quotes/dashes, and repeated spaces are normalized; case and internal punctuation are preserved and no period is added. Payload command words (`repeat after me stop moving`, `take a picture`, `shut down`, etc.) are only spoken, never executed. Bare "repeat after me" prompts "What would you like me to repeat?"; too-long payloads get "That's too long for me to repeat." Telemetry records only lengths/enums/timings, never payload text. See [docs/REPEAT_COMMAND_PLAN.md](docs/REPEAT_COMMAND_PLAN.md).
+Examples: "repeat after me anything" -> says `anything`; "repeat after me: Hello, World!" -> says `Hello, World!`; "say after me hello", "echo hello", "repeat what I said we are live", "copy me hello", "repeat back to me hi", and ASR variant "repeat me hi" work too. Wake/politeness prefixes ("Hey Jarvis", "can you", "please", etc.), optional colon/comma, outer quotes, smart quotes/dashes, and repeated spaces are normalized; case and internal punctuation are preserved and no period is added. Payload command words (`repeat after me stop moving`, `take a picture`, `shut down`, etc.) are only spoken, never executed. Bare "repeat after me" prompts "What would you like me to repeat?"; too-long payloads get "That's too long for me to repeat." Telemetry records only lengths/enums/timings, never payload text. See [docs/plans/REPEAT_COMMAND_PLAN.md](docs/plans/REPEAT_COMMAND_PLAN.md).
 
 ### Voice Telemetry (Phase 0)
 
@@ -716,7 +716,7 @@ sudo voice-bench --label phase0-baseline --repeats 3
 python3 /usr/local/bin/voice_metrics.py summarize /var/log/robot-voice-metrics.jsonl
 ```
 
-Reports are saved under `/var/lib/ai-chatbot/voice-benchmark/`. Synthetic ASR fixtures are cached at `/var/lib/ai-chatbot/voice-corpus-synthetic/`; real human recordings can be guided-recorded into `/var/lib/ai-chatbot/voice-corpus/<id>.wav` with `sudo record-human-corpus` (30 phrases from `scripts-helpers/voice-bench-corpus.json`) and benchmarked with `sudo voice-bench --label phase1-human --repeats 1 --skip-llm --skip-tts --skip-wake`. See [docs/VOICE_PHASE0_BASELINE.md](docs/VOICE_PHASE0_BASELINE.md) for Phase 0 baseline results and [docs/VOICE_PHASE1_RESULTS.md](docs/VOICE_PHASE1_RESULTS.md) for Phase 1 human WER and acoustic results.
+Reports are saved under `/var/lib/ai-chatbot/voice-benchmark/`. Synthetic ASR fixtures are cached at `/var/lib/ai-chatbot/voice-corpus-synthetic/`; real human recordings can be guided-recorded into `/var/lib/ai-chatbot/voice-corpus/<id>.wav` with `sudo record-human-corpus` (30 phrases from `scripts-helpers/voice-bench-corpus.json`) and benchmarked with `sudo voice-bench --label phase1-human --repeats 1 --skip-llm --skip-tts --skip-wake`. See [docs/results/VOICE_PHASE0_BASELINE.md](docs/results/VOICE_PHASE0_BASELINE.md) for Phase 0 baseline results and [docs/results/VOICE_PHASE1_RESULTS.md](docs/results/VOICE_PHASE1_RESULTS.md) for Phase 1 human WER and acoustic results.
 
 See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, LED/display, and log-pattern test cases.
 
@@ -814,7 +814,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 | `tools/phase1-gates/` | Curated Phase 1 gate/soak/acoustic regression harnesses; not installed at runtime (see its `README.md`) |
 | `brand/` | Visual identity: Rox mascot, Shatrox lockups, app icon, brand sheet, SIL OFL fonts, vector sources, build script, and usage rules |
 | `tests/` | Unit, contract, privacy, and mocked-E2E suites |
-| `docs/` | Hardware wiring/pinout, Phase 0 baseline, Phase 1 architecture (Mermaid diagrams), results, gate-closure runbook, Phase 2/3 roadmap, Pulse diagnostics design/decisions/results, Phase 3 web-search results, and Repeat After Me command plan |
+| `docs/` | [Documentation Index](docs/README.md): current reference docs at top level (`HARDWARE_CONNECTIONS.md`, `VOICE_ARCHITECTURE.md`), plans/roadmaps in `plans/`, and baselines/results/validation records in `results/` |
 | `.github/workflows/ci.yml` | Continuous integration |
 | `VERIFICATION_GUIDE.md` | Hands-on verification tests and expected log patterns |
 

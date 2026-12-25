@@ -204,7 +204,7 @@ python3 /usr/local/bin/voice_metrics.py summarize /var/log/robot-voice-metrics.j
 sudo voice-bench --label phase0-baseline --repeats 3
 ```
 
-Expected after a voice interaction: `turn_started`, `recording_started`, `recording_stopped`, `transcription_completed`, `route_selected`, `llm_request_started`/`llm_request_completed`, `tts_started`/`tts_completed`, and `turn_ended` events in `/var/log/robot-voice-metrics.jsonl`, with zero malformed lines. `voice-bench` writes JSON reports including raw samples under `/var/lib/ai-chatbot/voice-benchmark/`. See `docs/VOICE_PHASE0_BASELINE.md` for measured results and methodology.
+Expected after a voice interaction: `turn_started`, `recording_started`, `recording_stopped`, `transcription_completed`, `route_selected`, `llm_request_started`/`llm_request_completed`, `tts_started`/`tts_completed`, and `turn_ended` events in `/var/log/robot-voice-metrics.jsonl`, with zero malformed lines. `voice-bench` writes JSON reports including raw samples under `/var/lib/ai-chatbot/voice-benchmark/`. See `docs/results/VOICE_PHASE0_BASELINE.md` for measured results and methodology.
 
 ---
 
@@ -235,7 +235,7 @@ Hands-on checks:
 3. Run a timed motor command (desk-safe: `turn_left` 90° at low power or check `get_status`/logs) and confirm the motor socket returns immediately with `"async": true`, `motion.json` shows the active action, and `stop` ends it immediately. The motor controller timer is generation-checked so a new command or obstacle avoidance supersedes older timers.
 4. Check logs for `Streaming LLM response into sentence-chunked TTS`, `Follow-up listening window`, `K1 interrupting active state`, and no leftover `aplay`/`piper` processes after cancellation.
 
-Expected phase telemetry events: `follow_up_started`, `follow_up_timeout` or `follow_up_exit`, `llm_first_delta`, `tts_completed.first_audio_ms`, `tts_cancelled`, `turn_cancelled`. See `docs/VOICE_PHASE1_RESULTS.md` for measured Phase 1 results and evidence (all gates passed 2026-12-24, including human WER and phone acoustic calibration), `docs/VOICE_ARCHITECTURE.md` for Mermaid architecture/flow/deployment diagrams, `docs/VOICE_PHASE1_GATE_CLOSURE.md` for the gate-closure runbook, and `tools/phase1-gates/README.md` for the curated regression harnesses (useful after microphone/model/motor changes; not runtime code).
+Expected phase telemetry events: `follow_up_started`, `follow_up_timeout` or `follow_up_exit`, `llm_first_delta`, `tts_completed.first_audio_ms`, `tts_cancelled`, `turn_cancelled`. See `docs/results/VOICE_PHASE1_RESULTS.md` for measured Phase 1 results and evidence (all gates passed 2026-12-24, including human WER and phone acoustic calibration), `docs/VOICE_ARCHITECTURE.md` for Mermaid architecture/flow/deployment diagrams, `docs/results/VOICE_PHASE1_GATE_CLOSURE.md` for the gate-closure runbook, and `tools/phase1-gates/README.md` for the curated regression harnesses (useful after microphone/model/motor changes; not runtime code).
 
 ---
 
@@ -293,7 +293,7 @@ Hands-on voice checks (speak each after "Hey Jarvis"; follow-up window stays ope
 9. **Battery honesty:** **"what is your battery voltage"** -> reports Pi 5 input rail and says motor battery voltage is not sensed.
 10. **Rollback check:** set `[diagnostics] enabled = false`, `sudo systemctl restart ai-chatbot`, say "check your vitals" -> normal chat path; restore `true` and restart afterwards.
 
-See [docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) and [docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) for decisions, measured latencies, package notes, and validation evidence.
+See [docs/plans/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/plans/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) and [docs/results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](docs/results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) for decisions, measured latencies, package notes, and validation evidence.
 
 ---
 
@@ -360,7 +360,7 @@ print({p: (key.encode() in open(p, 'rb').read() if os.path.isfile(p) else None) 
 PY
 ```
 
-Both should be `False`. See [docs/WEB_SEARCH_RESULTS.md](docs/WEB_SEARCH_RESULTS.md) for decisions, live Pi measurements, fallback behavior, and rollback evidence.
+Both should be `False`. See [docs/results/WEB_SEARCH_RESULTS.md](docs/results/WEB_SEARCH_RESULTS.md) for decisions, live Pi measurements, fallback behavior, and rollback evidence.
 
 ---
 
@@ -422,4 +422,4 @@ Hands-on voice checks (speak after "Hey Jarvis"; follow-up window stays open):
 6. **Non-trigger checks:** **"say hello"**, **"repeat a joke"**, **"repeat the time"**, **"copy that"**, **"say that again"** -> normal chat path (not echo). **"don't repeat after me hello"** -> normal chat path.
 7. **Rollback check:** set `[repeat_command] enabled = false`, `sudo systemctl restart ai-chatbot`, say "repeat after me hello" -> normal chat path; restore `true` and restart.
 
-See [docs/REPEAT_COMMAND_PLAN.md](docs/REPEAT_COMMAND_PLAN.md) for trigger grammar, privacy details, and validation evidence.
+See [docs/plans/REPEAT_COMMAND_PLAN.md](docs/plans/REPEAT_COMMAND_PLAN.md) for trigger grammar, privacy details, and validation evidence.

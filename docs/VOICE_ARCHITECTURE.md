@@ -11,13 +11,13 @@ the deterministic repeat-after-me echo command. It complements the code in
 `python/voice_metrics.py`, and `qml/shatrox-display.qml`.
 
 Related docs:
-- [VOICE_PHASE0_BASELINE.md](VOICE_PHASE0_BASELINE.md) - measured pre-Phase-1 baseline
-- [VOICE_PHASE1_RESULTS.md](VOICE_PHASE1_RESULTS.md) - Phase 1 measured results, evidence, and passed gate status
-- [VOICE_PHASE1_GATE_CLOSURE.md](VOICE_PHASE1_GATE_CLOSURE.md) - gate-closure runbook (all gates passed 2026-12-24)
-- [PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) - Pulse design/decisions
-- [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) - Pulse live measurements and validation
-- [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md) - Phase 3 Brave web-search results, privacy, and rollback
-- [REPEAT_COMMAND_PLAN.md](REPEAT_COMMAND_PLAN.md) - deterministic repeat-after-me echo command design, tests, and rollback
+- [VOICE_PHASE0_BASELINE.md](results/VOICE_PHASE0_BASELINE.md) - measured pre-Phase-1 baseline
+- [VOICE_PHASE1_RESULTS.md](results/VOICE_PHASE1_RESULTS.md) - Phase 1 measured results, evidence, and passed gate status
+- [VOICE_PHASE1_GATE_CLOSURE.md](results/VOICE_PHASE1_GATE_CLOSURE.md) - gate-closure runbook (all gates passed 2026-12-24)
+- [PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](plans/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) - Pulse design/decisions
+- [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) - Pulse live measurements and validation
+- [WEB_SEARCH_RESULTS.md](results/WEB_SEARCH_RESULTS.md) - Phase 3 Brave web-search results, privacy, and rollback
+- [REPEAT_COMMAND_PLAN.md](plans/REPEAT_COMMAND_PLAN.md) - deterministic repeat-after-me echo command design, tests, and rollback
 
 ## 1. Component / Process Overview
 
@@ -687,17 +687,17 @@ flowchart LR
 - **Pulse diagnostics:** step 08 installs `system_diagnostics.py` and adds
   missing `[diagnostics]` keys (preserving an explicit `enabled=false`
   rollback); results and package assessment are in
-  [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md).
+  [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md).
 - **Phase 3 web search:** step 08 installs `web_search.py` and adds missing
   `[web_search]` keys (preserving an explicit `enabled=false` rollback); the
   host secret file stays Pi-local and unmodified. Results and rollback checks
-  are in [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md).
+  are in [WEB_SEARCH_RESULTS.md](results/WEB_SEARCH_RESULTS.md).
 - **Repeat-after-me echo:** step 08 installs `repeat_command.py` and adds
   missing `[repeat_command]` keys (preserving an explicit `enabled=false`
   rollback). Parser/router/Pi validation and rollback are in
-  [REPEAT_COMMAND_PLAN.md](REPEAT_COMMAND_PLAN.md).
+  [REPEAT_COMMAND_PLAN.md](plans/REPEAT_COMMAND_PLAN.md).
 - **Evidence and reproducible helpers:** `scripts-helpers/record-human-corpus`
   records the 30-phrase human corpus; `scripts-helpers/voice-bench` produces
   true-human WER/router results; phone acoustic session/K1 calibration and
   soak gate JSON/CSV reports live under `/var/lib/ai-chatbot/voice-benchmark/`
-  on the Pi and are summarized in [VOICE_PHASE1_RESULTS.md](VOICE_PHASE1_RESULTS.md).
+  on the Pi and are summarized in [VOICE_PHASE1_RESULTS.md](results/VOICE_PHASE1_RESULTS.md).

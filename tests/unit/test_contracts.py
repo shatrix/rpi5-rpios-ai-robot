@@ -598,11 +598,66 @@ def test_docs_command_inventory_and_mermaid_fences_have_no_gaps():
         REPO_ROOT / "README.md",
         REPO_ROOT / "AGENTS.md",
         REPO_ROOT / "VERIFICATION_GUIDE.md",
-        *sorted((REPO_ROOT / "docs").glob("*.md")),
+        *sorted((REPO_ROOT / "docs").rglob("*.md")),
     ]
     for path in markdown_files:
         content = path.read_text(encoding="utf-8")
         assert content.count("```") % 2 == 0, f"Unbalanced code fences in {path.relative_to(REPO_ROOT)}"
+
+
+def test_docs_are_organized_and_markdown_links_resolve():
+    docs = REPO_ROOT / "docs"
+
+    # Current reference docs stay at docs/ top level; plans and results use
+    # dedicated subfolders so the tree is easy to scan.
+    assert {p.name for p in docs.glob("*.md")} == {
+        "README.md",
+        "HARDWARE_CONNECTIONS.md",
+        "VOICE_ARCHITECTURE.md",
+    }
+    assert {p.name for p in (docs / "plans").glob("*.md")} == {
+        "ARM_UPGRADE_PLAN.md",
+        "PULSE_SYSTEM_DIAGNOSTICS_PLAN.md",
+        "REPEAT_COMMAND_PLAN.md",
+        "VOICE_ROADMAP.md",
+    }
+    assert {p.name for p in (docs / "results").glob("*.md")} == {
+        "PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md",
+        "VOICE_PHASE0_BASELINE.md",
+        "VOICE_PHASE1_GATE_CLOSURE.md",
+        "VOICE_PHASE1_RESULTS.md",
+        "WEB_SEARCH_RESULTS.md",
+    }
+
+    # The documentation index must link every document.
+    index = (docs / "README.md").read_text(encoding="utf-8")
+    for path in sorted(docs.rglob("*.md")):
+        if path == docs / "README.md":
+            continue
+        assert path.relative_to(docs).as_posix() in index, f"docs/README.md missing {path.name}"
+
+    # Relative Markdown links in root/docs/tools docs must resolve on disk.
+    link_re = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+    checked_files = [
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "AGENTS.md",
+        REPO_ROOT / "VERIFICATION_GUIDE.md",
+        REPO_ROOT / "tools" / "phase1-gates" / "README.md",
+        *sorted(docs.rglob("*.md")),
+    ]
+    for md_file in checked_files:
+        content = md_file.read_text(encoding="utf-8")
+        for target in link_re.findall(content):
+            target = target.strip()
+            if re.match(r"^(?:https?://|mailto:|#)", target):
+                continue
+            path_part = target.split("#", 1)[0].split("?", 1)[0]
+            if not path_part:
+                continue
+            resolved = (md_file.parent / path_part).resolve()
+            assert resolved.exists(), (
+                f"Broken link in {md_file.relative_to(REPO_ROOT)}: {target}"
+            )
 
 
 def test_no_exif_gps_in_repo_images():

@@ -1,0 +1,60 @@
+# Documentation Index
+
+Reference documentation for the Shatrox AI Robot. The `docs/` tree is organized
+by purpose so current documentation stays separate from design history and
+measured validation records.
+
+## Current reference documentation
+
+- [Hardware Connections](HARDWARE_CONNECTIONS.md) - wiring, pinout, GPIO safety,
+  and parts reference
+- [Voice Pipeline Architecture](VOICE_ARCHITECTURE.md) - current runtime
+  component, state, routing, streaming, cancellation, motor, diagnostics,
+  web-search, repeat-echo, telemetry, and deployment flows
+- [Verification Guide](../VERIFICATION_GUIDE.md) - hands-on tests and expected
+  logs/telemetry
+- [Project README](../README.md) - overview, setup, configuration, complete
+  voice/socket command reference, and hardware gallery
+- [Contributor and Agent Notes](../AGENTS.md) - repository conventions,
+  verification workflow, and mandatory no-gaps closure rules
+- [Brand Guide](../brand/README.md) - visual identity, assets, and usage rules
+
+## Plans and roadmaps
+
+Design and planning documents describe decisions, scope, and future work; where
+a plan is implemented, the current behavior is documented in the reference docs
+above and the evidence is under `results/`.
+
+- [Voice Roadmap](plans/VOICE_ROADMAP.md) - Phase 2 planned work and
+  implemented Phase 3 / repeat-command decisions
+- [Pulse System Diagnostics Plan](plans/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) -
+  deterministic self-awareness/diagnostics design
+- [Repeat After Me Command Plan](plans/REPEAT_COMMAND_PLAN.md) - deterministic
+  echo command design, grammar, tests, and rollback
+- [Arm Upgrade Plan](plans/ARM_UPGRADE_PLAN.md) - planned, not implemented arm
+  extension
+
+## Results and validation records
+
+Measured baselines, phase results, gate-closure records, and live Pi validation
+evidence live under `results/`:
+
+- [Phase 0 Voice Baseline](results/VOICE_PHASE0_BASELINE.md) - measured
+  pre-Phase-1 baseline and methodology
+- [Phase 1 Voice Results](results/VOICE_PHASE1_RESULTS.md) - Phase 1 measured
+  results and passed gate status
+- [Phase 1 Gate Closure Runbook](results/VOICE_PHASE1_GATE_CLOSURE.md) -
+  gate-closure procedure and evidence
+- [Pulse Diagnostics Results](results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) -
+  Pulse local/Pi validation and package notes
+- [Brave Web Search Results](results/WEB_SEARCH_RESULTS.md) - Phase 3
+  implementation, live Pi measurements, privacy, and rollback
+
+## Organization rule
+
+- Keep current user/developer reference documentation at the top level of
+  `docs/`.
+- Put design documents, plans, and roadmaps in `docs/plans/`.
+- Put baselines, measured results, validation records, and gate-closure
+  evidence in `docs/results/`.
+- Add every new document to this index and keep relative links valid.

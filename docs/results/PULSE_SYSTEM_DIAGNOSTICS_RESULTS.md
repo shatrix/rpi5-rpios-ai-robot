@@ -1,7 +1,7 @@
 # Pulse - System Self-Awareness & Diagnostics Results
 
 Status: **implemented and validated** (2026-12-24)  
-Design and decisions: [PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md)
+Design and decisions: [PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](../plans/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md)
 
 This is the validation record for the pre-Phase-2 Pulse feature. It adds a
 deterministic Stage 1 `SYSTEM_DIAGNOSTICS` command category for vitals,
@@ -9,7 +9,7 @@ storage, network/internet, local IP, connected devices/services, aggregate
 self-check, system identity, and the explicit `run full diagnostic` command.
 No LLM call is made on matched queries. Phase 2 roadmap scope is unchanged;
 Phase 3 Brave web search was implemented separately and keeps the
-"are you online" -> Pulse boundary ([VOICE_ROADMAP.md](VOICE_ROADMAP.md),
+"are you online" -> Pulse boundary ([VOICE_ROADMAP.md](../plans/VOICE_ROADMAP.md),
 [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md)).
 
 ---
@@ -159,7 +159,7 @@ dependencies minimal and the SPI/rootfs scope unchanged.
 Automated and live collector validation is complete. The one non-automated item
 is speaking the new phrases into the real room microphone to confirm acoustic
 VOSK recognition/pronunciation (instructions and expected logs are in
-[VERIFICATION_GUIDE.md](../VERIFICATION_GUIDE.md) under "Pulse System
+[VERIFICATION_GUIDE.md](../../VERIFICATION_GUIDE.md) under "Pulse System
 Diagnostics Verification"). This is a hands-on acoustic check, not a code gate
 failure; the deterministic router corpus and Pi live execution passed.
 

@@ -8,15 +8,15 @@ constraints. Phase 0 (baseline/telemetry), Phase 1 (conversational voice
 pipeline), the pre-Phase-2 Pulse deterministic self-awareness/diagnostics
 layer, Phase 3 Brave web search, and the deterministic repeat-after-me echo
 command are implemented and validated; see
-[VOICE_PHASE1_RESULTS.md](VOICE_PHASE1_RESULTS.md),
-[VOICE_PHASE1_GATE_CLOSURE.md](VOICE_PHASE1_GATE_CLOSURE.md),
+[VOICE_PHASE1_RESULTS.md](../results/VOICE_PHASE1_RESULTS.md),
+[VOICE_PHASE1_GATE_CLOSURE.md](../results/VOICE_PHASE1_GATE_CLOSURE.md),
 [PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md),
-[PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md),
-[WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md), and
+[PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](../results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md),
+[WEB_SEARCH_RESULTS.md](../results/WEB_SEARCH_RESULTS.md), and
 [REPEAT_COMMAND_PLAN.md](REPEAT_COMMAND_PLAN.md). The complete command
-reference is in [README.md](../README.md#controls-and-voice-commands) and the
+reference is in [README.md](../../README.md#controls-and-voice-commands) and the
 routing/precedence chart is in
-[VOICE_ARCHITECTURE.md](VOICE_ARCHITECTURE.md#10-command-routing-and-precedence).
+[VOICE_ARCHITECTURE.md](../VOICE_ARCHITECTURE.md#10-command-routing-and-precedence).
 
 **Scope:** Phase 2 = acoustic robustness (software AEC/echo handling, wake/stop
 reliability, ASR/endpointing quality) — still planned/not implemented. Phase 3
@@ -53,7 +53,7 @@ Every phase/sub-phase must remain:
 **Evidence locations:** `/var/lib/ai-chatbot/voice-benchmark/` for reports,
 `/var/log/robot-voice-metrics.jsonl` for telemetry, `/var/log/robot-ai.log` and
 `journalctl` for state transitions. Reusable regression harnesses live in
-[`tools/phase1-gates/`](../tools/phase1-gates/README.md).
+[`tools/phase1-gates/`](../../tools/phase1-gates/README.md).
 
 ---
 
@@ -94,7 +94,7 @@ Phase 3 Brave web search (implemented ahead of Phase 2): feature-flagged
 bounded HTTP timeout/result/size limits, sanitized untrusted snippets,
 local-LLM grounded summary with source attribution, graceful offline/HTTP/empty
 fallback, and privacy-safe telemetry. See
-[WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md). Phase 3 is independent of
+[WEB_SEARCH_RESULTS.md](../results/WEB_SEARCH_RESULTS.md). Phase 3 is independent of
 Phase 2; only a final re-run of voice acceptance is recommended if Phase 2
 changes ASR/wake behavior.
 
@@ -195,7 +195,7 @@ software processing.
 ## 4. Phase 3 - Brave Web Search Integration
 
 Status: **implemented and validated (2026-12-24)**
-Results: [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md)
+Results: [WEB_SEARCH_RESULTS.md](../results/WEB_SEARCH_RESULTS.md)
 
 ### Goal
 
@@ -264,7 +264,7 @@ flowchart LR
 ### Validated gates
 
 Results and measurements are recorded in
-[WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md):
+[WEB_SEARCH_RESULTS.md](../results/WEB_SEARCH_RESULTS.md):
 
 - Secret handling: raw-key and `BRAVE_API_KEY=...` formats tested; key never
   appears in stdout/stderr/logs/telemetry JSONL/Pi repo; telemetry redaction
@@ -299,7 +299,7 @@ Results and measurements are recorded in
      wake/stop sample counts.
   3. Whether custom OpenWakeWord training is in Phase 2 or deferred.
 - **Phase 3 decisions confirmed/implemented (details in
-  [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md)):**
+  [WEB_SEARCH_RESULTS.md](../results/WEB_SEARCH_RESULTS.md)):**
   1. Trigger policy: explicit search phrases plus high-precision current-info
      question hints (`auto_search=true`), deterministic routing; no generic LLM
      tool schema in v1. Production template enables the feature, code fallback
@@ -322,16 +322,16 @@ Results and measurements are recorded in
 
 ## 6. Related Documents
 
-- [VOICE_ARCHITECTURE.md](VOICE_ARCHITECTURE.md) - current Phase 1 runtime flows
-- [VOICE_PHASE0_BASELINE.md](VOICE_PHASE0_BASELINE.md) - measured baseline and
+- [VOICE_ARCHITECTURE.md](../VOICE_ARCHITECTURE.md) - current Phase 1 runtime flows
+- [VOICE_PHASE0_BASELINE.md](../results/VOICE_PHASE0_BASELINE.md) - measured baseline and
   Phase 2 input / target origins
-- [VOICE_PHASE1_RESULTS.md](VOICE_PHASE1_RESULTS.md) - Phase 1 measurements and
+- [VOICE_PHASE1_RESULTS.md](../results/VOICE_PHASE1_RESULTS.md) - Phase 1 measurements and
   evidence paths
-- [VOICE_PHASE1_GATE_CLOSURE.md](VOICE_PHASE1_GATE_CLOSURE.md) - gate rules and
+- [VOICE_PHASE1_GATE_CLOSURE.md](../results/VOICE_PHASE1_GATE_CLOSURE.md) - gate rules and
   closure runbook
-- [../tools/phase1-gates/README.md](../tools/phase1-gates/README.md) - reusable
+- [../tools/phase1-gates/README.md](../../tools/phase1-gates/README.md) - reusable
   regression harnesses
-- [../AGENTS.md](../AGENTS.md) - locked product decisions and project rules
+- [../AGENTS.md](../../AGENTS.md) - locked product decisions and project rules
 - [PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) - implemented pre-Phase-2 self-awareness/system diagnostics design and confirmed decisions
-- [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) - Pulse local/Pi validation results and package assessment
-- [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md) - Phase 3 Brave web-search decisions, implementation, validation, and rollback
+- [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](../results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) - Pulse local/Pi validation results and package assessment
+- [WEB_SEARCH_RESULTS.md](../results/WEB_SEARCH_RESULTS.md) - Phase 3 Brave web-search decisions, implementation, validation, and rollback

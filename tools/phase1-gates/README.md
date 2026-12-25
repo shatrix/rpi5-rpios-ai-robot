@@ -7,9 +7,9 @@ rerun after hardware changes (for example replacing the microphone), prompt
 changes, model changes, or motor/firmware work.
 
 Measured results and evidence paths are in
-[docs/VOICE_PHASE1_RESULTS.md](../../docs/VOICE_PHASE1_RESULTS.md); gate
+[docs/results/VOICE_PHASE1_RESULTS.md](../../docs/results/VOICE_PHASE1_RESULTS.md); gate
 procedures and pass criteria are in
-[docs/VOICE_PHASE1_GATE_CLOSURE.md](../../docs/VOICE_PHASE1_GATE_CLOSURE.md).
+[docs/results/VOICE_PHASE1_GATE_CLOSURE.md](../../docs/results/VOICE_PHASE1_GATE_CLOSURE.md).
 
 ## Running
 

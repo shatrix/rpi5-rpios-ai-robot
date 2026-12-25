@@ -7,7 +7,7 @@ pass/fail criteria. Nothing is closed by assumption; if a gate fails, fix the
 cause or disable the feature flag.
 
 Curated repeatable harnesses for these gates live in
-[`tools/phase1-gates/`](../tools/phase1-gates/README.md) (non-runtime, not
+[`tools/phase1-gates/`](../../tools/phase1-gates/README.md) (non-runtime, not
 installed by setup step 08); their outputs are saved under
 `/var/lib/ai-chatbot/voice-benchmark/`.
 
@@ -22,7 +22,7 @@ installed by setup step 08); their outputs are saved under
 - **Raw evidence location on the robot:** `/var/lib/ai-chatbot/voice-benchmark/`
   for JSON/CSV reports, `/var/log/robot-voice-metrics.jsonl` for turn telemetry,
   `/var/log/robot-ai.log` and `journalctl -u ai-chatbot` for state transitions.
-  Add a short row per gate to `docs/VOICE_PHASE1_RESULTS.md`.
+  Add a short row per gate to `docs/results/VOICE_PHASE1_RESULTS.md`.
 - **Rollback flags** (in `/etc/ai-chatbot/config.ini`, restart `ai-chatbot`):
   `[conversation] follow_up_enabled=false`, `[streaming] llm_stream=false`,
   `tts_streaming=false`.
@@ -208,7 +208,7 @@ a separate issue/fix before sign-off.
 
 ## 8. Sign-off and Commit
 
-1. Append measured results to `docs/VOICE_PHASE1_RESULTS.md` and update gate
+1. Append measured results to `docs/results/VOICE_PHASE1_RESULTS.md` and update gate
    table statuses.
 2. Run `pytest -q`, `py_compile`, `bash -n`, Pi `verify-robot.sh`, `git diff
    --check`.

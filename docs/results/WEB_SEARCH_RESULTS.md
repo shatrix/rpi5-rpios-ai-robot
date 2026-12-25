@@ -1,7 +1,9 @@
 # Phase 3 - Brave Web Search Results
 
-Status: **implemented and validated** (2026-12-24)  
-Design/roadmap: [VOICE_ROADMAP.md](VOICE_ROADMAP.md) (Phase 3)  
+Status: **implemented and validated** (2026-12-24)
+
+Design/roadmap: [VOICE_ROADMAP.md](../plans/VOICE_ROADMAP.md) (Phase 3)
+
 Pulse boundary: [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md)
 
 This document records the Phase 3 implementation, confirmed decisions, secret
@@ -251,7 +253,7 @@ runtime dependency; the Brave key file already existed on the Pi.
   weather today", then "where did you find that") to confirm VOSK recognition
   and spoken delivery. Automated deterministic parsing, mocked E2E, and live
   Pi API/LLM summary validation are complete; hands-on phrase list is in
-  [VERIFICATION_GUIDE.md](../VERIFICATION_GUIDE.md).
+  [VERIFICATION_GUIDE.md](../../VERIFICATION_GUIDE.md).
 
 ---
 

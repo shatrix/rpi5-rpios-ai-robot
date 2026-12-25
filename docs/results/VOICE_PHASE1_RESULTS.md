@@ -3,9 +3,9 @@
 Status: **implementation complete and deployed; all Phase 1 gates passed (including 60-min noisy-household soak, live floor motor gate, true human-speech corpus, and phone acoustic calibration); ready for commit** (see gate table).
 Date: 2026-12-24.
 
-Architecture/flow diagrams: [VOICE_ARCHITECTURE.md](VOICE_ARCHITECTURE.md)
+Architecture/flow diagrams: [VOICE_ARCHITECTURE.md](../VOICE_ARCHITECTURE.md)
 Gate closure runbook: [VOICE_PHASE1_GATE_CLOSURE.md](VOICE_PHASE1_GATE_CLOSURE.md)
-Repeatable gate harnesses: [tools/phase1-gates/README.md](../tools/phase1-gates/README.md)
+Repeatable gate harnesses: [tools/phase1-gates/README.md](../../tools/phase1-gates/README.md)
 
 ## 1. Implemented
 

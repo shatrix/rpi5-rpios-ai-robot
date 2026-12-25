@@ -1,7 +1,7 @@
 # Pulse - System Self-Awareness & Diagnostics
 
 Status: **implemented and validated** (2026-12-24)
-Measured results: [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md)
+Measured results: [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](../results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md)
 
 **Pulse** is a fast, deterministic, read-only self-awareness layer for Shatrox.
 It lets Jarvis answer questions about its own health, connected hardware,
@@ -13,11 +13,11 @@ commands (time/date/distance/stop/camera/motor) and does not replace Phase 2
 acoustic work or Phase 3 Brave web search.
 
 Related documents:
-- [VOICE_ARCHITECTURE.md](VOICE_ARCHITECTURE.md) - current routing/runtime flow
-- [VOICE_PHASE1_RESULTS.md](VOICE_PHASE1_RESULTS.md) - measured baseline
+- [VOICE_ARCHITECTURE.md](../VOICE_ARCHITECTURE.md) - current routing/runtime flow
+- [VOICE_PHASE1_RESULTS.md](../results/VOICE_PHASE1_RESULTS.md) - measured baseline
 - [VOICE_ROADMAP.md](VOICE_ROADMAP.md) - planned Phase 2/3 voice work
-- [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) - Pi live measurements, gates, and package notes
-- [VERIFICATION_GUIDE.md](../VERIFICATION_GUIDE.md) - on-device verification
+- [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](../results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) - Pi live measurements, gates, and package notes
+- [VERIFICATION_GUIDE.md](../../VERIFICATION_GUIDE.md) - on-device verification
 
 ---
 
@@ -153,7 +153,7 @@ flowchart LR
 | `scripts/08-install-services.sh` | Installs `/usr/local/bin/system_diagnostics.py` (0644) and migrates `[diagnostics]` keys |
 | `scripts-helpers/voice-bench-corpus.json` | 147 positive diagnostic fixtures, 70 negative/guard fixtures, 3 privacy-safe miss-hint fixtures |
 | `tests/unit/test_system_diagnostics.py`, `tests/e2e/test_chatbot_e2e.py`, `tests/unit/test_contracts.py` | Parser/gate, collector, formatter, privacy, timeout, no-LLM, telemetry, rollback, install/migration tests |
-| `docs/VOICE_ARCHITECTURE.md`, `VERIFICATION_GUIDE.md`, `README.md`, `AGENTS.md`, `docs/VOICE_ROADMAP.md` | Flow diagram, config keys, examples, verification commands, package notes; kept in sync |
+| `docs/VOICE_ARCHITECTURE.md`, `VERIFICATION_GUIDE.md`, `README.md`, `AGENTS.md`, `docs/plans/VOICE_ROADMAP.md` | Flow diagram, config keys, examples, verification commands, package notes; kept in sync |
 
 No new external Python packages are required. Use stdlib plus existing
 `requests` only if needed for an optional HTTP health check; prefer

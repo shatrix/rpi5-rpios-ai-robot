@@ -207,4 +207,4 @@ flowchart LR
   `tests/e2e/test_chatbot_e2e.py`.
 - Docs: `README.md` (complete voice/socket command reference + routing chart),
   `AGENTS.md`, `docs/VOICE_ARCHITECTURE.md` (component/flow/routing charts),
-  `docs/VOICE_ROADMAP.md`, `VERIFICATION_GUIDE.md`, this document.
+  `docs/plans/VOICE_ROADMAP.md`, `VERIFICATION_GUIDE.md`, this document.
