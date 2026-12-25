@@ -74,6 +74,7 @@ def test_config_ini_required_sections_and_keys():
             "auto_search",
             "summary_max_tokens",
         },
+        "repeat_command": {"enabled", "max_chars"},
         "stop_control": {
             "voice_stop_enabled",
             "stop_phrases",
@@ -268,6 +269,55 @@ def test_phase3_web_search_config_migration_and_install_contract(tmp_path):
     rerun = configparser.ConfigParser()
     rerun.read(target)
     assert rerun.get("web_search", "enabled").strip() == "false"
+
+
+def test_repeat_command_config_migration_and_install_contract(tmp_path):
+    script = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    assert "python/repeat_command.py" in script
+    assert "/usr/local/bin/repeat_command.py" in script
+
+    m = re.search(
+        r"python3 - \"\$SCRIPT_DIR/config/ai-chatbot\.ini\" /etc/ai-chatbot/config\.ini << 'PYEOF'\n(.*?)\nPYEOF",
+        script,
+        re.S,
+    )
+    assert m, "Could not locate inline config migration in step 08"
+
+    default_cfg = configparser.ConfigParser()
+    default_cfg.read(REPO_ROOT / "config" / "ai-chatbot.ini")
+    old = configparser.ConfigParser()
+    old.read_dict({section: dict(default_cfg.items(section)) for section in default_cfg.sections()})
+    old.remove_section("repeat_command")
+    target = tmp_path / "target.ini"
+    with target.open("w", encoding="utf-8") as f:
+        old.write(f)
+
+    res = subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    migrated = configparser.ConfigParser()
+    migrated.read(target)
+    assert migrated.has_section("repeat_command")
+    assert migrated.get("repeat_command", "enabled").strip() == "true"
+    assert migrated.get("repeat_command", "max_chars").strip() == "400"
+
+    migrated.set("repeat_command", "enabled", "false")
+    with target.open("w", encoding="utf-8") as f:
+        migrated.write(f)
+    res2 = subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+    )
+    assert res2.returncode == 0, res2.stderr
+    rerun = configparser.ConfigParser()
+    rerun.read(target)
+    assert rerun.get("repeat_command", "enabled").strip() == "false"
 
 
 def test_brand_assets_readme_header_and_boot_badge_contract():
@@ -496,6 +546,63 @@ def _jpeg_has_exif_gps(data: bytes) -> bool:
                 if tag == 0x8825:  # GPSInfo IFD pointer
                     return True
     return False
+
+
+def test_docs_command_inventory_and_mermaid_fences_have_no_gaps():
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    architecture = (REPO_ROOT / "docs" / "VOICE_ARCHITECTURE.md").read_text(encoding="utf-8")
+    agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+
+    # Every Stage 1 command category in code must be documented in the
+    # user-facing command reference and the architecture routing table.
+    system_tools_src = (REPO_ROOT / "python" / "system_tools.py").read_text(encoding="utf-8")
+    detector = system_tools_src[
+        system_tools_src.index("def detect_command_category"):system_tools_src.index("def set_volume")
+    ]
+    categories = sorted(set(re.findall(r"return '([A-Z][A-Z_]+)'", detector)))
+    assert len(categories) >= 17
+    readme_commands = readme[readme.index("**Complete voice command reference**"):]
+    readme_commands = readme_commands[:readme_commands.index("Motion/vision commands are interruptible")]
+    arch_routing = architecture[architecture.index("## 10. Command Routing and Precedence"):]
+    arch_routing = arch_routing[:arch_routing.index("## 11. Telemetry Flow")]
+    for category in categories:
+        assert f"`{category}`" in readme_commands, f"README command reference missing {category}"
+        assert f"`{category}`" in arch_routing, f"VOICE_ARCHITECTURE routing map missing {category}"
+
+    # Every chatbot socket command in handle_command must be in README and AGENTS.
+    chatbot_src = (REPO_ROOT / "python" / "ai-chatbot.py").read_text(encoding="utf-8")
+    handler = chatbot_src[chatbot_src.index("def handle_command"):chatbot_src.index("def socket_handler")]
+    socket_commands = sorted(set(re.findall(r'command == "([A-Z_]+)"', handler)))
+    assert len(socket_commands) >= 7
+    readme_ipc = readme[readme.index("`/run/ai-robot/ai-chatbot.sock` accepts"):]
+    readme_ipc = readme_ipc[:readme_ipc.index("Motor socket JSON actions")]
+    for command in socket_commands:
+        assert f"`{command}`" in readme_ipc, f"README IPC table missing {command}"
+        assert f"`{command}`" in agents, f"AGENTS.md IPC contract missing {command}"
+
+    # Every motor socket JSON action in code must be documented in README.
+    motor_src = (REPO_ROOT / "python" / "motor_controller.py").read_text(encoding="utf-8")
+    motor_actions = sorted(set(re.findall(r'action == "([a-z_]+)"', motor_src)))
+    assert len(motor_actions) >= 13
+    readme_socket = readme[readme.index("### Socket API"):]
+    readme_socket = readme_socket[:readme_socket.index("### Obstacle Avoidance")]
+    for action in motor_actions:
+        assert f"`{action}`" in readme_socket, f"README motor socket API missing {action}"
+
+    # Mandatory closure instructions must remain present in AGENTS.md.
+    assert "## 8. Mandatory Closure After Every Change (Definition of Done)" in agents
+    assert "**No-gaps rule:**" in agents
+
+    # All Markdown docs must have balanced code fences (Mermaid/ASCII charts).
+    markdown_files = [
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "AGENTS.md",
+        REPO_ROOT / "VERIFICATION_GUIDE.md",
+        *sorted((REPO_ROOT / "docs").glob("*.md")),
+    ]
+    for path in markdown_files:
+        content = path.read_text(encoding="utf-8")
+        assert content.count("```") % 2 == 0, f"Unbalanced code fences in {path.relative_to(REPO_ROOT)}"
 
 
 def test_no_exif_gps_in_repo_images():

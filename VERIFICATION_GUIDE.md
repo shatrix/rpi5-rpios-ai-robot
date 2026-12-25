@@ -126,12 +126,15 @@ Camera command - executing directly (no LLM needed)
 Command category detected: TIME_COMMAND
 ```
 
-### Volume (LLM fixing typos):
+### Volume (direct deterministic):
+```
+VOLUME command - executing directly (percent=50, no LLM needed)
+```
+Relative volume commands (for example "turn volume up") still use the scoped Stage 2 path:
 ```
 Command category detected: VOLUME_COMMAND (needs LLM parsing)
 AI parsed 1 tool call(s)
-Executing: set_volume({'level': 50})
-Result: Volume set to 50%
+Executing: set_volume({'percent': ...})
 ```
 
 ### Cleanup on timeout:
@@ -146,15 +149,23 @@ State transition: transcribing -> wake_listening
 
 | Test | What to Say | Expected Result |
 |------|-------------|-----------------|
-| Camera | "take a picture" | Instant (<0.5s) |
-| Time | "what time is it" | Instant (<0.5s, direct) |
-| Volume + typo | "set volume too fifty" | Works, sets to 50% |
+| Camera | "take a picture" / "what do you see" | Instant capture (<0.5s) + VLM description |
+| Time / date | "what time is it" / "what's the date today" | Instant (<0.5s, direct) |
+| Volume (absolute) + typo | "set volume too fifty" / "sit volume to forty percent" | Direct `set_volume`, no LLM |
+| Volume (relative) | "turn volume up" | Scoped Stage 2 `set_volume` tool |
+| Stop | "stop" / "stop moving" | Direct motor stop / emergency stop |
+| Motor moves/turns | "move forward 2 seconds" / "turn left 90 degrees" | Stage 2 scoped motor tool; ACK immediate, stops after duration |
+| Explore / distance | "explore" / "how far is the obstacle?" | Direct explore mode / direct ultrasonic distance |
+| Vision search / come here | "find my phone" / "come here" / "follow me" | Background vision worker; "stop" or K1 interrupts |
+| System shutdown | "shutdown system" / "power off" | Explicit Stage 2 scoped shutdown (test only when intended) |
 | Pulse vitals | "check your vitals" | Instant direct reply (<=2 sentences, no LLM) |
 | Pulse devices | "check your connected devices" | Quick read-only services/devices summary |
 | Pulse full diagnostic | "run full diagnostic" | Read-only full pass incl. temporary camera capture (no motor motion) |
 | Pulse internet/IP/storage | "do you have internet connection" / "what is your local IP address" / "what's the current used storage" | Instant honest answer |
 | Web search | "search the web for Raspberry Pi 5 price" / "look up the latest Raspberry Pi news" | Sanitized Brave results summarized locally with source; clean fallback on error |
 | Web source follow-up | "where did you find that" | Names remembered source(s) without a new API call |
+| Repeat after me | "repeat after me anything" / "say after me hello" | Instant direct echo (`anything` / `hello`), no LLM/tools/network |
+| Regular chat | "tell me a joke" / "how does memory work" | Local LLM chat without robot tools |
 | Mic cleanup | Silent for 10s | Mic icon clears |
 
 ---
@@ -350,3 +361,65 @@ PY
 ```
 
 Both should be `False`. See [docs/WEB_SEARCH_RESULTS.md](docs/WEB_SEARCH_RESULTS.md) for decisions, live Pi measurements, fallback behavior, and rollback evidence.
+
+---
+
+## Repeat After Me (Echo) Verification
+
+Automated coverage lives in `tests/unit/test_repeat_command.py` (48 positive fixture corpus with p95 parse latency gate <5 ms, 29 negative fixtures, payload cleaning/quoting/bounds, router precedence/payload isolation, direct-handler no-LLM/no-tool/telemetry/privacy tests, empty/too-long/rollback paths), `tests/unit/test_contracts.py` (config keys, step 08 install, migration, explicit rollback preservation), and the HTTP-stub E2E test `test_chatbot_e2e_repeat_after_me_bypasses_http_llm_and_actions`.
+
+Local checks:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 pytest -v
+python3 -m py_compile python/*.py
+```
+
+On the Pi after deploy + step 08 + restart (no LLM needed):
+
+```bash
+ls -l /usr/local/bin/repeat_command.py
+sudo grep -A3 '^\[repeat_command\]' /etc/ai-chatbot/config.ini
+# Expect enabled = true and max_chars = 400 (or your chosen bound)
+sudo python3 /usr/local/bin/repeat_command.py "repeat after me anything"
+sudo python3 /usr/local/bin/repeat_command.py "hey jarvis, can you say after me: Hello, World!"
+sudo journalctl -u ai-chatbot -f | grep -E "REPEAT|repeat_command_completed"
+```
+
+Expected CLI output for the first check:
+
+```json
+{
+  "matched": true,
+  "payload": "anything",
+  "payload_chars": 8,
+  "too_long": false,
+  "trigger": "repeat_after_me"
+}
+```
+
+Expected log for a voice command:
+
+```text
+REPEAT command - executing directly (payload_chars=8 empty=False too_long=False latency_ms=..., no LLM needed)
+```
+
+Expected telemetry in `/var/log/robot-voice-metrics.jsonl`:
+
+- `route_selected` with `category=REPEAT_COMMAND`, `route=command`
+- `repeat_command_completed` with `trigger`, `payload_chars`, `empty`, `too_long`, `result_chars`, `latency_ms`
+- `direct_command_completed` with `category=REPEAT_COMMAND`
+- no `llm_request_started`/`llm_first_delta` for the repeat turn
+- **Never** present: raw payload/answer text (`include_text=false`)
+
+Hands-on voice checks (speak after "Hey Jarvis"; follow-up window stays open):
+
+1. **"repeat after me anything"** -> says `anything` immediately with no filler/thinking wait.
+2. **"repeat after me: Hello, World!"** -> says `Hello, World!` (case/punctuation preserved, no added period).
+3. **Variants:** **"say after me hello"**, **"echo hello"**, **"repeat what I said we are live"**, **"copy me hello"**, **"repeat back to me good night"**, and **"repeat me hi"** -> say the payload.
+4. **Payload isolation:** **"repeat after me stop moving"** / **"repeat after me take a picture"** / **"repeat after me what time is it"** -> speaks those words only; motors/camera/time router do not run.
+5. **Empty and too long:** **"repeat after me"** / **"repeat after me please"** -> asks `"What would you like me to repeat?"`; a payload over `max_chars` -> `"That's too long for me to repeat."`
+6. **Non-trigger checks:** **"say hello"**, **"repeat a joke"**, **"repeat the time"**, **"copy that"**, **"say that again"** -> normal chat path (not echo). **"don't repeat after me hello"** -> normal chat path.
+7. **Rollback check:** set `[repeat_command] enabled = false`, `sudo systemctl restart ai-chatbot`, say "repeat after me hello" -> normal chat path; restore `true` and restart.
+
+See [docs/REPEAT_COMMAND_PLAN.md](docs/REPEAT_COMMAND_PLAN.md) for trigger grammar, privacy details, and validation evidence.

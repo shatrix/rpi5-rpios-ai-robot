@@ -149,21 +149,13 @@ See [docs/HARDWARE_CONNECTIONS.md](docs/HARDWARE_CONNECTIONS.md) for the complet
 
 ### Command Routing and Tools
 
-The runtime uses a two-stage router:
+The runtime uses a two-stage router (`detect_command_category`):
 
-1. **Stage 1 (fast regex categories):** Camera, stop, explore, time, date, distance, vision search/come-here, and motor direction categories bypass the LLM when no parameters are needed.
-2. **Stage 2 (tool calling):** Parameterized commands such as volume, motor duration/speed, turns, and shutdown are parsed by the LLM with category-scoped tool schemas.
+1. **Stage 1 (fast deterministic categories, fixed priority order):** Repeat echo (`REPEAT_COMMAND`), absolute volume (`VOLUME_COMMAND`), time/date, camera, stop, shutdown, motor directions/explore, distance, web search (`WEB_SEARCH`), vision search/come-here, and Pulse diagnostics (`SYSTEM_DIAGNOSTICS`) are matched by regex/parser first. Zero-parameter and direct commands execute without an LLM; parameterized motor/shutdown/relative-volume categories continue to Stage 2 with only the matching tool schema.
+2. **Stage 2 (scoped tool calling):** Motor duration/speed/angle, shutdown, and relative volume commands are parsed by the local LLM with only their category-scoped tool schema.
+3. **Regular chat:** Inputs with no command category go to the local LLM as chat without robot tools.
 
-Supported actions include:
-
-- Volume: "set volume to 50%", "change volume too seventy"
-- Time and date: "what time is it?", "what's the date today?"
-- Camera: "take a picture", "what do you see?"
-- Motor: "go forward", "move backward", "turn left", "turn right", "stop"
-- Explore mode: "explore" (autonomous roaming with obstacle avoidance; say "stop" to end)
-- Distance: "how far is the obstacle?"
-- Vision navigation: "find my phone", "look for the cat", "come here", "follow me" (interruptible with "stop" or K1)
-- System: "shutdown system"
+All voice intents, socket commands, and routing precedence are listed in [Controls and Voice Commands](#controls-and-voice-commands); the full routing/precedence chart is in [docs/VOICE_ARCHITECTURE.md](docs/VOICE_ARCHITECTURE.md).
 
 ### Vision and Robot Face
 
@@ -192,21 +184,30 @@ Measured on Raspberry Pi 5 (4 GB RAM) with the default offline stack:
 flowchart LR
     FACE["3.5-inch Touch Display<br/>QML Tactile Amber Face"]
     BTN["GPIO Buttons<br/>K1-K4, K8"]
-    BOT["AI Chatbot<br/>state machine + router"]
+    BOT["AI Chatbot<br/>state machine + two-stage router"]
     ASR["VOSK ASR"]
-    LLM["llama-server<br/>Qwen3.5-0.8B + mmproj"]
+    LLM["llama-server<br/>Qwen3.5-0.8B + mmproj<br/>chat + scoped tools + summaries"]
     TTS["Piper TTS"]
     CAM["Camera Module 3"]
     MOTOR["Motor Controller<br/>PCA9685 + TB6612FNG"]
     SONAR["Dual HC-SR04-P<br/>Ultrasonic Sensors"]
+    PULSE["Pulse diagnostics<br/>system_diagnostics.py"]
+    WEB["web_search.py<br/>Brave client + sanitizer"]
+    REPEAT["repeat_command.py<br/>deterministic echo parser"]
+    BRAVE["Brave Search API<br/>query text + count only"]
 
     FACE <-->|"state.json / motion.json"| BOT
     BTN -->|"ai-chatbot.sock"| BOT
     BOT --> ASR
-    BOT --> LLM
+    BOT -->|"chat / scoped tools"| LLM
     BOT --> TTS
     BOT --> CAM
     BOT -->|"motor socket"| MOTOR
+    BOT -->|"direct deterministic"| PULSE
+    BOT -->|"direct deterministic"| REPEAT
+    BOT -->|"WEB_SEARCH direct"| WEB
+    WEB -->|"sanitized summary prompt"| LLM
+    WEB -->|"query + count only"| BRAVE
     MOTOR --> SONAR
     MOTOR -->|"motion.json"| FACE
 ```
@@ -217,15 +218,49 @@ stateDiagram-v2
     WAKE_LISTENING --> LISTENING: "Hey Jarvis" or K1
     LISTENING --> TRANSCRIBING: end of speech
     TRANSCRIBING --> ANSWERING: VOSK text
-    ANSWERING --> SPEAKING: streaming LLM -> Piper
+    ANSWERING --> SPEAKING: direct reply or LLM reply -> Piper
+    ANSWERING --> CAMERA: camera command
+    CAMERA --> ANSWERING: VLM analysis starts
+    CAMERA --> WAKE_LISTENING: camera error
     SPEAKING --> FOLLOW_UP: reply + 0.4 s (new turn, no wake word)
     FOLLOW_UP --> ANSWERING: follow-up speech
     FOLLOW_UP --> WAKE_LISTENING: 5 s silence or exit phrase
     SPEAKING --> LISTENING: K1 barge-in cancels turn
 ```
 
-Detailed Phase 1 component, state, streaming/cancellation sequence, async motor,
-deployment/config-migration, and telemetry diagrams are in
+```mermaid
+flowchart TD
+    T["Completed VOSK transcript"] --> R["Stage 1 router<br/>fixed priority order"]
+    R -->|"1 REPEAT_COMMAND (enabled + match)"| REP["Direct echo handler<br/>payload / empty prompt / refusal<br/>no LLM, tools, or network"]
+    R -->|"2 VOLUME_COMMAND"| VP{"Absolute percent parsed?"}
+    VP -->|yes| VOL["Direct set_volume()<br/>no LLM"]
+    VP -->|no| S2["Stage 2 LLM<br/>scoped tool schema only"]
+    R -->|"3-5 TIME / DATE / CAMERA"| D1["Direct zero-parameter handlers<br/>time / date / camera capture + VLM"]
+    R -->|"6 MOTOR_STOP"| STOP["Direct motor stop / emergency stop"]
+    R -->|"7 SHUTDOWN_COMMAND"| S2
+    R -->|"8-11 MOTOR_FORWARD/BACKWARD/LEFT/RIGHT"| S2
+    R -->|"12 MOTOR_EXPLORE"| EXPL["Direct explore mode"]
+    R -->|"13 DISTANCE_QUERY"| DIST["Direct ultrasonic distance"]
+    R -->|"14 WEB_SEARCH (enabled)"| WEB["Direct web search handler<br/>source follow-up or Brave + local summary/fallback"]
+    R -->|"15-16 VISION_SEARCH / VISION_COME_HERE"| VIS["Direct background vision worker<br/>interruptible with stop or K1"]
+    R -->|"17 SYSTEM_DIAGNOSTICS (enabled)"| PULSE["Direct read-only Pulse diagnostics"]
+    R -->|"no category"| CHAT["Regular local LLM chat<br/>no robot tools"]
+    REP --> OUT["TTS / Q&A display / telemetry / follow-up"]
+    VOL --> OUT
+    D1 --> OUT
+    STOP --> OUT
+    EXPL --> OUT
+    DIST --> OUT
+    WEB --> OUT
+    VIS --> OUT
+    PULSE --> OUT
+    CHAT --> OUT
+    S2 --> TOOL["Scoped tool execution"] --> OUT
+```
+
+Detailed Phase 1 component, state, command-routing, streaming/cancellation
+sequence, async motor, Pulse/web/repeat flow, deployment/config-migration, and
+telemetry diagrams are in
 [docs/VOICE_ARCHITECTURE.md](docs/VOICE_ARCHITECTURE.md). All Phase 1 gates passed;
 measured results and evidence are in
 [docs/VOICE_PHASE1_RESULTS.md](docs/VOICE_PHASE1_RESULTS.md), and the exact
@@ -243,7 +278,11 @@ and [docs/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](docs/PULSE_SYSTEM_DIAGNOSTICS_RES
 news", or high-precision current-info questions such as "what is the weather
 in Berlin tomorrow". Results are sanitized, summarized locally with source
 attribution, and fall back cleanly offline/on API errors. See
-[docs/WEB_SEARCH_RESULTS.md](docs/WEB_SEARCH_RESULTS.md). Phase 2 acoustic
+[docs/WEB_SEARCH_RESULTS.md](docs/WEB_SEARCH_RESULTS.md). The deterministic
+**repeat after me** echo command is implemented too: say "repeat after me
+anything", "say after me hello", or other accepted variants for a direct,
+no-LLM spoken echo; see
+[docs/REPEAT_COMMAND_PLAN.md](docs/REPEAT_COMMAND_PLAN.md). Phase 2 acoustic
 robustness remains planned in [docs/VOICE_ROADMAP.md](docs/VOICE_ROADMAP.md).
 
 ### Runtime Services
@@ -276,6 +315,20 @@ All runtime IPC lives under `/run/ai-robot` (`0755 root:root`, created by `/etc/
 
 `python/robot_ipc.py` owns the shared JSON schemas, cross-process `flock` locking, `mkstemp` + `os.replace` atomic writes, and active-speech ownership arbitration.
 
+`/run/ai-robot/ai-chatbot.sock` accepts plain-text commands (newline/EOF terminated) and returns a short text status:
+
+| Command | Behavior |
+|---|---|
+| `START_RECORDING` | K1 push-to-talk start/barge-in; cancels active work and starts a new turn; during motion acts as immediate emergency stop returning `STOPPED` |
+| `STOP_RECORDING` | Stop an active recording/listening turn |
+| `STOP_MOTION` | Emergency stop: cancel active turn/vision/explore, stop motors, return `OK` |
+| `EXPLORE` | Start explore mode when idle/wake-listening; returns `OK` or `BUSY: <state>` |
+| `CAMERA_CAPTURE` | Capture + describe a camera frame when idle/wake-listening |
+| `STATUS` | Return JSON with `state`, `conversation_length`, `wake_word_enabled` |
+| `RESET` | Cancel vision navigation, clear conversation history and remembered web sources, return to idle/wake-listening |
+
+Motor socket JSON actions (`move_forward`, `move_backward`, `turn_left`, `turn_right`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`) are documented under [Socket API](#socket-api).
+
 Logs use `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/run/ai-robot/display.log`, `/var/log/rpi5-ai-robot-setup.log`, and journald.
 
 ---
@@ -290,19 +343,28 @@ Logs use `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/run/ai-robot/d
 | **K4** | 19 | Play fun sound |
 | **K8** | 26 | Countdown and system shutdown |
 
-**Voice command examples:**
+**Complete voice command reference** (router category, execution path, and examples):
 
-| Intent | Example utterance |
-|--------|-------------------|
-| Time / date | "what time is it?", "what's the date today?" |
-| Volume | "set volume to 50", "change volume too seventy" |
-| Camera | "take a picture" |
-| Motor | "go forward", "move backward", "turn left", "turn right", "stop" |
-| Explore | "explore" |
-| Distance | "how far is the obstacle?" |
-| Vision search | "find my phone", "look for the red ball" |
-| Come here | "come here", "follow me" |
-| System | "shutdown system" |
+| Intent | Category | Path | Example utterances |
+|--------|----------|------|--------------------|
+| Repeat after me | `REPEAT_COMMAND` | Stage 1 direct, no LLM/tools/network | "repeat after me anything", "say after me hello", "echo hello", "repeat what I said we are live", "copy me good night" |
+| Volume (absolute) | `VOLUME_COMMAND` | Stage 1 direct `set_volume()`, no LLM | "set volume to 50%", "volume to forty percent", "sit volume to forty percent", "set volume too fifty", "mute the volume", "volume max" |
+| Volume (relative) | `VOLUME_COMMAND` | Stage 2 scoped `set_volume` tool | "turn volume up", "make it louder", "a little quieter" |
+| Time / date | `TIME_COMMAND` / `DATE_COMMAND` | Stage 1 direct | "what time is it?", "tell me the time", "what's the date today?", "what day is it?" |
+| Camera | `CAMERA_COMMAND` | Stage 1 direct capture + VLM | "take a picture", "use camera", "what do you see?", "describe what you see" |
+| Stop | `MOTOR_STOP` | Stage 1 direct | "stop", "halt", "freeze", "stop moving", "cancel search" |
+| Motor moves/turns | `MOTOR_FORWARD` / `MOTOR_BACKWARD` / `MOTOR_LEFT` / `MOTOR_RIGHT` | Stage 2 scoped motor tool (speed/duration/angle) | "go forward", "move forward 2 seconds", "go back", "turn left 90 degrees", "rotate right" |
+| Explore | `MOTOR_EXPLORE` | Stage 1 direct (see [Motor Control](#motor-control)) | "explore", "start exploring", "roam around", "wander around" |
+| Distance | `DISTANCE_QUERY` | Stage 1 direct ultrasonic read | "how far is the obstacle?", "what's the distance?", "check distance" |
+| Pulse diagnostics | `SYSTEM_DIAGNOSTICS` | Stage 1 direct deterministic, read-only | "check your vitals", "do you have internet connection", "what is your local IP address", "what's the current used storage", "check your connected devices", "run full diagnostic" |
+| Web search | `WEB_SEARCH` | Stage 1 direct Brave query + local summary (feature-flagged) | "search the web for Raspberry Pi 5 price", "look up the latest Raspberry Pi news", "what's the current weather", "what is the weather tomorrow" |
+| Web source follow-up | `WEB_SEARCH` | Stage 1 direct local memory, no API call | "where did you find that", "what was your source", "where is that from" |
+| Vision search | `VISION_SEARCH` | Stage 1 direct background worker | "find my phone", "look for the red ball", "scan for my keys", "where is the cat in this room" |
+| Come here / follow | `VISION_COME_HERE` | Stage 1 direct background worker | "come here", "come to me", "follow me" |
+| System shutdown | `SHUTDOWN_COMMAND` | Stage 2 scoped `shutdown_system` tool | "shutdown system", "shut down", "power off", "turn off the robot" |
+| Regular chat | `CHAT` (no category) | Local LLM chat without robot tools | "tell me a joke", "how does memory work?", "what is the capital of Egypt?" |
+
+Motion/vision commands are interruptible with `"stop"`, K1, double-clap (while moving), or `STOP_MOTION` on the chatbot socket. See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on tests and expected logs.
 
 ---
 
@@ -484,6 +546,17 @@ Configured under `[web_search]` (Stage 1 `WEB_SEARCH` direct path; code fallback
 
 Triggers cover explicit phrases ("search the web for ...", "look up ...", "google ...", "web search ..."), current-info hints when `auto_search=true` (including "what's the current weather", "what's the weather today", "is it raining", weather/forecast/news/price/score questions), and local source follow-ups ("where did you find that") from remembered source names without a new API call. Weather queries without a location use the Pi-local `default_location` (for example "what's the current weather" -> "... in City, Country"); explicit locations like "weather in Berlin tomorrow" are not overridden. Weather queries also receive the target unit phrase (e.g. "in celsius") and Brave request `units=metric`, snippets are pre-converted to the target unit, and the prompt tells the local model to ignore unitless temperature numbers; explicit F/C values in snippets and answers are converted, and source attribution matches the result whose numbers appear in the answer. This prevents the small model from relabeling Fahrenheit numbers as Celsius. Search snippets are treated as untrusted data, stripped of HTML/URLs/markdown, passed to local `llama-server` with no robot tools exposed, and returned with natural source attribution; timeout/HTTP/empty/offline errors and LLM failures have plain fallbacks with no fabricated citation. Telemetry logs counts/timings/error codes only (never query text, snippets, answers, source names, or the API key); only sanitized query text and result count leave the Pi to Brave. Validate on Pi: `sudo python3 /usr/local/bin/web_search.py "what's the current weather"`. See [docs/WEB_SEARCH_RESULTS.md](docs/WEB_SEARCH_RESULTS.md).
 
+### Repeat After Me (Echo Command)
+
+Configured under `[repeat_command]` (Stage 1 `REPEAT_COMMAND`; direct, no LLM, no tools, no network; code fallback off for tests, production template on):
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `enabled` | `true` in template, `false` in code defaults | Enable deterministic repeat-after-me; `false` rolls back to existing chat path |
+| `max_chars` | `400` | Maximum payload characters accepted; longer payloads get a short refusal |
+
+Examples: "repeat after me anything" -> says `anything`; "repeat after me: Hello, World!" -> says `Hello, World!`; "say after me hello", "echo hello", "repeat what I said we are live", "copy me hello", "repeat back to me hi", and ASR variant "repeat me hi" work too. Wake/politeness prefixes ("Hey Jarvis", "can you", "please", etc.), optional colon/comma, outer quotes, smart quotes/dashes, and repeated spaces are normalized; case and internal punctuation are preserved and no period is added. Payload command words (`repeat after me stop moving`, `take a picture`, `shut down`, etc.) are only spoken, never executed. Bare "repeat after me" prompts "What would you like me to repeat?"; too-long payloads get "That's too long for me to repeat." Telemetry records only lengths/enums/timings, never payload text. See [docs/REPEAT_COMMAND_PLAN.md](docs/REPEAT_COMMAND_PLAN.md).
+
 ### Voice Telemetry (Phase 0)
 
 Configured under `[telemetry]` (additive JSONL instrumentation; disable with `enabled = false`):
@@ -612,7 +685,7 @@ The suite covers unit, contract, privacy, and mocked end-to-end behavior:
 - Filler cache synthesis/reuse, timing, cancellation, and non-overlap
 - LLM client encoding, tool-call parsing, backend dispatch, display state
 - Motor calibration, turn polarity, obstacle confirmation, avoidance modes, motion state
-- Buttons, display IPC schema, config/systemd/QML contracts, GPIO safety
+- Buttons, display IPC schema, config/systemd/QML contracts, GPIO safety, and command-inventory/Mermaid-fence documentation closure
 - RFC1918 IP scan, EXIF/GPS image scan, legacy `/tmp` path guard, setup-state shell test
 - Mocked E2E with a real local HTTP stub and real Unix sockets
 
@@ -732,16 +805,16 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 
 | Path | Contents |
 |------|----------|
-| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `web_search.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py` |
+| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `web_search.py`, `repeat_command.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py` |
 | `qml/` | Tactile Amber robot face and display/touch/volume helpers |
 | `services/` | systemd units, `llama-server.service`, Ollama override drop-in |
 | `scripts/` | Setup steps `00`-`11` and state helper library |
-| `scripts-helpers/` | `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, `voice-bench`, `voice-bench-corpus.json`, `record-human-corpus` |
+| `scripts-helpers/` | `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, `voice-bench`, `voice-bench-corpus.json`, `record-human-corpus`, deprecated `import-ollama-models.sh` |
 | `config/`, `configs/` | Default `ai-chatbot.ini`, logrotate config, tmpfiles config, `sysctl-ai-robot.conf` (`vm.swappiness = 10`) |
 | `tools/phase1-gates/` | Curated Phase 1 gate/soak/acoustic regression harnesses; not installed at runtime (see its `README.md`) |
 | `brand/` | Visual identity: Rox mascot, Shatrox lockups, app icon, brand sheet, SIL OFL fonts, vector sources, build script, and usage rules |
 | `tests/` | Unit, contract, privacy, and mocked-E2E suites |
-| `docs/` | Hardware wiring/pinout, Phase 0 baseline, Phase 1 architecture (Mermaid diagrams), results, gate-closure runbook, Phase 2/3 roadmap, Pulse diagnostics design/decisions/results, and Phase 3 web-search results |
+| `docs/` | Hardware wiring/pinout, Phase 0 baseline, Phase 1 architecture (Mermaid diagrams), results, gate-closure runbook, Phase 2/3 roadmap, Pulse diagnostics design/decisions/results, Phase 3 web-search results, and Repeat After Me command plan |
 | `.github/workflows/ci.yml` | Continuous integration |
 | `VERIFICATION_GUIDE.md` | Hands-on verification tests and expected log patterns |
 

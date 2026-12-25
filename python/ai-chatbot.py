@@ -113,6 +113,12 @@ try:
 except ImportError:
     web_search = None
 
+# Repeat-after-me echo command (feature-flagged, deterministic, no LLM)
+try:
+    import repeat_command
+except ImportError:
+    repeat_command = None
+
 # Pre-cached filler audio player for long LLM/VLM waits
 try:
     from filler_audio import FillerAudioPlayer, DEFAULT_FILLER_PHRASES
@@ -378,6 +384,11 @@ class AIChatBot:
                 self.web_search_client = web_search.BraveSearchClient(self.web_search_config)
             except Exception as e:
                 self.log(f"Web search init failed: {type(e).__name__}", "WARN")
+
+        # Deterministic repeat-after-me command (feature-flagged; template on)
+        repeat_cfg = self.config['repeat_command'] if self.config.has_section('repeat_command') else {}
+        self.repeat_command_enabled = self.config['repeat_command'].getboolean('enabled', fallback=False)
+        self.repeat_command_config = dict(repeat_cfg.items()) if repeat_cfg else {}
 
     def _init_metrics(self):
         """Initialize optional JSONL telemetry from [telemetry] config."""
@@ -724,6 +735,12 @@ class AIChatBot:
             'cache_max_entries': '32',
             'auto_search': 'true',
             'summary_max_tokens': '60',
+        }
+        # Repeat-after-me echo defaults off in code for tests/CI; production
+        # template enables it and setup migration adds missing keys.
+        config['repeat_command'] = {
+            'enabled': 'false',
+            'max_chars': '400',
         }
         
         # Load from file if exists
@@ -1878,6 +1895,64 @@ class AIChatBot:
             self.wake_word_paused = False
             raise
 
+    def _handle_repeat_command(self, question, turn_id, cancel_event, answer_t0, command_category):
+        """Handle a deterministic repeat-after-me command without an LLM."""
+        handler_t0 = time.monotonic()
+        parsed = None
+        if repeat_command is not None:
+            try:
+                parsed = repeat_command.parse_repeat_command(
+                    question, config=self.repeat_command_config
+                )
+            except Exception as exc:
+                self.log(f"Repeat command parse failed: {type(exc).__name__}", "WARN")
+        trigger = parsed.trigger if parsed else "unknown"
+        payload = parsed.payload if parsed else ""
+        too_long = bool(parsed and parsed.too_long)
+        if parsed is None:
+            answer = "What would you like me to repeat?"
+            empty = True
+        elif too_long:
+            answer = "That's too long for me to repeat."
+            empty = False
+        elif not payload:
+            answer = "What would you like me to repeat?"
+            empty = True
+        else:
+            answer = self._sanitize_spoken_text(payload)
+            if not answer:
+                answer = "What would you like me to repeat?"
+                empty = True
+            else:
+                empty = False
+        if cancel_event.is_set() or not self._turn_is_current(turn_id):
+            return
+        total_ms = round((time.monotonic() - handler_t0) * 1000.0, 2)
+        self._metric_event(
+            "repeat_command_completed",
+            trigger=trigger,
+            payload_chars=len(payload),
+            empty=empty,
+            too_long=too_long,
+            result_chars=len(answer),
+            latency_ms=total_ms,
+        )
+        self._metric_event(
+            "direct_command_completed",
+            category=command_category,
+            latency_ms=round((time.monotonic() - answer_t0) * 1000.0, 2),
+            payload_chars=len(payload),
+            empty=empty,
+            too_long=too_long,
+        )
+        self.log(
+            f"REPEAT command - executing directly (payload_chars={len(payload)} "
+            f"empty={empty} too_long={too_long} latency_ms={total_ms}, no LLM needed)"
+        )
+        self.conversation_history.append({"role": "assistant", "content": answer})
+        self.update_qa_display(question=self.current_question, answer=answer)
+        self.speak_answer(answer)
+
     def _log_web_search_summary(self, trigger, ok, result_count, cached, llm_used, error, latency_ms):
         self.log(
             f"Web search completed: trigger={trigger} ok={ok} results={result_count} "
@@ -2175,6 +2250,8 @@ class AIChatBot:
                         diagnostics_config=self.diagnostics_config,
                         web_search_enabled=self.web_search_enabled,
                         web_search_config=self.web_search_config,
+                        repeat_command_enabled=self.repeat_command_enabled,
+                        repeat_command_config=self.repeat_command_config,
                     )
                 except TypeError:
                     # Backward-compatible call shape if an older system_tools is present
@@ -2182,6 +2259,13 @@ class AIChatBot:
             
             if command_category:
                 self._metric_event("route_selected", category=command_category, route="command")
+
+                # Deterministic repeat-after-me echo command (no LLM, no actions)
+                if command_category == 'REPEAT_COMMAND':
+                    self._handle_repeat_command(
+                        question, turn_id, cancel_event, answer_t0, command_category
+                    )
+                    return
 
                 # OPTIMIZATION: Pulse deterministic diagnostics bypass LLM entirely
                 if command_category == 'SYSTEM_DIAGNOSTICS':

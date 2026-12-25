@@ -24,6 +24,11 @@ try:
 except ImportError:
     web_search = None
 
+try:
+    import repeat_command
+except ImportError:
+    repeat_command = None
+
 # Motor control socket path
 MOTOR_SOCKET = robot_ipc.MOTOR_SOCKET
 
@@ -121,6 +126,8 @@ def detect_command_category(
     diagnostics_config=None,
     web_search_enabled=False,
     web_search_config=None,
+    repeat_command_enabled=False,
+    repeat_command_config=None,
 ):
     """
     STAGE 1: Detect if user input is a command CATEGORY (loose matching).
@@ -129,6 +136,12 @@ def detect_command_category(
     This uses loose patterns - just detects the command type, not details.
     AI will parse the actual values in Stage 2.
     """
+    # Repeat-after-me must win over every other category so payload words like
+    # "stop moving" or "take a picture" are echoed, never executed.
+    if repeat_command_enabled and repeat_command is not None:
+        if repeat_command.parse_repeat_command(text, config=repeat_command_config) is not None:
+            return 'REPEAT_COMMAND'
+
     text_lower = text.lower().strip()
     
     # Volume control - action verb + "volume", plus ASR-tolerant forms where

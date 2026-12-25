@@ -332,6 +332,66 @@ def test_chatbot_e2e_direct_diagnostic_bypasses_http_llm(
     assert route["category"] == "SYSTEM_DIAGNOSTICS"
 
 
+def test_chatbot_e2e_repeat_after_me_bypasses_http_llm_and_actions(
+    chatbot_module, isolated_runtime, tmp_path, monkeypatch, stub_llama_server
+):
+    server_url, stub = stub_llama_server
+    events = tmp_path / "repeat-events.jsonl"
+    config = tmp_path / "repeat-e2e.ini"
+    config.write_text(
+        "[repeat_command]\n"
+        "enabled = true\n"
+        "max_chars = 400\n"
+        "[web_search]\n"
+        "enabled = false\n"
+        "[diagnostics]\n"
+        "enabled = false\n"
+        "[telemetry]\n"
+        "enabled = true\n"
+        f"events_file = {events}\n"
+        "include_text = false\n"
+        "log_resources = false\n"
+        "[conversation]\n"
+        "follow_up_enabled = false\n"
+        "[streaming]\n"
+        "llm_stream = false\n"
+        "tts_streaming = false\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(chatbot_module, "CONFIG_FILE", str(config))
+    monkeypatch.setattr(
+        chatbot_module,
+        "execute_tool",
+        MagicMock(side_effect=AssertionError("tool must not be called")),
+    )
+    bot = _build_e2e_bot(chatbot_module, isolated_runtime, tmp_path, monkeypatch, server_url)
+    bot.wake_word_enabled = False
+    bot.set_state(chatbot_module.State.IDLE)
+    spoken = []
+
+    def fake_speak_run(cmd, **kwargs):
+        if cmd and cmd[0] == "speak":
+            spoken.append(cmd[1])
+        m = MagicMock()
+        m.returncode = 0
+        return m
+
+    monkeypatch.setattr(chatbot_module.subprocess, "run", fake_speak_run)
+    bot.answer_question("repeat after me anything")
+    assert spoken[-1] == "anything"
+    assert stub.requests == [], "repeat command must not call llama-server"
+    rows = [
+        json.loads(line)
+        for line in events.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    names = [row["event"] for row in rows]
+    assert "repeat_command_completed" in names
+    assert "llm_request_started" not in names
+    route = next(row for row in rows if row["event"] == "route_selected")
+    assert route["category"] == "REPEAT_COMMAND"
+
+
 def test_chatbot_e2e_web_search_uses_real_http_summary_and_no_secret_leak(
     chatbot_module, isolated_runtime, tmp_path, monkeypatch, stub_llama_server
 ):

@@ -1,17 +1,22 @@
 # Shatrox Voice Roadmap: Phase 2 and Phase 3
 
-Status: **Phase 2 planned / not implemented; Phase 3 implemented and validated (2026-12-24)**
-Recorded: 2026-12-24
+Status: **Phase 2 planned / not implemented; Phase 3 implemented and validated (2026-12-24); repeat-after-me echo command implemented and validated (2026-12-25)**
+Recorded: 2026-12-24 (updated 2026-12-25)
 
 This document preserves the next voice-pipeline phases and their locked
 constraints. Phase 0 (baseline/telemetry), Phase 1 (conversational voice
 pipeline), the pre-Phase-2 Pulse deterministic self-awareness/diagnostics
-layer, and Phase 3 Brave web search are implemented and validated; see
+layer, Phase 3 Brave web search, and the deterministic repeat-after-me echo
+command are implemented and validated; see
 [VOICE_PHASE1_RESULTS.md](VOICE_PHASE1_RESULTS.md),
 [VOICE_PHASE1_GATE_CLOSURE.md](VOICE_PHASE1_GATE_CLOSURE.md),
 [PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md),
 [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md),
-and [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md).
+[WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md), and
+[REPEAT_COMMAND_PLAN.md](REPEAT_COMMAND_PLAN.md). The complete command
+reference is in [README.md](../README.md#controls-and-voice-commands) and the
+routing/precedence chart is in
+[VOICE_ARCHITECTURE.md](VOICE_ARCHITECTURE.md#10-command-routing-and-precedence).
 
 **Scope:** Phase 2 = acoustic robustness (software AEC/echo handling, wake/stop
 reliability, ASR/endpointing quality) — still planned/not implemented. Phase 3
@@ -92,6 +97,12 @@ fallback, and privacy-safe telemetry. See
 [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md). Phase 3 is independent of
 Phase 2; only a final re-run of voice acceptance is recommended if Phase 2
 changes ASR/wake behavior.
+
+Repeat-after-me echo command (implemented alongside Phase 3): feature-flagged
+`[repeat_command]` Stage 1 `REPEAT_COMMAND` with earliest routing precedence,
+deterministic payload extraction/echo, no LLM/tools/network, payload isolation,
+and privacy-safe length-only telemetry. See
+[REPEAT_COMMAND_PLAN.md](REPEAT_COMMAND_PLAN.md).
 
 ---
 
@@ -197,61 +208,77 @@ fallback as the rest of the voice stack.
 - Web search uses **Brave Search API only** (no LAN SearXNG, no headless
   browser on the Pi).
 - API key lives on the Pi in `/etc/ai-chatbot/secrets.env` (`0600 root:root`).
-  The file currently contains the raw key **without** a `BRAVE_API_KEY=`
-  prefix; the loader must accept both raw-key and `BRAVE_API_KEY=...` formats.
-- Never print, log, or commit the key; `python/voice_metrics.py` already lists
-  `brave_api_key` as a secret field to redact.
-- Keep local/offline behavior as default; search is a feature-flagged tool
-  path, not an automatic dependency for normal chat/direct commands.
+  The loader accepts both raw-key and `BRAVE_API_KEY=...` formats (the current
+  Pi file uses `BRAVE_API_KEY=...`). Never print, log, or commit the key;
+  `python/voice_metrics.py` redacts `brave_api_key`, `api_key`, `query`,
+  `prompt`, `snippet`, `snippets`, and text fields.
+- Keep local/offline behavior as default; search is a feature-flagged
+  deterministic direct path (`WEB_SEARCH`) with no generic LLM tool schema in
+  v1 and no robot tools exposed to the local summary model.
+- Weather defaults to Celsius with Pi-local `default_location` and optional
+  `default_country` (both blank in the public template; no GPS/IP geolocation);
+  explicit locations win.
 - Existing locked decisions still apply: only shutdown requires spoken
   confirmation, explore does not; "Hey Jarvis" wake phrase; English only.
 
-### Proposed flow
+### Implemented flow
 
 ```mermaid
 flowchart LR
-    U["User asks a current/web question"] --> R["Router: explicit search intent or LLM tool call"]
-    R --> F{"web_search.enabled and\nnetwork available?"}
-    F -->|no| L["Local LLM fallback / explain search unavailable"]
-    F -->|yes| K["Secret loader: /etc/ai-chatbot/secrets.env\nraw key or BRAVE_API_KEY=..."]
-    K --> B["Brave Search API request\nshort timeout + bounded results"]
-    B --> C["Sanitize/extract snippets\nuntrusted content = data only"]
-    C --> S["Local LLM summarizes in 1-2 spoken sentences\nattribute source naturally"]
-    S --> T["Existing TTS / follow-up pipeline"]
-    B -->|timeout/error/empty| E["Graceful spoken fallback; no fabricated citation"]
+    U["User question / source follow-up"] --> R["Stage 1 router<br/>explicit search phrases, current-info hints, source follow-up"]
+    R -->|"no match"| F["Existing router / local chat"]
+    R -->|"source follow-up"| SRC["Remembered source names<br/>no API call"]
+    R -->|"query"| C{"In-memory cache hit?"}
+    C -->|yes| S["Local llama-server summary<br/>sanitized snippets, no tools, 1-2 sentences"]
+    C -->|"no"| K["Secret loader<br/>/etc/ai-chatbot/secrets.env"]
+    K --> B["Brave Search API<br/>query + count only; timeout/size/result bounds"]
+    B --> P["Parse + sanitize untrusted snippets<br/>strip HTML/URLs/control chars"]
+    P --> CACHE["Bounded TTL cache<br/>300 s / 32 entries / memory only"]
+    CACHE --> S
+    S --> O["Sanitize + source attribution<br/>or grounded snippet fallback"]
+    O --> T["Existing TTS / follow-up pipeline"]
+    B -->|"timeout/HTTP/empty/invalid"| E["Plain spoken fallback<br/>no fabricated citation"]
+    E --> T
 ```
 
-### Scope
+### Implemented scope
 
-- Add a feature-flagged `[web_search]` config section (for example
-  `enabled`, `timeout`, `max_results`, `endpoint`; exact keys at
-  implementation).
-- Detect explicit search intent and/or add a scoped tool schema for web search;
-  avoid triggering external requests for ordinary chat.
-- Load the Brave key securely, send only the query text (no voice audio or
-  secrets), enforce timeout/response-size limits, and return clean result
-  snippets to the local model.
-- Format spoken answers without markdown/raw URLs (existing spoken-text
-  sanitizer), cite source naturally, and never execute actions based on
-  untrusted web content.
-- Handle offline/timeout/HTTP errors gracefully and preserve all Phase 1/2
-  direct-command and voice behavior.
+- Feature-flagged `[web_search]` config section (`enabled`, `endpoint`,
+  `api_key_file`, `default_location`, `default_country`, `temperature_unit`,
+  `timeout`, `max_results`, query/title/snippet bounds, `max_response_bytes`,
+  `cache_ttl_seconds`, `cache_max_entries`, `auto_search`, `summary_max_tokens`).
+- Deterministic explicit triggers, high-precision current-info hints when
+  `auto_search=true`, and local source follow-ups; negations/statements/
+  ordinary chat do not trigger external requests.
+- Secure secret loader; only sanitized query text + result count leave the Pi;
+  timeout/response-size/result bounds; snippets treated as untrusted data and
+  passed to the local summary model with no robot tools.
+- Spoken answers sanitized (no markdown/URLs) with source name matched to the
+  answer facts; deterministic grounded snippet fallback; graceful offline/
+  timeout/HTTP/empty/429 fallbacks with no fabricated citation.
+- Weather query rewriting with Pi-local defaults, target-unit hints, Brave
+  `units`/`country`, snippet/answer unit conversion, and unitless-number guard.
+- Graceful offline/timeout/HTTP errors preserving all Phase 1 direct-command
+  and voice behavior.
 
-### Proposed gates (confirm before implementation)
+### Validated gates
 
-- Secret handling: tests for raw-key and `BRAVE_API_KEY=...` formats; key
-  never appears in stdout/stderr/logs/telemetry JSONL/git status; telemetry
-  redaction verified.
-- Mocked Brave API tests in CI for success, timeout, HTTP error, malformed/empty
-  results, and prompt-injection-style snippets; no live key required in CI.
-- Live Pi verification with a real Brave query: timeout p50/p95/max, success
-  count, spoken-answer rubric, and clean fallback when network/API fails.
-- Safety: search snippets cannot trigger motor/shutdown/volume tools; shutdown
-  confirmation unchanged; privacy review shows only query text leaves the Pi.
-- No regressions: full local tests, Pi `verify-robot.sh` (`FAIL=0`, no new
-  WARN), Phase 1 gate regressions, and a 60-minute soak under
-  `llama-server` load if the feature adds background/network activity or
-  memory use.
+Results and measurements are recorded in
+[WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md):
+
+- Secret handling: raw-key and `BRAVE_API_KEY=...` formats tested; key never
+  appears in stdout/stderr/logs/telemetry JSONL/Pi repo; telemetry redaction
+  verified.
+- Mocked Brave API tests in CI for success, cache, timeout, HTTP 429/500,
+  malformed/empty/oversized responses, and prompt-injection-style snippets; no
+  live key required in CI.
+- Live Pi verification with real Brave queries: latency, success counts,
+  Celsius weather validation, key-leak audit, and clean fallback behavior.
+- Safety: search snippets cannot trigger motor/shutdown/volume tools; summary
+  path exposes no tools; privacy review shows only query text leaves the Pi.
+- No regressions: full local suite, Pi `verify-robot.sh` (`FAIL=0`, no new
+  WARN), Phase 1 gate regressions; no 60-minute soak was run for the on-demand
+  search path (documented caveat).
 - Rollback: `web_search.enabled = false` returns behavior to local-only chat.
 
 ---

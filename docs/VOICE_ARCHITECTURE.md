@@ -1,14 +1,14 @@
-# Shatrox Voice Pipeline Architecture (Phase 1 + Pulse + Phase 3 Web Search)
+# Shatrox Voice Pipeline Architecture (Phase 1 + Pulse + Phase 3 Web Search + Repeat Echo)
 
 This document is the source of truth for the runtime voice flow after Phase 0
 (telemetry/baseline), Phase 1 (follow-up, streaming LLM -> Piper, unified
 cancellation, non-blocking actions, audio hygiene), the pre-Phase-2 Pulse
-deterministic self-awareness/diagnostics layer, and Phase 3 Brave web search.
-It complements the code in `python/ai-chatbot.py`,
-`python/system_diagnostics.py`, `python/web_search.py`,
-`python/system_tools.py`, `python/tts_stream.py`,
-`python/motor_controller.py`, `python/voice_metrics.py`, and
-`qml/shatrox-display.qml`.
+deterministic self-awareness/diagnostics layer, Phase 3 Brave web search, and
+the deterministic repeat-after-me echo command. It complements the code in
+`python/ai-chatbot.py`, `python/system_diagnostics.py`,
+`python/web_search.py`, `python/repeat_command.py`, `python/system_tools.py`,
+`python/tts_stream.py`, `python/motor_controller.py`,
+`python/voice_metrics.py`, and `qml/shatrox-display.qml`.
 
 Related docs:
 - [VOICE_PHASE0_BASELINE.md](VOICE_PHASE0_BASELINE.md) - measured pre-Phase-1 baseline
@@ -17,6 +17,7 @@ Related docs:
 - [PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) - Pulse design/decisions
 - [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) - Pulse live measurements and validation
 - [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md) - Phase 3 Brave web-search results, privacy, and rollback
+- [REPEAT_COMMAND_PLAN.md](REPEAT_COMMAND_PLAN.md) - deterministic repeat-after-me echo command design, tests, and rollback
 
 ## 1. Component / Process Overview
 
@@ -33,17 +34,19 @@ flowchart LR
     ACT["Action layer<br/>system_tools + motor_controller<br/>generation-checked async motion"]
     PULSE["Pulse system_diagnostics.py<br/>deterministic parser + read-only collectors"]
     WEB["web_search.py<br/>Brave client + sanitizer<br/>grounded summary path"]
+    REPEAT["repeat_command.py<br/>deterministic echo parser<br/>no LLM / no actions"]
     BRAVE["Brave Search API<br/>api.search.brave.com<br/>query text only"]
     QML["QML Tactile Amber face<br/>state.json / motion.json"]
     MET["VoiceMetrics<br/>/var/log/robot-voice-metrics.jsonl"]
-    CFG["/etc/ai-chatbot/config.ini<br/>[conversation] [streaming] [telemetry]<br/>[diagnostics] [web_search]"]
+    CFG["/etc/ai-chatbot/config.ini<br/>[conversation] [streaming] [telemetry]<br/>[diagnostics] [web_search] [repeat_command]"]
 
     MIC --> WAKE
     WAKE --> ASR
     ASR --> ROUTER
-    ROUTER -->|"direct commands"| ACT
+    ROUTER -->|"direct commands (time/date/distance/camera/stop/explore/volume/vision)"| ACT
     ROUTER -->|"SYSTEM_DIAGNOSTICS direct"| PULSE
     ROUTER -->|"WEB_SEARCH direct"| WEB
+    ROUTER -->|"REPEAT_COMMAND direct"| REPEAT
     WEB -->|"sanitized snippets / summary prompt"| LLM
     WEB -->|"query + count only"| BRAVE
     ROUTER -->|"chat / tools"| LLM
@@ -52,6 +55,7 @@ flowchart LR
     ROUTER -->|"direct reply text"| TTS
     PULSE -->|"direct reply text"| TTS
     WEB -->|"spoken reply"| TTS
+    REPEAT -->|"echoed payload / prompt / refusal"| TTS
     TTS --> SPK
     ACT --> QML
     WAKE --> QML
@@ -60,6 +64,7 @@ flowchart LR
     ROUTER --> MET
     PULSE --> MET
     WEB --> MET
+    REPEAT --> MET
     TTS --> MET
     ACT --> MET
     CFG -.-> ROUTER
@@ -67,18 +72,20 @@ flowchart LR
     CFG -.-> TTS
     CFG -.-> PULSE
     CFG -.-> WEB
+    CFG -.-> REPEAT
 ```
 
 Key processes:
 
 | Process / file | Owns | Notes |
 |---|---|---|
-| `ai-chatbot.py` | Audio stream, wake loop, recording, ASR, router, turn state, cancellation, follow-up | Single audio thread reads 48 kHz chunks; post-recording worker runs transcribe/route/LLM/TTS under `_processing_lock`; direct `SYSTEM_DIAGNOSTICS` handler bypasses LLM |
+| `ai-chatbot.py` | Audio stream, wake loop, recording, ASR, router, turn state, cancellation, follow-up | Single audio thread reads 48 kHz chunks; post-recording worker runs transcribe/route/LLM/TTS under `_processing_lock`; direct `SYSTEM_DIAGNOSTICS`/`WEB_SEARCH`/`REPEAT_COMMAND` handlers bypass LLM |
 | `system_diagnostics.py` | Pulse deterministic parser, read-only collectors, formatter, full diagnostic | Normalizes transcripts, compiled regex/keyword rules with general-knowledge/negative guards, fixed subprocess timeouts/no shell, warning-first <=2-sentence output, safe miss-hint telemetry |
 | `web_search.py` | Brave Search API client, secret loader, trigger parser, sanitizer, prompt/fallback helpers | Query text/count only leaves Pi; raw/prefixed key file formats; bounded timeout/results/size; in-memory TTL cache; snippets treated as untrusted data; no robot tools exposed; optional default-location weather rewrite and Celsius/Fahrenheit conversion |
+| `repeat_command.py` | Deterministic repeat-after-me parser, payload cleaner, config/CLI helper | Earliest-priority `REPEAT_COMMAND`; anchored triggers after wake/politeness prefixes, negation/ambiguous-again guards, exact payload preservation with bound; no LLM/tools/network |
 | `tts_stream.py` | `SentenceChunker` and `TTSStreamer` synthesis/playback threads | Per-sentence Piper prefetch while previous sentence plays; process-group cancel; only fully played sentences enter history |
 | `motor_controller.py` | PCA9685 motors, ultrasonic safety, motion JSON, motor Unix socket | Timed socket moves/turns ACK immediately (`async: true`); generation-checked stop timer |
-| `system_tools.py` | Tool functions, command regex category detection, Pulse Stage 1 category, motor socket client | Naturalized response text before TTS; Pulse checked last so explicit action commands keep precedence; vision cancel events |
+| `system_tools.py` | Tool functions, command regex category detection, Pulse/web/repeat Stage 1 categories, motor socket client | Naturalized response text before TTS; repeat checked first when enabled so payload command words are never actions; Pulse checked last so explicit action commands keep precedence; vision cancel events |
 | `voice_metrics.py` | Privacy-aware JSONL telemetry and summarizer | `include_text=false` by default; text/secret fields redacted |
 | `qml/shatrox-display.qml` | Robot face and Q&A drawer | Boots with the Rox app-icon badge (fades into the live face); `follow_up` renders as listening |
 
@@ -344,7 +351,8 @@ flowchart LR
   collect multiple intents and compact to <=2 spoken sentences. Offline/general
   questions (`what is the internet`, `how does memory work`,
   `what is an IP address`) fall through; existing action categories
-  (`MOTOR_STOP`, `SHUTDOWN_COMMAND`, `CAMERA_COMMAND`, etc.) retain precedence.
+  (`MOTOR_STOP`, `SHUTDOWN_COMMAND`, `CAMERA_COMMAND`, etc.), repeat/absolute
+  volume, and web search retain precedence because Pulse is checked last.
 - **Collectors (all read-only, fixed args, no shell, bounded timeouts):**
   - `vitals`: `/sys/class/thermal`, `/proc/meminfo`, `/proc/loadavg`,
     `/proc/uptime`, `vcgencmd measure_temp/get_throttled/measure_clock` (with
@@ -408,9 +416,12 @@ flowchart LR
   prices, scores, latest version), and local source follow-ups (`where did
   you find that`) using remembered source names with no new request.
   Negations/statements and ordinary chat do not trigger external requests.
-  Existing action commands keep precedence; `are you online` remains Pulse
-  diagnostics. DATE/TIME regexes use word boundaries so "today"/"uptime" are
-  not misrouted. Weather/forecast queries without a location get Pi-local
+  Existing action commands, repeat echo, absolute volume, and time/date
+  categories keep precedence; `WEB_SEARCH` is checked before vision search so
+  "look up the latest ..." is not treated as a physical object search, and
+  `are you online` remains Pulse diagnostics. DATE/TIME regexes use word
+  boundaries so "today"/"uptime" are not misrouted. Weather/forecast queries
+  without a location get Pi-local
   `default_location` appended (explicit locations are preserved); the public
   template leaves `default_location` and optional `default_country` blank.
   Weather queries also receive target-unit phrasing (e.g. `in celsius`), Brave
@@ -451,7 +462,130 @@ flowchart LR
   The local summary `llama-server` request still emits normal `llm_*` telemetry
   (summary-only; web content is never passed tools).
 
-## 9. Telemetry Flow
+## 9. Repeat After Me (Echo) Command
+
+The deterministic echo command is implemented in `python/repeat_command.py`
+and wired through earliest-priority `REPEAT_COMMAND` routing in
+`python/system_tools.py` and `_handle_repeat_command` in
+`python/ai-chatbot.py`. It is feature-flagged by `[repeat_command] enabled`
+(production template `true`, code fallback `false`; `false` rolls back to the
+existing chat path). It never calls `llama-server`, tools, or the network.
+
+```mermaid
+flowchart LR
+    T["Completed VOSK transcript"] --> P["Strip wake/politeness prefixes<br/>hey jarvis / can you / please ..."]
+    P --> N{"Anchored negation?<br/>don't / do not / never / stop + repeat/say/echo/copy"}
+    N -->|yes| F["Existing router / chat path"]
+    N -->|no| M["Anchored trigger match<br/>repeat after me / what I say / say / echo / copy ..."]
+    M -->|no match or ambiguous 'that again'| F
+    M -->|match| X["Clean payload:<br/>preserve case/punctuation/contractions<br/>strip separators + outer quotes, bound max_chars"]
+    X --> H["Direct handler (no LLM/tools/network)"]
+    H -->|"payload"| ECHO["Echo payload text unchanged<br/>no added terminal period"]
+    H -->|"empty"| ASK["What would you like me to repeat?"]
+    H -->|"too long"| REFUSE["That's too long for me to repeat."]
+    ECHO --> TTS["Existing TTS / history / follow-up"]
+    ASK --> TTS
+    REFUSE --> TTS
+    H --> MET["Telemetry: route_selected, repeat_command_completed,<br/>direct_command_completed (lengths/enums only)"]
+```
+
+- **Precedence/payload isolation:** when enabled, repeat parsing runs before
+  every other Stage 1 category, so payload text such as `stop moving`,
+  `take a picture`, `what time is it`, `set volume to forty percent`,
+  `search the web for news`, or `check your vitals` is only spoken and never
+  executed. Non-repeat commands and questions (`what does repeat after me
+  mean`, `repeat the time`, `say hello`, `copy that`, `say that again`) fall
+  through unchanged.
+- **Accepted variants:** `repeat after me ...`; `repeat what I say/said/tell
+  you ...`; `say/echo after me ...`; `say/echo exactly ...`; `say/echo
+  this/that/the following ...`; `repeat this/that/the following/exactly/the
+  phrase/words/sentence/back/back to me/me ...`; `copy me/copy after me ...`;
+  `echo ...`. Case-insensitive triggers and wake/politeness prefixes are
+  normalized; payload case/punctuation/contractions are preserved, smart
+  quotes/dashes become ASCII, repeated whitespace collapses, leading
+  separators and optional leading `please` are stripped, and one matching pair
+  of outer quotes is removed. `max_chars` (default 400, clamped 1-2000) bounds
+  the payload.
+- **Direct handler/telemetry:** `_handle_repeat_command` checks cancellation
+  and turn validity, records only `trigger`, `payload_chars`, `empty`,
+  `too_long`, `result_chars`, and `latency_ms` in
+  `repeat_command_completed`, plus `route_selected` and
+  `direct_command_completed(category=REPEAT_COMMAND)`. Raw payload/answer text
+  is never logged or emitted in telemetry; the normal Q&A display shows the
+  spoken reply. No `llm_request_started`/`llm_first_delta` events occur.
+
+## 10. Command Routing and Precedence
+
+`detect_command_category()` in `python/system_tools.py` evaluates Stage 1 in
+a fixed priority order. The complete map of every voice command category,
+its trigger shape, execution path, and LLM use is below; the optional direct
+command features (`diagnostics`, `web_search`, `repeat_command`) default to
+`true` in the production template and `false` in code/test defaults (see
+section 13 for rollback). Button and socket commands (`START_RECORDING`,
+`STOP_RECORDING`, `STOP_MOTION`, `EXPLORE`, `CAMERA_CAPTURE`, `STATUS`,
+`RESET`) enter the same turn/action layer.
+
+```mermaid
+flowchart TD
+    T["Completed VOSK transcript"] --> R["Stage 1 router<br/>fixed priority order"]
+    R -->|"1 REPEAT_COMMAND (enabled + match)"| REP["Direct echo handler<br/>payload / empty prompt / refusal<br/>no LLM, tools, or network"]
+    R -->|"2 VOLUME_COMMAND"| VP{"Absolute percent parsed?"}
+    VP -->|yes| VOL["Direct set_volume()<br/>no LLM"]
+    VP -->|no| S2["Stage 2 LLM<br/>scoped tool schema only"]
+    R -->|"3-5 TIME / DATE / CAMERA"| D1["Direct zero-parameter handlers<br/>time / date / camera capture + VLM"]
+    R -->|"6 MOTOR_STOP"| STOP["Direct motor stop / emergency stop"]
+    R -->|"7 SHUTDOWN_COMMAND"| S2
+    R -->|"8-11 MOTOR_FORWARD/BACKWARD/LEFT/RIGHT"| S2
+    R -->|"12 MOTOR_EXPLORE"| EXPL["Direct explore mode"]
+    R -->|"13 DISTANCE_QUERY"| DIST["Direct ultrasonic distance"]
+    R -->|"14 WEB_SEARCH (enabled)"| WEB["Direct web search handler<br/>source follow-up or Brave + local summary/fallback"]
+    R -->|"15-16 VISION_SEARCH / VISION_COME_HERE"| VIS["Direct background vision worker<br/>interruptible with stop or K1"]
+    R -->|"17 SYSTEM_DIAGNOSTICS (enabled)"| PULSE["Direct read-only Pulse diagnostics"]
+    R -->|"no category"| CHAT["Regular local LLM chat<br/>no robot tools"]
+    REP --> OUT["TTS / Q&A display / telemetry / follow-up"]
+    VOL --> OUT
+    D1 --> OUT
+    STOP --> OUT
+    EXPL --> OUT
+    DIST --> OUT
+    WEB --> OUT
+    VIS --> OUT
+    PULSE --> OUT
+    CHAT --> OUT
+    S2 --> TOOL["Scoped tool execution"] --> OUT
+```
+
+| Priority | Category | Example triggers | Execution path | LLM? |
+|---|---|---|---|---|
+| 1 | `REPEAT_COMMAND` | "repeat after me anything", "say after me hello", "echo hello", "copy me good night" | Direct `_handle_repeat_command`; payload echo/empty prompt/too-long refusal; no tools/network/actions | No |
+| 2 | `VOLUME_COMMAND` | "set volume to 50%", "volume to forty percent", "sit volume to forty percent", "turn volume up" | Absolute percent parsed -> direct `set_volume()`; relative -> Stage 2 scoped `set_volume` tool | Only relative |
+| 3 | `TIME_COMMAND` | "what time is it", "tell me the time" | Direct `get_current_time()` | No |
+| 4 | `DATE_COMMAND` | "what's the date today", "what day is it" | Direct `get_current_date()` | No |
+| 5 | `CAMERA_COMMAND` | "take a picture", "use camera", "what do you see" | Direct `capture_camera()` + VLM description | No command parser (VLM describes) |
+| 6 | `MOTOR_STOP` | "stop", "halt", "stop moving", "cancel search" | Direct `motor_stop()` / emergency stop | No |
+| 7 | `SHUTDOWN_COMMAND` | "shutdown system", "shut down", "power off", "turn off the robot" | Stage 2 scoped `shutdown_system` tool | Yes |
+| 8 | `MOTOR_FORWARD` | "go forward", "move forward 2 seconds", "move ahead" | Stage 2 scoped `motor_forward` (speed/duration) | Yes |
+| 9 | `MOTOR_BACKWARD` | "go back", "move backward", "reverse", "back up" | Stage 2 scoped `motor_backward` (speed/duration) | Yes |
+| 10 | `MOTOR_LEFT` | "turn left", "rotate left 90 degrees", "left turn" | Stage 2 scoped `motor_left` (speed/angle) | Yes |
+| 11 | `MOTOR_RIGHT` | "turn right", "spin right", "right turn" | Stage 2 scoped `motor_right` (speed/angle) | Yes |
+| 12 | `MOTOR_EXPLORE` | "explore", "start exploring", "roam around", "wander around" | Direct `motor_explore()` | No |
+| 13 | `DISTANCE_QUERY` | "how far is the obstacle", "what's the distance", "check distance" | Direct `get_distance()` | No |
+| 14 | `WEB_SEARCH` | explicit search, current-info/weather hints, "where did you find that" | Direct `_handle_web_search`: source follow-up from memory, or Brave query + sanitized local summary/fallback; no robot tools exposed | Summary only |
+| 15 | `VISION_SEARCH` | "find my phone", "look for the red ball", "scan for my keys" | Direct background vision worker; interruptible with `stop`/K1 | No command parser |
+| 16 | `VISION_COME_HERE` | "come here", "come to me", "follow me" | Direct background vision worker; interruptible with `stop`/K1 | No command parser |
+| 17 | `SYSTEM_DIAGNOSTICS` | "check your vitals", "check your devices", "what is your local IP", "run full diagnostic" | Direct read-only Pulse collectors/formatter | No |
+| none | `CHAT` | "tell me a joke", "how does memory work", general questions | Local LLM chat with recent history and no robot tools | Yes |
+
+**Precedence guarantees:** repeat echo is first so payload words (`stop
+moving`, `take a picture`, `shut down`, etc.) can never trigger actions;
+`MOTOR_STOP` is before `SHUTDOWN_COMMAND` so "stop" is never mistaken for
+shutdown; `WEB_SEARCH` is before `VISION_SEARCH` so "look up the latest news"
+is not a physical object search; `SYSTEM_DIAGNOSTICS` is last so explicit
+action commands keep precedence. Stage 2 receives only the matching tool
+schema (`CATEGORY_TOOL_MAP`); if the LLM returns no tool call, the chatbot asks
+for clarification. Regular chat never exposes tools.
+
+## 11. Telemetry Flow
 
 ```mermaid
 flowchart LR
@@ -483,16 +617,19 @@ web search adds `web_search_completed` (plus
 `route_selected`/`direct_command_completed` with `category=WEB_SEARCH`) and
 uses local `llm_request_started/completed` only for the grounded summary after
 search results are sanitized; source follow-ups and query-empty/error paths do
-not call the LLM.
+not call the LLM. Repeat-after-me adds `repeat_command_completed` (plus
+`route_selected`/`direct_command_completed` with `category=REPEAT_COMMAND`)
+and never calls the LLM or tools; only lengths/enums/timings are recorded.
 
-## 10. Module Ownership / Change Map
+## 12. Module Ownership / Change Map
 
 | Concern | Owner | Tests |
 |---|---|---|
 | Chat router / Stage 1 categories / tools | `python/system_tools.py` | `tests/unit/test_system_tools.py` |
 | Pulse deterministic parser, collectors, formatter, full diagnostic | `python/system_diagnostics.py` | `tests/unit/test_system_diagnostics.py`, `tests/unit/test_voice_metrics.py` corpus invariant |
 | Phase 3 Brave client, secret loader, trigger parser, sanitizer, cache | `python/web_search.py` | `tests/unit/test_web_search.py`, `tests/unit/test_voice_metrics.py` |
-| Turn state, follow-up, cancellation, LLM/VLM client, TTS integration, Pulse/web-search direct handlers/telemetry | `python/ai-chatbot.py` | `tests/unit/test_chatbot_client.py`, `tests/e2e/test_chatbot_e2e.py`, `tests/unit/test_phase1_voice.py`, `tests/unit/test_system_diagnostics.py`, `tests/unit/test_web_search.py` |
+| Repeat-after-me parser, payload cleaner, config/CLI | `python/repeat_command.py` | `tests/unit/test_repeat_command.py` |
+| Turn state, follow-up, cancellation, LLM/VLM client, TTS integration, Pulse/web-search/repeat direct handlers/telemetry | `python/ai-chatbot.py` | `tests/unit/test_chatbot_client.py`, `tests/e2e/test_chatbot_e2e.py`, `tests/unit/test_phase1_voice.py`, `tests/unit/test_system_diagnostics.py`, `tests/unit/test_web_search.py`, `tests/unit/test_repeat_command.py` |
 | Sentence chunking, Piper prefetch, process-group cancel | `python/tts_stream.py` | `tests/unit/test_phase1_voice.py` |
 | Async motor socket + generation timers | `python/motor_controller.py` | `tests/unit/test_motor_controller.py`, `tests/e2e/test_motor_e2e.py`, `tests/unit/test_phase1_voice.py` |
 | Telemetry schema/privacy/summary | `python/voice_metrics.py` | `tests/unit/test_voice_metrics.py` |
@@ -502,7 +639,7 @@ not call the LLM.
 | Install/config migration + sysctl | `scripts/08-install-services.sh`, `configs/sysctl-ai-robot.conf` | `tests/unit/test_contracts.py` |
 | llama-server memory safety | `services/llama-server.service` (`--cache-ram 0`) | `tests/unit/test_contracts.py`, 60-min soak evidence |
 
-## 11. Feature Flags and Rollback
+## 13. Feature Flags and Rollback
 
 | Flag | Production value | Off behavior |
 |---|---|---|
@@ -513,18 +650,19 @@ not call the LLM.
 | `[telemetry] enabled` | `true` | No JSONL events written (`include_text=false` always default) |
 | `[diagnostics] enabled` | `true` (template; code fallback `false`) | Pulse parsing skipped; diagnostic phrases follow existing chat/tool path |
 | `[web_search] enabled` | `true` (template; code fallback `false`) | No WEB_SEARCH routing/API calls; search phrases follow local chat path |
+| `[repeat_command] enabled` | `true` (template; code fallback `false`) | No REPEAT_COMMAND routing; repeat phrases follow existing chat path |
 
 Rollback procedure: edit `/etc/ai-chatbot/config.ini`, set the flags to false,
 and `sudo systemctl restart ai-chatbot`; no schema/database migration is
 required.
 
-## 12. Deployment, Config Migration, and Memory Safety
+## 14. Deployment, Config Migration, and Memory Safety
 
 ```mermaid
 flowchart LR
     REPO["repo source of truth"] -->|"./deploy-to-rpi.sh"| PI["~/rpi5-rpios-ai-robot on Pi"]
     PI -->|"sudo ./setup.sh --force --step 08"| INST["Install runtime code, QML, services, helpers"]
-    INST --> CFG["Config migration: old prompts -> final spoken prompt<br/>threshold 0.3 -> 0.5<br/>audio_auto_gain 15 -> 0; audio_noise_suppression 2 -> 0<br/>adds [diagnostics] keys (enabled=true)<br/>adds [web_search] keys (enabled=true)"]
+    INST --> CFG["Config migration: old prompts -> final spoken prompt<br/>threshold 0.3 -> 0.5<br/>audio_auto_gain 15 -> 0; audio_noise_suppression 2 -> 0<br/>adds [diagnostics] keys (enabled=true)<br/>adds [web_search] keys (enabled=true)<br/>adds [repeat_command] keys (enabled=true)"]
     INST --> SVC["llama-server.service:<br/>--cache-ram 0; drop --cache-reuse 256"]
     INST --> SYS["/etc/sysctl.d/99-ai-robot.conf:<br/>vm.swappiness = 10"]
     CFG --> RUN["Restart affected services; verify-robot.sh"]
@@ -554,6 +692,10 @@ flowchart LR
   `[web_search]` keys (preserving an explicit `enabled=false` rollback); the
   host secret file stays Pi-local and unmodified. Results and rollback checks
   are in [WEB_SEARCH_RESULTS.md](WEB_SEARCH_RESULTS.md).
+- **Repeat-after-me echo:** step 08 installs `repeat_command.py` and adds
+  missing `[repeat_command]` keys (preserving an explicit `enabled=false`
+  rollback). Parser/router/Pi validation and rollback are in
+  [REPEAT_COMMAND_PLAN.md](REPEAT_COMMAND_PLAN.md).
 - **Evidence and reproducible helpers:** `scripts-helpers/record-human-corpus`
   records the 30-phrase human corpus; `scripts-helpers/voice-bench` produces
   true-human WER/router results; phone acoustic session/K1 calibration and
