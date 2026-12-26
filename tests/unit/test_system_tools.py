@@ -57,6 +57,18 @@ import system_tools
         ("volume max", "VOLUME_COMMAND"),
         ("make it louder", "VOLUME_COMMAND"),
         ("a little quieter", "VOLUME_COMMAND"),
+        # Anchored time/date/camera precision regressions
+        ("what's the current time", "TIME_COMMAND"),
+        ("what time is it right now please", "TIME_COMMAND"),
+        ("could you tell me the time please", "TIME_COMMAND"),
+        ("what day is it today", "DATE_COMMAND"),
+        ("what is the date today please", "DATE_COMMAND"),
+        ("what can you see right now", "CAMERA_COMMAND"),
+        ("can you describe what you see", "CAMERA_COMMAND"),
+        ("could you show me what you see right now please", "CAMERA_COMMAND"),
+        ("what time does the store open", None),
+        ("what date does the store open", None),
+        ("what do you see in this city", None),
     ],
 )
 def test_detect_command_category(phrase, expected):

@@ -222,30 +222,37 @@ def detect_command_category(
     ):
         return 'VOLUME_COMMAND'
 
-    # Time query - "time" with question words (word boundaries keep
-    # "uptime" available to Pulse diagnostics)
+    # Time query - anchored to current-time questions so phrases like
+    # "what time does the store open" or "uptime" stay out of TIME_COMMAND.
     if re.search(
-        r'^(?:please\s+)?(?:what(?:\'s|\s+is)?\s+(?:the\s+)?(?:current\s+)?time\b|'
-        r'tell\s+me\s+(?:the\s+)?(?:current\s+)?time\b)|'
-        r'\bwhat\s+time\s+is\s+it\b',
+        r'^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?'
+        r'(?:what(?:\'s|\s+is)\s+(?:the\s+)?(?:current\s+)?time|'
+        r'what\s+time\s+is\s+it|'
+        r'tell\s+me\s+(?:the\s+)?(?:current\s+)?time)'
+        r'(?:\s+(?:right\s+now|now|please))*[.!?]*$',
         cmd_text,
     ):
         return 'TIME_COMMAND'
 
-    # Date query - "date" or "day" with question words (word boundaries avoid
-    # matching "today" inside web/current-info questions like "weather today")
+    # Date query - anchored to current-date/day questions so phrases like
+    # "what date does the store open" or "weather today" stay out of DATE_COMMAND.
     if re.search(
-        r'^(?:please\s+)?(?:what(?:\'s|\s+is)?\s+(?:the\s+)?(?:current\s+|today(?:\'s)?\s+)?(?:date|day)\b|'
-        r'tell\s+me\s+(?:the\s+)?(?:current\s+)?(?:date|day)\b)|'
-        r'\bwhat\s+(?:date|day)\s+is\s+(?:it|today)\b',
+        r'^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?'
+        r'(?:what(?:\'s|\s+is)\s+(?:the\s+)?(?:current\s+|today(?:\'s)?\s+)?(?:date|day)|'
+        r'what\s+(?:date|day)\s+is\s+(?:it|today)|'
+        r'tell\s+me\s+(?:the\s+)?(?:current\s+|today(?:\'s)?\s+)?(?:date|day))'
+        r'(?:\s+(?:today|is\s+it|right\s+now|now|please))*[.!?]*$',
         cmd_text,
     ):
         return 'DATE_COMMAND'
 
-    # Camera/picture - action word + picture/camera/see
+    # Camera/picture - explicit capture verbs or current-view visual queries
+    # (avoids hijacking general chat like "what do you see in this city").
     if re.search(
         r'\b(?:take|capture|use)\s+(?:a\s+)?(?:picture|photo|image|camera)\b|'
-        r'\b(?:what\s+(?:do|can)\s+you\s+see|describe\s+what\s+you\s+see|show\s+me\s+what\s+you\s+see)\b',
+        r'^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?'
+        r'(?:what\s+(?:do|can)\s+you\s+see|describe\s+what\s+you\s+see|show\s+me\s+what\s+you\s+see)'
+        r'(?:\s+(?:right\s+now|now|here|there|in\s+front\s+of\s+you|please))*[.!?]*$',
         cmd_text,
     ):
         return 'CAMERA_COMMAND'

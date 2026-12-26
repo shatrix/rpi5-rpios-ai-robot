@@ -616,7 +616,6 @@ class AIChatBot:
             except Exception:
                 pass
         cancel_latency_ms = round((time.monotonic() - cancel_t0) * 1000.0, 2)
-        self.wake_word_paused = False
         if turn_id:
             self._metric_event("turn_cancelled", turn_id=turn_id, reason=reason)
             self._metric_event(
@@ -2996,7 +2995,15 @@ class AIChatBot:
             return False
         self._stop_listener_cooldown_until = now + self.stop_listener_cooldown
         self.log(f"STOP CONTROL triggered: {reason}")
-        self._emergency_stop(reason, async_speak=True)
+        thread = threading.Thread(
+            target=self._emergency_stop,
+            args=(reason,),
+            kwargs={"async_speak": True},
+            daemon=True,
+            name="StopControlEmergencyStop",
+        )
+        self._stop_control_thread = thread
+        thread.start()
         return True
 
     def _emergency_stop(self, reason="", async_speak=False):
@@ -3935,7 +3942,6 @@ class AIChatBot:
                 with self._ring_lock:
                     self.ring_buffer.clear()
                 self.update_qa_display(clear=True)
-                self.wake_word_paused = False
             # Manual trigger from K1 button (bypass wake word), or take over follow-up/wake recording.
             # Include stale LISTENING state without an active recording so K1 can recover it.
             if (self.state in (State.IDLE, State.WAKE_LISTENING, State.FOLLOW_UP, State.LISTENING)

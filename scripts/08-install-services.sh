@@ -127,6 +127,7 @@ default_cfg.read(default_path)
 target_cfg = configparser.ConfigParser()
 target_cfg.read(target_path)
 added = []
+had_nav_immediate = target_cfg.has_option("camera", "nav_immediate_capture")
 for sec in default_cfg.sections():
     if not target_cfg.has_section(sec):
         target_cfg.add_section(sec)
@@ -157,10 +158,14 @@ for audio_key, old_value in (("audio_auto_gain", "15"), ("audio_noise_suppressio
     if target_cfg.has_option("wake_word", audio_key) and target_cfg.get("wake_word", audio_key).strip() == old_value:
         target_cfg.set("wake_word", audio_key, new_value)
         added.append(f"wake_word.{audio_key}")
-# Migrate the old default nav resolution to the faster verified default;
-# preserve explicit custom values.
+# One-time migration from pre-vision-nav configs (before nav_immediate_capture
+# existed); preserve explicit user rollbacks to 280x210 or custom values.
 NEW_NAV_RES = default_cfg.get("camera", "nav_vision_resolution", fallback="224x168")
-if target_cfg.has_option("camera", "nav_vision_resolution") and target_cfg.get("camera", "nav_vision_resolution").strip() == "280x210":
+if (
+    not had_nav_immediate
+    and target_cfg.has_option("camera", "nav_vision_resolution")
+    and target_cfg.get("camera", "nav_vision_resolution").strip() == "280x210"
+):
     target_cfg.set("camera", "nav_vision_resolution", NEW_NAV_RES)
     added.append("camera.nav_vision_resolution")
 if added:
@@ -221,18 +226,18 @@ if [ "$LLM_BACKEND" = "llamacpp" ]; then
     printf '[Unit]\nWants=llama-server.service\n' > /etc/systemd/system/ai-chatbot.service.d/backend.conf
     chmod 644 /etc/systemd/system/ai-chatbot.service.d/backend.conf
     systemctl daemon-reload
-    systemctl disable ollama.service 2>/dev/null || true
+    systemctl disable --now ollama.service 2>/dev/null || true
     systemctl enable llama-server.service
 elif [ "$OLLAMA_HOST" = "local" ]; then
     printf '[Unit]\nWants=ollama.service\n' > /etc/systemd/system/ai-chatbot.service.d/backend.conf
     chmod 644 /etc/systemd/system/ai-chatbot.service.d/backend.conf
     systemctl daemon-reload
-    systemctl disable llama-server.service 2>/dev/null || true
+    systemctl disable --now llama-server.service 2>/dev/null || true
     systemctl enable ollama.service 2>/dev/null || true
 else
     rm -f /etc/systemd/system/ai-chatbot.service.d/backend.conf
     systemctl daemon-reload
-    systemctl disable llama-server.service 2>/dev/null || true
+    systemctl disable --now llama-server.service 2>/dev/null || true
 fi
 systemctl enable ai-chatbot.service
 systemctl enable shatrox-buttons.service

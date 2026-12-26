@@ -629,9 +629,11 @@ def test_wake_word_handler_no_deadlock_from_stale_listening_and_turn_id_isolatio
     assert bot.state == chatbot_module.State.LISTENING
     assert bot.current_turn_id == turn2
 
-    # Refcounted wake_word_paused stays paused until all holders release
+    # Refcounted wake_word_paused stays paused across _cancel_current_turn until holders release
     bot._pause_wake_word()
     bot._pause_wake_word()
+    assert bot.wake_word_paused is True
+    bot._cancel_current_turn("k1_interrupt")
     assert bot.wake_word_paused is True
     bot._resume_wake_word()
     assert bot.wake_word_paused is True

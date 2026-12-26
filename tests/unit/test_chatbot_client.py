@@ -304,6 +304,7 @@ def test_process_stop_controls_voice_phrase_triggers_emergency_stop(
     monkeypatch.setattr(chatbot_module, "KaldiRecognizer", FakeRecognizer)
 
     assert bot.process_stop_controls(FakeAudio()) is True
+    bot._stop_control_thread.join(timeout=2.0)
     assert stopped == [True]
     assert bot.explore_active is False
 
@@ -324,6 +325,7 @@ def test_process_stop_controls_clap_triggers_emergency_stop(chatbot_module, monk
             return b"\x00\x00" * 1280
 
     assert bot.process_stop_controls(FakeAudio()) is True
+    bot._stop_control_thread.join(timeout=2.0)
     assert stopped == [True]
     assert bot.explore_active is False
 

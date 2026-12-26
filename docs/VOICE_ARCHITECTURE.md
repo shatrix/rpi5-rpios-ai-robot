@@ -619,13 +619,13 @@ section 13 for rollback). Button and socket commands (`START_RECORDING`,
 flowchart TD
     T["Completed VOSK transcript"] --> R["Stage 1 router<br/>fixed priority order"]
     R -->|"1 REPEAT_COMMAND (enabled + match)"| REP["Direct echo handler<br/>payload / empty prompt / refusal<br/>no LLM, tools, or network"]
-    R -->|"2 MOTOR_STOP"| STOP["Direct motor stop / emergency stop"]
-    R -->|"3 Negation guard (don't / never + action)"| CHAT["Regular local LLM chat<br/>no robot tools"]
-    R -->|"4 Explicit WEB_SEARCH / source follow-up (enabled)"| WEB["Direct web search handler<br/>source follow-up or Brave + local summary/fallback"]
-    R -->|"5 VOLUME_COMMAND"| VP{"Absolute percent parsed?"}
+    R -->|"2 Negation guard (don't / never + action)"| CHAT["Regular local LLM chat<br/>no robot tools"]
+    R -->|"3 Explicit WEB_SEARCH / source follow-up (enabled)"| WEB["Direct web search handler<br/>source follow-up or Brave + local summary/fallback"]
+    R -->|"4 VOLUME_COMMAND"| VP{"Absolute percent parsed?"}
     VP -->|yes| VOL["Direct set_volume()<br/>no LLM"]
     VP -->|no| S2["Stage 2 LLM<br/>scoped tool schema only"]
-    R -->|"6-8 TIME / DATE / CAMERA"| D1["Direct zero-parameter handlers<br/>time / date / camera capture + VLM"]
+    R -->|"5-7 TIME / DATE / CAMERA"| D1["Direct zero-parameter handlers<br/>time / date / camera capture + VLM"]
+    R -->|"8 MOTOR_STOP"| STOP["Direct motor stop / emergency stop"]
     R -->|"9 SHUTDOWN_COMMAND"| SHUT["Two-turn spoken confirmation<br/>ask yes/no -> yes executes shutdown"]
     R -->|"10-13 MOTOR_FORWARD/BACKWARD/LEFT/RIGHT"| S2
     R -->|"14 MOTOR_EXPLORE"| EXPL["Direct explore mode"]
@@ -651,13 +651,13 @@ flowchart TD
 | Priority | Category | Example triggers | Execution path | LLM? |
 |---|---|---|---|---|
 | 1 | `REPEAT_COMMAND` | "repeat after me anything", "say after me hello", "echo hello", "copy me good night" | Direct `_handle_repeat_command`; payload echo/empty prompt/too-long refusal; no tools/network/actions | No |
-| 2 | `MOTOR_STOP` | "stop", "halt", "stop moving", "cancel search" | Direct `motor_stop()` / emergency stop | No |
-| 3 | Negation guard | "don't shut down", "do not move forward", "never turn left" | Prevents negated actions from triggering commands; falls through to regular chat | Yes (chat) |
-| 4 | `WEB_SEARCH` (explicit / source) | "search the web for ...", "look up ...", "google ...", "where did you find that" | Direct `_handle_web_search`: source follow-up from memory, or Brave query + sanitized local summary/fallback; no robot tools exposed | Summary only |
-| 5 | `VOLUME_COMMAND` | "set volume to 50%", "volume to forty percent", "sit volume to forty percent", "turn volume up" | Absolute percent parsed -> direct `set_volume()`; relative -> Stage 2 scoped `set_volume` tool | Only relative |
-| 6 | `TIME_COMMAND` | "what time is it", "tell me the time" | Direct `get_current_time()` | No |
-| 7 | `DATE_COMMAND` | "what's the date today", "what day is it" | Direct `get_current_date()` | No |
-| 8 | `CAMERA_COMMAND` | "take a picture", "use camera", "what do you see" | Direct `capture_camera()` + VLM description | No command parser (VLM describes) |
+| 2 | Negation guard | "don't shut down", "do not move forward", "never turn left" | Prevents negated actions from triggering commands; falls through to regular chat | Yes (chat) |
+| 3 | `WEB_SEARCH` (explicit / source) | "search the web for ...", "look up ...", "google ...", "where did you find that" | Direct `_handle_web_search`: source follow-up from memory, or Brave query + sanitized local summary/fallback; no robot tools exposed | Summary only |
+| 4 | `VOLUME_COMMAND` | "set volume to 50%", "volume to forty percent", "sit volume to forty percent", "turn volume up" | Absolute percent parsed -> direct `set_volume()`; relative -> Stage 2 scoped `set_volume` tool | Only relative |
+| 5 | `TIME_COMMAND` | "what time is it", "tell me the time" | Direct `get_current_time()` | No |
+| 6 | `DATE_COMMAND` | "what's the date today", "what day is it" | Direct `get_current_date()` | No |
+| 7 | `CAMERA_COMMAND` | "take a picture", "use camera", "what do you see" | Direct `capture_camera()` + VLM description | No command parser (VLM describes) |
+| 8 | `MOTOR_STOP` | "stop", "halt", "stop moving", "cancel search", "cancel exploring" | Direct `motor_stop()` / emergency stop | No |
 | 9 | `SHUTDOWN_COMMAND` | "shutdown system", "shut down", "power off", "turn off the robot" | Two-turn spoken confirmation (`"Are you sure you want to shut down?"` -> `"yes"` calls `shutdown_system()`, `"no"`/timeout cancels) | No |
 | 10 | `MOTOR_FORWARD` | "go forward", "move forward 2 seconds", "move ahead" | Stage 2 scoped `motor_forward` (speed/duration) | Yes |
 | 11 | `MOTOR_BACKWARD` | "go back", "move backward", "reverse", "back up" | Stage 2 scoped `motor_backward` (speed/duration) | Yes |

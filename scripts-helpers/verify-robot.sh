@@ -250,14 +250,16 @@ for candidate in ("/usr/local/bin", os.path.join(os.path.dirname(os.path.abspath
         sys.path.insert(0, candidate)
 try:
     import camera_lease
+    import robot_ipc
+    robot_ipc.RUNTIME_DIR = runtime_dir
     slot_ctx = camera_lease.camera_capture_slot(
-        runtime_dir=runtime_dir,
         timeout=8.0,
         wait_for_stream=6.0,
     )
-except Exception:
-    slot_ctx = contextlib.nullcontext()
-with slot_ctx:
+except ImportError:
+    slot_ctx = contextlib.nullcontext(True)
+with slot_ctx as acquired:
+    assert acquired, "Failed to acquire camera capture slot"
     proc = subprocess.run(
         [cam_cmd, "-o", tmp_cam, "-t", "350", "--width", "336", "--height", "252", "--rotation", "180", "--nopreview"],
         stdout=subprocess.DEVNULL,

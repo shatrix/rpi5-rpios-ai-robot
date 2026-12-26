@@ -245,13 +245,13 @@ stateDiagram-v2
 flowchart TD
     T["Completed VOSK transcript"] --> R["Stage 1 router<br/>fixed priority order"]
     R -->|"1 REPEAT_COMMAND (enabled + match)"| REP["Direct echo handler<br/>payload / empty prompt / refusal<br/>no LLM, tools, or network"]
-    R -->|"2 MOTOR_STOP"| STOP["Direct motor stop / emergency stop"]
-    R -->|"3 Negation guard (don't / never + action)"| CHAT["Regular local LLM chat<br/>no robot tools"]
-    R -->|"4 Explicit WEB_SEARCH / source follow-up (enabled)"| WEB["Direct web search handler<br/>source follow-up or Brave + local summary/fallback"]
-    R -->|"5 VOLUME_COMMAND"| VP{"Absolute percent parsed?"}
+    R -->|"2 Negation guard (don't / never + action)"| CHAT["Regular local LLM chat<br/>no robot tools"]
+    R -->|"3 Explicit WEB_SEARCH / source follow-up (enabled)"| WEB["Direct web search handler<br/>source follow-up or Brave + local summary/fallback"]
+    R -->|"4 VOLUME_COMMAND"| VP{"Absolute percent parsed?"}
     VP -->|yes| VOL["Direct set_volume()<br/>no LLM"]
     VP -->|no| S2["Stage 2 LLM<br/>scoped tool schema only"]
-    R -->|"6-8 TIME / DATE / CAMERA"| D1["Direct zero-parameter handlers<br/>time / date / camera capture + VLM"]
+    R -->|"5-7 TIME / DATE / CAMERA"| D1["Direct zero-parameter handlers<br/>time / date / camera capture + VLM"]
+    R -->|"8 MOTOR_STOP"| STOP["Direct motor stop / emergency stop"]
     R -->|"9 SHUTDOWN_COMMAND"| SHUT["Two-turn spoken confirmation<br/>ask yes/no -> yes executes shutdown"]
     R -->|"10-13 MOTOR_FORWARD/BACKWARD/LEFT/RIGHT"| S2
     R -->|"14 MOTOR_EXPLORE"| EXPL["Direct explore mode"]
@@ -544,7 +544,7 @@ Key runtime defaults:
 - `[camera] vision_resolution = 336x252`, `nav_vision_resolution = 224x168`, `nav_capture_timeout_ms = 50`, `nav_jpeg_quality = 75`, `nav_immediate_capture = true`
 - `[wake_word] model_path = /usr/share/openwakeword-models/hey_jarvis_v0.1.onnx`, `threshold = 0.5`, `audio_auto_gain = 0`, `audio_noise_suppression = 0`
 - Wake threshold 0.5 replaces old 0.3 default (old 0.3 produced false wake triggers in noisy baseline; 0 false wakes in the 60-min noisy-household soak); setup step 08 migrates legacy `0.3`/`15`/`2` values to these verified defaults.
-- Setup step 08 migrates the old nav `280x210` default to `224x168` and preserves custom values; rollback is config-only (`280x210`, `350`, `93`, `false`).
+- Setup step 08 performs a one-time migration of legacy pre-vision-nav `280x210` configs to `224x168` and preserves explicit rollbacks (`280x210`, `350`, `93`, `false`) and custom values across reruns.
 
 ### Vision Navigation (Search / Come-Here)
 

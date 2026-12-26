@@ -350,6 +350,38 @@ def test_vision_nav_config_defaults_and_migration_contract(tmp_path):
     rerun.read(target)
     assert rerun.get("camera", "nav_vision_resolution") == "320x240"
 
+    # Explicit user rollback to 280x210 after nav keys exist must be preserved.
+    rerun.set("camera", "nav_vision_resolution", "280x210")
+    rerun.set("camera", "nav_immediate_capture", "false")
+    with target.open("w", encoding="utf-8") as f:
+        rerun.write(f)
+    res3 = subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+    )
+    assert res3.returncode == 0, res3.stderr
+    rollback = configparser.ConfigParser()
+    rollback.read(target)
+    assert rollback.get("camera", "nav_vision_resolution") == "280x210"
+    assert rollback.get("camera", "nav_immediate_capture") == "false"
+
+
+def test_verify_robot_camera_lease_call_matches_signature():
+    import inspect
+    import camera_lease
+
+    script = (REPO_ROOT / "scripts-helpers" / "verify-robot.sh").read_text(encoding="utf-8")
+    m = re.search(r"camera_lease\.camera_capture_slot\((.*?)\)", script, re.S)
+    assert m, "verify-robot.sh must call camera_lease.camera_capture_slot"
+    passed_kwargs = re.findall(r"(\w+)\s*=", m.group(1))
+    valid_params = set(inspect.signature(camera_lease.camera_capture_slot).parameters.keys())
+    for kw in passed_kwargs:
+        assert kw in valid_params, f"Invalid kwarg {kw!r} passed to camera_capture_slot"
+    assert "except ImportError:" in script
+    assert "with slot_ctx as acquired:" in script
+
 
 def test_repeat_command_config_migration_and_install_contract(tmp_path):
     script = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
