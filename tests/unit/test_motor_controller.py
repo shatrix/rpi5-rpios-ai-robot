@@ -1,7 +1,10 @@
 """Unit tests for python/motor_controller.py (calibration, polarity, avoidance, INI)."""
 
 import configparser
+import json
 import re
+import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -176,3 +179,129 @@ def test_motion_state_published_on_init_and_actions(motor_module, isolated_runti
 
     mc.stop()
     assert robot_ipc.read_motion_state(motion_file)["action"] == "stopped"
+
+
+def test_stop_immediately_aborts_active_obstacle_avoidance(motor_module, monkeypatch):
+    mc = _make_controller(motor_module, monkeypatch)
+    monkeypatch.setattr(motor_module, "BACKUP_DURATION", 2.0)
+    monkeypatch.setattr(motor_module, "AVOID_TURN_DURATION", 2.0)
+
+    turned = []
+    resumed = []
+    orig_turn_right = mc._raw_turn_right
+    orig_resume = mc._raw_move_forward_continuous
+
+    def spy_turn(speed, duration):
+        turned.append(True)
+        return orig_turn_right(speed, duration)
+
+    def spy_resume(speed=50):
+        resumed.append(True)
+        return orig_resume(speed)
+
+    monkeypatch.setattr(mc, "_raw_turn_right", spy_turn)
+    monkeypatch.setattr(mc, "_raw_move_forward_continuous", spy_resume)
+
+    mc.running = True
+    mc.explore_mode = True
+    mc.obstacle_behavior = motor_module.OBSTACLE_BEHAVIOR_AVOID
+    mc.obstacle_left = True
+    mc.obstacle_right = False
+
+    t0 = time.monotonic()
+    avoid_thread = threading.Thread(target=mc.perform_obstacle_avoidance, daemon=True)
+    avoid_thread.start()
+    time.sleep(0.05)
+    mc.stop()
+    avoid_thread.join(timeout=1.0)
+    elapsed = time.monotonic() - t0
+
+    assert not avoid_thread.is_alive()
+    assert elapsed < 0.8
+    assert turned == []
+    assert resumed == []
+    assert mc.explore_mode is False
+    assert mc.is_moving_forward is False
+
+
+def test_explore_corner_obstacle_retriggers_without_lunging_into_wall(motor_module, monkeypatch):
+    mc = _make_controller(motor_module, monkeypatch)
+    monkeypatch.setattr(motor_module, "INTER_SENSOR_DELAY", 0.005)
+    monkeypatch.setattr(motor_module, "SENSOR_READ_INTERVAL", 0.005)
+    monkeypatch.setattr(motor_module, "BACKUP_DURATION", 0.01)
+    monkeypatch.setattr(motor_module, "AVOID_TURN_DURATION", 0.01)
+
+    avoid_count = []
+    resumes = []
+    orig_avoid = mc.perform_obstacle_avoidance
+    orig_resume = mc._raw_move_forward_continuous
+
+    def spy_avoid(verify_clear=False):
+        avoid_count.append(verify_clear)
+        return orig_avoid(verify_clear=verify_clear)
+
+    def spy_resume(speed=50):
+        resumes.append(speed)
+        return orig_resume(speed)
+
+    monkeypatch.setattr(mc, "perform_obstacle_avoidance", spy_avoid)
+    monkeypatch.setattr(mc, "_raw_move_forward_continuous", spy_resume)
+
+    # Persistent corner wall on both sensors (<20cm)
+    monkeypatch.setattr(mc, "read_distance_left", lambda: 10.0)
+    monkeypatch.setattr(mc, "read_distance_right", lambda: 10.0)
+
+    mc.running = True
+    mc.explore_mode = True
+    mc.is_moving_forward = True
+    loop_thread = threading.Thread(target=mc.obstacle_monitoring_loop, daemon=True)
+    loop_thread.start()
+    try:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and len(avoid_count) < 2:
+            time.sleep(0.02)
+        assert len(avoid_count) >= 2, "corner obstacle must re-trigger avoidance"
+        assert resumes == [], "must not lunge forward while path stays blocked"
+    finally:
+        mc.running = False
+        mc.stop()
+        loop_thread.join(timeout=1.5)
+
+
+def test_motor_input_validation_speed_zero_and_reverse_flags(motor_module, monkeypatch):
+    mc = _make_controller(motor_module, monkeypatch)
+    mc.explore_mode = True
+    mc.is_moving_forward = True
+
+    # Reverse and turn clear forward/explore flags
+    mc.start_move_backward(speed=60, duration=0)
+    assert mc.is_moving_forward is False
+    assert mc.explore_mode is False
+
+    # speed=0 stops motors instead of falling back to default speed
+    mc.start_move_forward(speed=0, duration=0)
+    assert mc.pca.duties[mc.PWMA] == 0
+    assert mc.pca.duties[mc.PWMB] == 0
+    assert mc.is_moving_forward is False
+
+    # Invalid NaN/inf/negative inputs rejected cleanly
+    for bad in (
+        {"action": "move_forward", "duration": -1},
+        {"action": "move_forward", "duration": float("nan")},
+        {"action": "turn_left", "angle": 0},
+        {"action": "turn_right", "angle": float("inf")},
+        {"action": "move_forward", "speed": True},
+    ):
+        resp = mc.handle_command(json.dumps(bad, allow_nan=True))
+        assert resp["status"] == "error", bad
+
+    # get_sensors honors configured obstacle_distance_cm
+    mc.obstacle_distance_cm = 35.0
+    mc.last_distance_left = 30.0
+    mc.last_distance_right = 50.0
+    mc.running = False
+    monkeypatch.setattr(mc, "read_distance_left", lambda: 30.0)
+    monkeypatch.setattr(mc, "read_distance_right", lambda: 50.0)
+    sensors = mc.handle_command(json.dumps({"action": "get_sensors"}))
+    assert sensors["obstacle_left"] is True
+    assert sensors["obstacle_right"] is False

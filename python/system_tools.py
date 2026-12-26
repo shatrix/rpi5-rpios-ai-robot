@@ -61,25 +61,42 @@ _VOLUME_TENS = {
 }
 _VOLUME_FILLERS = frozenset({
     "to", "too", "at", "for", "the", "a", "an", "on", "percent",
-    "percentage", "sound", "speaker", "please", "now", "up", "down",
-    "higher", "lower", "louder", "quieter", "volume",
+    "percentage", "sound", "speaker", "please", "now", "volume",
 })
+_VOLUME_RELATIVE_TOKENS = frozenset({
+    "up", "down", "higher", "lower", "louder", "quieter", "softer",
+    "increase", "decrease", "raise", "more", "less", "by",
+})
+_COMMAND_NEGATION_RE = re.compile(
+    r"^(?:(?:hey|ok|okay|hi)\s+jarvis[\s,]+|jarvis[\s,]+)?(?:please\s+)?"
+    r"(?:do\s+not|don't|dont|never|please\s+do\s+not|please\s+don't)\b"
+)
 
 
 def parse_volume_percentage(text):
     """Parse an absolute spoken volume percentage (digits/number words) or None.
 
     Handles ASR-tolerant forms such as "volume to forty percent",
-    "sit volume to forty percent", "set volume too fifty", and "volume 40".
-    Relative commands ("turn volume up") return None so the existing scoped
-    LLM tool path can handle them.
+    "sit volume to forty percent", "set volume too fifty", "mute the volume",
+    "volume max", and "volume 40".
+    Relative commands ("turn volume up", "turn volume up 10 percent") return
+    None so the scoped LLM tool path can handle them instead of dropping to 10%.
     """
     raw = (text or "").lower().replace("%", " percent ")
     raw = re.sub(r"[^a-z0-9\s]", " ", raw)
     tokens = re.findall(r"[a-z]+|\d+", raw)
-    if "volume" not in tokens:
+    if not tokens:
+        return None
+    if any(token in _VOLUME_RELATIVE_TOKENS for token in tokens):
         return None
     if any(token in ("mute", "silence") for token in tokens):
+        if "volume" in tokens or "speaker" in tokens or "sound" in tokens or "audio" in tokens or len(tokens) <= 2:
+            return 0
+    if "volume" not in tokens:
+        return None
+    if any(token in ("max", "maximum", "full") for token in tokens):
+        return 100
+    if any(token in ("min", "minimum") for token in tokens):
         return 0
     tail = tokens[tokens.index("volume") + 1:]
     value = 0
@@ -87,10 +104,6 @@ def parse_volume_percentage(text):
     for token in tail:
         if token in _VOLUME_FILLERS:
             continue
-        if token in ("max", "maximum", "full"):
-            return 100
-        if token in ("min", "minimum"):
-            return 0
         if token.isdigit():
             return max(0, min(100, int(token)))
         if token in _VOLUME_UNITS:
@@ -159,97 +172,156 @@ def detect_command_category(
             return 'REPEAT_COMMAND'
 
     text_lower = text.lower().strip()
-    
-    # Volume control - action verb + "volume", plus ASR-tolerant forms where
-    # "set" was dropped/misheard ("volume to forty percent", "sit volume ...").
-    # Examples: "set volume", "change volume", "adjust volume", "make volume"
+    if not text_lower:
+        return None
+
+    # Shared negation guard: never execute action/motor/shutdown commands when
+    # explicitly negated ("don't shut down", "do not explore", "never move").
+    if _COMMAND_NEGATION_RE.match(text_lower):
+        return None
+
+    # Explicit web-search requests ("search the web for ...", "google ...",
+    # "look up ...", "where did you find that") must win before action regexes
+    # so "search the web for Mars exploration" or "search the web for what time
+    # the store opens" never triggers MOTOR_EXPLORE or TIME_COMMAND.
+    parsed_web_query = None
+    if web_search_enabled and web_search is not None:
+        parsed_web_query = web_search.parse_search_query(text, config=web_search_config)
+        if parsed_web_query is not None and parsed_web_query.trigger in ("explicit", "source_followup"):
+            return 'WEB_SEARCH'
+
+    # Strip optional wake-word prefix for command anchoring checks
+    cmd_text = re.sub(
+        r"^(?:(?:hey|ok|okay|hi)\s+jarvis|jarvis)[\s,]+",
+        "",
+        text_lower,
+    ).strip()
+
+    # Volume control - action verb + "volume", mute/max/louder/quieter forms,
+    # plus ASR-tolerant forms where "set" was dropped/misheard.
     if (
         re.search(
-            r'(?:set|sit|said|change|adjust|make|turn|increase|decrease|raise|lower|put)'
-            r'\s+(?:the\s+)?volume',
-            text_lower,
+            r'\b(?:set|sit|said|change|adjust|make|turn|increase|decrease|raise|lower|put|mute|silence)'
+            r'\s+(?:the\s+)?volume\b',
+            cmd_text,
         )
-        or re.search(r'^\s*(?:the\s+)?volume\s+(?:to|at|too|for)\b', text_lower)
-        or re.search(r'^\s*(?:the\s+)?volume\s+(?:up|down|higher|lower|louder|quieter)\b', text_lower)
-        or re.search(r'^\s*(?:the\s+)?volume\s+\d{1,3}\b', text_lower)
+        or re.search(r'^(?:please\s+)?(?:the\s+)?volume\s+(?:to|at|too|for)\b', cmd_text)
+        or re.search(r'^(?:please\s+)?(?:the\s+)?volume\s+(?:up|down|higher|lower|louder|quieter|softer|max|maximum|full|min|minimum|mute)\b', cmd_text)
+        or re.search(r'^(?:please\s+)?(?:max|maximum|full|min|minimum)\s+volume\b', cmd_text)
+        or re.search(r'^(?:please\s+)?(?:mute|silence)(?:\s+(?:the\s+)?(?:speaker|sound|audio|volume))?[.!?]*$', cmd_text)
+        or re.search(r'\b(?:make\s+it|a\s+little|a\s+bit|turn\s+(?:it|the\s+sound|the\s+speaker))\s+(?:louder|quieter|softer|up|down)\b', cmd_text)
+        or re.search(r'^(?:please\s+)?(?:louder|quieter|softer)(?:\s+please)?[.!?]*$', cmd_text)
+        or re.search(r'^(?:please\s+)?(?:the\s+)?volume\s+\d{1,3}\b', cmd_text)
         or re.search(
-            r'^\s*(?:the\s+)?volume\s+(?:zero|one|two|three|four|five|six|seven|'
+            r'^(?:please\s+)?(?:the\s+)?volume\s+(?:zero|one|two|three|four|five|six|seven|'
             r'eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|'
             r'seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|'
             r'seventy|eighty|ninety|hundred)\b',
-            text_lower,
+            cmd_text,
         )
     ):
         return 'VOLUME_COMMAND'
-    
+
     # Time query - "time" with question words (word boundaries keep
     # "uptime" available to Pulse diagnostics)
-    # Examples: "what time", "tell me time", "what's the time"
-    if re.search(r'(?:what|tell).*\btime\b|\btime\b.*(?:is\s+it)', text_lower):
+    if re.search(
+        r'^(?:please\s+)?(?:what(?:\'s|\s+is)?\s+(?:the\s+)?(?:current\s+)?time\b|'
+        r'tell\s+me\s+(?:the\s+)?(?:current\s+)?time\b)|'
+        r'\bwhat\s+time\s+is\s+it\b',
+        cmd_text,
+    ):
         return 'TIME_COMMAND'
-    
+
     # Date query - "date" or "day" with question words (word boundaries avoid
     # matching "today" inside web/current-info questions like "weather today")
-    # Examples: "what date", "what day", "tell me the date"
-    if re.search(r'(?:what|tell).*\b(?:date|day)\b|\b(?:date|day)\b.*(?:is\s+it|today)', text_lower):
+    if re.search(
+        r'^(?:please\s+)?(?:what(?:\'s|\s+is)?\s+(?:the\s+)?(?:current\s+|today(?:\'s)?\s+)?(?:date|day)\b|'
+        r'tell\s+me\s+(?:the\s+)?(?:current\s+)?(?:date|day)\b)|'
+        r'\bwhat\s+(?:date|day)\s+is\s+(?:it|today)\b',
+        cmd_text,
+    ):
         return 'DATE_COMMAND'
-    
+
     # Camera/picture - action word + picture/camera/see
-    # Examples: "take picture", "use camera", "what do you see"
-    if re.search(r'(?:take|capture|use)\s+(?:a\s+)?(?:picture|photo|image|camera)|(?:what.*see|describe.*see)', text_lower):
+    if re.search(
+        r'\b(?:take|capture|use)\s+(?:a\s+)?(?:picture|photo|image|camera)\b|'
+        r'\b(?:what\s+(?:do|can)\s+you\s+see|describe\s+what\s+you\s+see|show\s+me\s+what\s+you\s+see)\b',
+        cmd_text,
+    ):
         return 'CAMERA_COMMAND'
-    
-    # MOTOR STOP - check this BEFORE shutdown to prevent "stop" from matching "shut down"
-    # Examples: "stop", "halt", "freeze", "stop moving", "stop searching", "cancel search"
-    # Must NOT match "stop system" which could be shutdown intent
-    if re.search(r'^stop$|^halt$|^freeze$|stop\s+(?:moving|motors?|driving|it|searching|looking|following|coming|exploring)|(?:motors?|robot)\s+stop|cancel\s+(?:search|searching|navigation|following)', text_lower):
+
+    # MOTOR STOP - check BEFORE shutdown and explore to prevent "stop" or
+    # "cancel exploring" from matching SHUTDOWN_COMMAND or MOTOR_EXPLORE.
+    if re.search(
+        r'^(?:please\s+)?(?:stop|halt|freeze)(?:\s+now)?[.!?]*$|'
+        r'\bstop\s+(?:moving|motors?|driving|it|searching|looking|following|coming|exploring|exploration|navigation)\b|'
+        r'\b(?:motors?|robot)\s+stop\b|'
+        r'\bcancel\s+(?:search|searching|navigation|following|exploring|exploration)\b',
+        cmd_text,
+    ):
         return 'MOTOR_STOP'
-    
-    # Shutdown - explicit shutdown/power off commands (must include "shutdown", "power off", or "turn off")
-    # Examples: "shut down", "power off", "turn off system"
-    if re.search(r'shut\s*down|power\s+off|turn\s+off\s+(?:the\s+)?(?:system|robot|everything)', text_lower):
+
+    # Shutdown - explicit shutdown/power off commands (ignore trivia questions
+    # like "how do I shut down Linux").
+    if (
+        not re.match(r'^(?:what|why|how|when|where|who|explain|tell\s+me\s+about)\b', cmd_text)
+        and re.search(
+            r'\bshut\s*down\b|\bpower\s+off\b|\bturn\s+off\s+(?:the\s+)?(?:system|robot|everything)\b',
+            cmd_text,
+        )
+    ):
         return 'SHUTDOWN_COMMAND'
-    
+
     # ==========================================================================
     # MOTOR CONTROL COMMANDS
     # ==========================================================================
-    
+
     # Move forward - "go forward", "move forward", "drive forward", "forward"
-    if re.search(r'(?:go|move|drive|walk|run)\s+forward|^forward$|move\s+ahead|go\s+ahead', text_lower):
+    if re.search(r'\b(?:go|move|drive|walk|run)\s+forward\b|^(?:please\s+)?forward(?:\s+now)?[.!?]*$|\b(?:move|go)\s+ahead\b', cmd_text):
         return 'MOTOR_FORWARD'
-    
-    # Move backward - "go back", "move backward", "reverse", "back up"
-    if re.search(r'(?:go|move|drive)\s+(?:back(?:ward)?s?)|reverse|back\s*up', text_lower):
+
+    # Move backward - anchored so "what is reverse osmosis" stays regular chat
+    if re.search(
+        r'\b(?:go|move|drive|step)\s+back(?:ward)?s?\b|'
+        r'^(?:please\s+)?(?:reverse|back\s*up)(?:\s+(?:now|please|slowly|fast|a\s+bit|a\s+little|\d+(?:\.\d+)?\s*(?:seconds?|secs?|s)?))?[.!?]*$',
+        cmd_text,
+    ):
         return 'MOTOR_BACKWARD'
-    
+
     # Turn left - "turn left", "go left", "rotate left"
-    if re.search(r'(?:turn|go|rotate|spin)\s+left|left\s+turn', text_lower):
+    if re.search(r'\b(?:turn|go|rotate|spin)\s+left\b|\bleft\s+turn\b', cmd_text):
         return 'MOTOR_LEFT'
-    
+
     # Turn right - "turn right", "go right", "rotate right"
-    if re.search(r'(?:turn|go|rotate|spin)\s+right|right\s+turn', text_lower):
+    if re.search(r'\b(?:turn|go|rotate|spin)\s+right\b|\bright\s+turn\b', cmd_text):
         return 'MOTOR_RIGHT'
-    
-    # (MOTOR_STOP is checked earlier, before SHUTDOWN_COMMAND)
-    
-    # Explore mode - "explore", "start exploring", "roam around", "wander"
+
+    # Explore mode - anchored so "tell me about space exploration" stays chat.
     # Accept common ASR misrecognition "explode" for the short standalone command.
     if re.search(
-        r'\bexplor\w*|^explode(?:\s+now)?[.!?]?$|(?:start|go|begin|enter)\s+(?:explor\w*|explod\w*)\b|roam(?:\s+around)?|wander|autonomous|auto\s*pilot',
-        text_lower,
+        r'^(?:please\s+)?(?:explore(?:\s+(?:the\s+room|around|now|here))?|'
+        r'explode(?:\s+now)?|exploration(?:\s+mode)?|roam(?:\s+around)?|'
+        r'wander(?:\s+around)?|autonomous(?:\s+mode)?|auto\s*pilot(?:\s+mode)?)[.!?]*$|'
+        r'^(?:please\s+)?(?:start|go|begin|enter|enable|activate|turn\s+on)\s+'
+        r'(?:explor\w*|explod\w*|roam\w*|wander\w*|autonomous(?:\s+mode)?|auto\s*pilot)\b',
+        cmd_text,
     ):
         return 'MOTOR_EXPLORE'
-    
-    # Distance query - "how far", "what's the distance", "check distance"
-    if re.search(r'(?:how\s+far|what.*distance|check\s+distance|measure\s+distance|obstacle.*distance|distance.*obstacle)', text_lower):
+
+    # Distance query - ultrasonic obstacle/wall distance (avoid "how far is Mars")
+    if re.search(
+        r'\b(?:how\s+far(?:\s+(?:away\s+)?(?:is|are)\s+(?:the\s+)?(?:wall|obstacle|object|table|chair|door|it|that|this|anything|something|in\s+front)\b|\s+away[.!?]*$|[.!?]*$)|'
+        r'what(?:\'s|\s+is)\s+(?:the\s+)?(?:obstacle\s+)?distance\b|'
+        r'(?:check|measure)\s+(?:the\s+)?distance\b|'
+        r'obstacle\s+distance\b|distance\s+(?:to|from)\s+(?:the\s+)?(?:obstacle|wall|object|front)\b)',
+        cmd_text,
+    ):
         return 'DISTANCE_QUERY'
-    
-    # Phase 3: explicit web-search commands and high-precision current-info
-    # questions. Checked before VISION_SEARCH so "look up the latest ..." or
-    # "find the latest news" is not mistaken for a physical object search.
-    if web_search_enabled and web_search is not None:
-        if web_search.parse_search_query(text, config=web_search_config) is not None:
-            return 'WEB_SEARCH'
+
+    # Phase 3: high-precision current-info question hints (checked before
+    # VISION_SEARCH so "what is the latest news" is not mistaken for an object search).
+    if parsed_web_query is not None:
+        return 'WEB_SEARCH'
 
     # ==========================================================================
     # VISION-BASED COMMANDS (uses camera + vision model)

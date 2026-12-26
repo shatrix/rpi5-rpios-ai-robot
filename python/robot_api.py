@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import json
@@ -32,6 +34,7 @@ import re
 import secrets
 import select
 import shutil
+import signal
 import socket
 import ssl
 import stat
@@ -72,6 +75,12 @@ MAX_SOCKET_RESPONSE_BYTES = 65536
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
 MAX_ASSISTANT_CHARS = 500
 MAX_PAIRING_ATTEMPTS = 20
+MAX_CONCURRENT_CONNECTIONS = 32
+MAX_SSE_CLIENTS = 8
+TLS_HANDSHAKE_TIMEOUT = 10.0
+BODY_READ_TIMEOUT = 10.0
+STREAM_AUTH_RECHECK_SECONDS = 2.0
+STREAM_WRITE_TIMEOUT = 2.0
 DIAGNOSTIC_CHECKS = ("vitals", "storage", "network", "ip", "devices", "system_info")
 MOTION_ACTIONS = ("move_forward", "move_backward", "turn_left", "turn_right")
 OBSTACLE_BEHAVIORS = ("stop_only", "backup", "backup_and_turn")
@@ -200,7 +209,11 @@ def load_api_config(config_file=DEFAULT_CONFIG_FILE):
 
     backend = (get("llm", "backend", "llamacpp") or "llamacpp").strip().lower()
     if backend == "ollama":
-        model = get("ollama", "text_model", "") or get("ollama", "network_text_model", "")
+        model = (
+            get("llm", "text_model", "")
+            or get("ollama", "text_model", "")
+            or get("ollama", "network_text_model", "")
+        )
     else:
         model = get("llamacpp", "model_name", "")
 
@@ -415,20 +428,26 @@ def ensure_tls_material(ctx, force_cert=False):
 class PairingManager:
     """One-time pairing window, QR/overlay state, and per-device token store."""
 
-    def __init__(self, ctx, announce=None, clock=None):
+    def __init__(self, ctx, announce=None, clock=None, mono_clock=None):
         self.ctx = ctx
         self._announce_callback = announce or (lambda text: True)
         self._clock = clock or time.time
-        self._lock = threading.RLock()
+        self._mono_clock = mono_clock or time.monotonic
+        # Separate locks so unauthenticated pairing requests never stall paired
+        # device auth/control (including emergency STOP).
+        self._pairing_lock = threading.RLock()
+        self._token_lock = threading.RLock()
         self._state = "idle"
         self._code = ""
         self._expires_at = 0.0
+        self._expires_mono = 0.0
         self._attempts = 0
         self._phone_name = ""
         self._phone_id = ""
         self._request_times = []
         self._expiry_timer = None
         self._reset_timer = None
+        self._session_gen = 0
 
     def announce(self, text):
         try:
@@ -437,8 +456,33 @@ class PairingManager:
             return False
 
     # ------------------------------------------------------------------
-    # Token store
+    # Token store (thread-safe + cross-process flock for --revoke-all)
     # ------------------------------------------------------------------
+    @contextlib.contextmanager
+    def _token_store_flock(self):
+        lock_path = f"{self.ctx.token_store_file}.lock"
+        parent = os.path.dirname(lock_path) or "."
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            os.chmod(lock_path, 0o600)
+        except OSError:
+            pass
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
     def _load_tokens(self):
         try:
             data = json.loads(Path(self.ctx.token_store_file).read_text(encoding="utf-8"))
@@ -457,68 +501,74 @@ class PairingManager:
         return hashlib.sha256(str(token).encode("utf-8")).hexdigest()
 
     def token_count(self):
-        with self._lock:
-            return len(self._load_tokens())
+        with self._token_lock:
+            with self._token_store_flock():
+                return len(self._load_tokens())
 
-    def verify_token(self, token):
+    def verify_token(self, token, update_last_seen=True):
         if not token:
             return None
         bootstrap = self.ctx.bootstrap_token()
         if bootstrap and hmac.compare_digest(str(token), bootstrap):
             return {"type": "bootstrap", "device_name": "bootstrap", "device_id": "bootstrap"}
         digest = self._hash_token(token)
-        with self._lock:
-            tokens = self._load_tokens()
-            record = tokens.get(digest)
-            if not isinstance(record, dict):
-                return None
-            record = dict(record)
-            record["type"] = "device"
-            record["token_hash"] = digest
-            now = self._clock()
-            last_seen = float(record.get("last_seen") or 0.0)
-            if now - last_seen > 30.0:
-                record["last_seen"] = round(now, 3)
-                tokens[digest] = dict(record)
-                tokens[digest].pop("type", None)
-                tokens[digest].pop("token_hash", None)
-                try:
-                    self._save_tokens(tokens)
-                except Exception:
-                    pass
-            return record
+        with self._token_lock:
+            with self._token_store_flock():
+                tokens = self._load_tokens()
+                record = tokens.get(digest)
+                if not isinstance(record, dict):
+                    return None
+                record = dict(record)
+                record["type"] = "device"
+                record["token_hash"] = digest
+                if update_last_seen:
+                    now = self._clock()
+                    last_seen = float(record.get("last_seen") or 0.0)
+                    if now - last_seen > 30.0:
+                        record["last_seen"] = round(now, 3)
+                        tokens[digest] = dict(record)
+                        tokens[digest].pop("type", None)
+                        tokens[digest].pop("token_hash", None)
+                        try:
+                            self._save_tokens(tokens)
+                        except Exception:
+                            pass
+                return record
 
     def revoke_token(self, token):
         if not token:
             return False
         digest = self._hash_token(token)
-        with self._lock:
-            tokens = self._load_tokens()
-            if digest not in tokens:
-                return False
-            tokens.pop(digest, None)
-            self._save_tokens(tokens)
-            return True
+        with self._token_lock:
+            with self._token_store_flock():
+                tokens = self._load_tokens()
+                if digest not in tokens:
+                    return False
+                tokens.pop(digest, None)
+                self._save_tokens(tokens)
+                return True
 
     def revoke_all_tokens(self):
-        with self._lock:
-            tokens = self._load_tokens()
-            count = len(tokens)
-            self._save_tokens({})
-            return count
+        with self._token_lock:
+            with self._token_store_flock():
+                tokens = self._load_tokens()
+                count = len(tokens)
+                self._save_tokens({})
+                return count
 
     def _store_token(self, token, device_name, device_id):
         digest = self._hash_token(token)
-        with self._lock:
-            tokens = self._load_tokens()
-            now = round(self._clock(), 3)
-            tokens[digest] = {
-                "device_name": device_name,
-                "device_id": device_id,
-                "created_at": now,
-                "last_seen": now,
-            }
-            self._save_tokens(tokens)
+        with self._token_lock:
+            with self._token_store_flock():
+                tokens = self._load_tokens()
+                now = round(self._clock(), 3)
+                tokens[digest] = {
+                    "device_name": device_name,
+                    "device_id": device_id,
+                    "created_at": now,
+                    "last_seen": now,
+                }
+                self._save_tokens(tokens)
 
     # ------------------------------------------------------------------
     # Pairing window and overlay
@@ -539,14 +589,29 @@ class PairingManager:
         except OSError:
             pass
 
-    def _write_qr(self, payload):
+    def _render_qr_temp(self, payload):
         import qrcode
 
+        parent = os.path.dirname(self.ctx.pairing_qr_file) or "."
+        os.makedirs(parent, mode=0o755, exist_ok=True)
         image = qrcode.make(payload)
-        tmp_path = f"{self.ctx.pairing_qr_file}.tmp"
+        fd, tmp_path = tempfile.mkstemp(prefix=".pairing-qr-", suffix=".png", dir=parent)
+        os.close(fd)
         try:
             image.save(tmp_path, format="PNG")
             os.chmod(tmp_path, 0o600)
+            return tmp_path
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+
+    def _write_qr(self, payload):
+        tmp_path = self._render_qr_temp(payload)
+        try:
             os.replace(tmp_path, self.ctx.pairing_qr_file)
         finally:
             try:
@@ -556,8 +621,11 @@ class PairingManager:
                 pass
 
     def _overlay_payload_locked(self):
-        now = self._clock()
-        remaining_ms = max(0, int((self._expires_at - now) * 1000)) if self._state == "active" else 0
+        now_wall = self._clock()
+        now_mono = self._mono_clock()
+        remaining_s = max(0.0, self._expires_mono - now_mono) if self._state == "active" else 0.0
+        remaining_ms = int(remaining_s * 1000)
+        expires_wall = (now_wall + remaining_s) if self._state == "active" else 0.0
         fp = ""
         try:
             fp = self.ctx.cert_fingerprint()
@@ -573,9 +641,9 @@ class PairingManager:
             "robot_name": self.ctx.robot_name,
             "server_id": fp[:16] if not fp else self._server_id_safe(),
             "phone_name": self._phone_name,
-            "expires_at": round(self._expires_at, 3) if self._state == "active" else 0.0,
+            "expires_at": round(expires_wall, 3) if self._state == "active" else 0.0,
             "remaining_ms": remaining_ms,
-            "updated_at": round(now, 3),
+            "updated_at": round(now_wall, 3),
         }
 
     def _server_id_safe(self):
@@ -591,17 +659,22 @@ class PairingManager:
             pass
 
     def _schedule_reset_locked(self, delay=4.0):
-        timer = threading.Timer(delay, self._on_reset)
+        expected_gen = self._session_gen
+        timer = threading.Timer(delay, self._on_reset, args=(expected_gen,))
         timer.daemon = True
         self._reset_timer = timer
         timer.start()
 
-    def _on_reset(self):
-        with self._lock:
+    def _on_reset(self, expected_gen=None):
+        with self._pairing_lock:
+            if expected_gen is not None and self._session_gen != expected_gen:
+                return
             if self._state in ("success", "expired", "error"):
+                self._session_gen += 1
                 self._state = "idle"
                 self._code = ""
                 self._expires_at = 0.0
+                self._expires_mono = 0.0
                 self._attempts = 0
                 self._phone_name = ""
                 self._phone_id = ""
@@ -610,11 +683,13 @@ class PairingManager:
 
     def _on_expire(self, code):
         announce = False
-        with self._lock:
+        with self._pairing_lock:
             if self._state == "active" and self._code == code:
+                self._session_gen += 1
                 self._state = "expired"
                 self._code = ""
                 self._expires_at = 0.0
+                self._expires_mono = 0.0
                 self._attempts = 0
                 self._remove_qr_file()
                 self._write_overlay_locked()
@@ -635,29 +710,52 @@ class PairingManager:
                 pass
             return False
 
-    def start_pairing(self, device_name="Phone"):
-        now = self._clock()
-        with self._lock:
+    def start_pairing_session(self, device_name="Phone"):
+        """Start a pairing window without holding locks during IP/QR generation.
+
+        Returns ``(public_response_dict, session_gen)`` so callers can cancel
+        only their own session if follow-up announcement fails.
+        """
+        mono_now = self._mono_clock()
+        with self._pairing_lock:
             self._request_times = [
                 ts for ts in self._request_times
-                if now - ts <= self.ctx.pairing_rate_window
+                if mono_now - ts <= self.ctx.pairing_rate_window
             ]
             if len(self._request_times) >= self.ctx.pairing_rate_limit:
                 raise ApiError(
                     429, "pairing_rate_limited", "Too many pairing requests; wait a moment and try again."
                 )
+            if self._state == "active" and mono_now < self._expires_mono:
+                raise ApiError(
+                    409,
+                    "pairing_already_active",
+                    "Pairing is already active on the robot. Finish or wait for it to expire.",
+                )
+            if self._state == "starting":
+                raise ApiError(
+                    409,
+                    "pairing_already_active",
+                    "Pairing is already starting on the robot.",
+                )
             fingerprint = self.ctx.cert_fingerprint()
             server_id = self.ctx.server_id()
             self._cancel_timers_locked()
             self._remove_qr_file()
+            self._session_gen += 1
+            session_gen = self._session_gen
             code = f"{secrets.randbelow(1000000):06d}"
-            self._state = "active"
+            self._state = "starting"
             self._code = code
-            self._expires_at = now + self.ctx.pairing_ttl
             self._attempts = 0
             self._phone_name = str(device_name or "Phone")[:64]
             self._phone_id = ""
-            self._request_times.append(now)
+            self._request_times.append(mono_now)
+
+        # Perform IP lookup and QR PNG rendering outside locks so paired clients
+        # and other threads are never stalled.
+        tmp_qr = None
+        try:
             params = {
                 "v": "1",
                 "host": _primary_ipv4(),
@@ -668,33 +766,75 @@ class PairingManager:
                 "name": self.ctx.robot_name,
             }
             qr_payload = "shatrox://pair?" + urlencode(params, quote_via=quote)
-            if not self._write_qr_safe(qr_payload):
+            tmp_qr = self._render_qr_temp(qr_payload)
+        except Exception:
+            with self._pairing_lock:
+                if self._session_gen == session_gen and self._state == "starting":
+                    self._session_gen += 1
+                    self._state = "idle"
+                    self._code = ""
+                    self._expires_at = 0.0
+                    self._expires_mono = 0.0
+                    self._remove_qr_file()
+                    self._write_overlay_locked()
+            raise ApiError(503, "qr_unavailable", "Pairing QR support is not available on the robot.")
+
+        with self._pairing_lock:
+            if self._session_gen != session_gen or self._state != "starting":
+                try:
+                    if tmp_qr and os.path.exists(tmp_qr):
+                        os.unlink(tmp_qr)
+                except OSError:
+                    pass
+                raise ApiError(409, "pairing_cancelled", "Pairing session was superseded.")
+            try:
+                os.replace(tmp_qr, self.ctx.pairing_qr_file)
+                tmp_qr = None
+            except OSError:
+                self._session_gen += 1
                 self._state = "idle"
                 self._code = ""
                 self._expires_at = 0.0
+                self._expires_mono = 0.0
                 self._remove_qr_file()
                 self._write_overlay_locked()
                 raise ApiError(503, "qr_unavailable", "Pairing QR support is not available on the robot.")
+            now_mono = self._mono_clock()
+            now_wall = self._clock()
+            self._state = "active"
+            self._expires_mono = now_mono + self.ctx.pairing_ttl
+            self._expires_at = now_wall + self.ctx.pairing_ttl
             self._write_overlay_locked()
             timer = threading.Timer(self.ctx.pairing_ttl, self._on_expire, args=(code,))
             timer.daemon = True
             self._expiry_timer = timer
             timer.start()
-            return {
-                "ok": True,
-                "expires_in_seconds": self.ctx.pairing_ttl,
-                "robot_name": self.ctx.robot_name,
-                "server_id": server_id,
-                "safety_code": self.ctx.safety_code(fingerprint),
-                "fingerprint": fingerprint,
-            }
+            return (
+                {
+                    "ok": True,
+                    "expires_in_seconds": self.ctx.pairing_ttl,
+                    "robot_name": self.ctx.robot_name,
+                    "server_id": server_id,
+                    "safety_code": self.ctx.safety_code(fingerprint),
+                    "fingerprint": fingerprint,
+                },
+                session_gen,
+            )
 
-    def cancel_pairing(self):
-        with self._lock:
+    def start_pairing(self, device_name="Phone"):
+        result, _ = self.start_pairing_session(device_name)
+        return result
+
+    def cancel_pairing(self, expected_gen=None):
+        with self._pairing_lock:
+            if expected_gen is not None and self._session_gen != expected_gen:
+                return
+            self._session_gen += 1
             self._cancel_timers_locked()
             self._state = "idle"
             self._code = ""
             self._expires_at = 0.0
+            self._expires_mono = 0.0
             self._attempts = 0
             self._phone_name = ""
             self._phone_id = ""
@@ -702,19 +842,22 @@ class PairingManager:
             self._write_overlay_locked()
 
     def complete_pairing(self, code, device_name="Phone", device_id=""):
-        now = self._clock()
+        mono_now = self._mono_clock()
         announce_failed = False
         announce_timeout = False
         announce_success = False
         error = None
         result = None
-        with self._lock:
+        token_to_store = None
+        with self._pairing_lock:
             if self._state != "active":
                 error = ApiError(409, "pairing_not_active", "Pairing is not active. Start pairing again from the app.")
-            elif now > self._expires_at:
+            elif mono_now > self._expires_mono:
+                self._session_gen += 1
                 self._state = "expired"
                 self._code = ""
                 self._expires_at = 0.0
+                self._expires_mono = 0.0
                 self._attempts = 0
                 self._remove_qr_file()
                 self._write_overlay_locked()
@@ -731,9 +874,11 @@ class PairingManager:
                 ):
                     self._attempts += 1
                     if self._attempts >= self.ctx.pairing_max_attempts:
+                        self._session_gen += 1
                         self._state = "error"
                         self._code = ""
                         self._expires_at = 0.0
+                        self._expires_mono = 0.0
                         self._remove_qr_file()
                         self._write_overlay_locked()
                         self._cancel_timers_locked()
@@ -752,10 +897,12 @@ class PairingManager:
                     token = secrets.token_urlsafe(32)
                     clean_name = str(device_name or "Phone").strip()[:64] or "Phone"
                     clean_id = str(device_id or "").strip()[:64] or secrets.token_hex(8)
-                    self._store_token(token, clean_name, clean_id)
+                    token_to_store = (token, clean_name, clean_id)
+                    self._session_gen += 1
                     self._state = "success"
                     self._code = ""
                     self._expires_at = 0.0
+                    self._expires_mono = 0.0
                     self._attempts = 0
                     self._phone_name = clean_name
                     self._phone_id = clean_id
@@ -772,6 +919,8 @@ class PairingManager:
                         "api_version": API_VERSION,
                         "device_id": clean_id,
                     }
+        if token_to_store is not None:
+            self._store_token(*token_to_store)
         if announce_success:
             self.announce(PAIRING_PROMPT_SUCCESS)
         if announce_failed:
@@ -783,8 +932,19 @@ class PairingManager:
         return result
 
     def shutdown(self):
-        with self._lock:
+        with self._pairing_lock:
+            self._session_gen += 1
             self._cancel_timers_locked()
+            if self._state != "idle":
+                self._state = "idle"
+                self._code = ""
+                self._expires_at = 0.0
+                self._expires_mono = 0.0
+                self._attempts = 0
+                self._phone_name = ""
+                self._phone_id = ""
+                self._remove_qr_file()
+                self._write_overlay_locked()
 
 
 def _unix_socket_request(socket_path, payload, timeout):
@@ -984,7 +1144,7 @@ class CameraStreamSession:
         self.lease.release()
 
 
-def _default_power_runner(action):
+def _default_power_runner(action, on_failure=None):
     phrase = POWER_PHRASES[action]
     command = ["shutdown", "-h", "now"] if action == "shutdown" else ["systemctl", "reboot"]
 
@@ -995,9 +1155,12 @@ def _default_power_runner(action):
             pass
         time.sleep(1.0)
         try:
-            subprocess.run(command, timeout=15, check=False)
+            res = subprocess.run(command, timeout=15, check=False)
+            if res.returncode != 0 and on_failure is not None:
+                on_failure()
         except Exception:
-            pass
+            if on_failure is not None:
+                on_failure()
 
     thread = threading.Thread(target=_worker, daemon=True, name="ShatroxPowerAction")
     thread.start()
@@ -1148,9 +1311,9 @@ class RobotApi:
                 "robot_busy",
                 "The robot is busy; try again when it is idle.",
             )
-        result = self.pairing.start_pairing(device_name)
+        result, session_gen = self.pairing.start_pairing_session(device_name)
         if not self._announce(PAIRING_PROMPT_START):
-            self.pairing.cancel_pairing()
+            self.pairing.cancel_pairing(expected_gen=session_gen)
             raise ApiError(503, "announce_failed", "Could not start pairing speech on the robot.")
         return result
 
@@ -1432,7 +1595,13 @@ class RobotApi:
             return str(response.get("message") or "Blocked by obstacle.")
         return str(response.get("message") or "Motor command failed.")
 
+    def _ensure_not_power_pending(self):
+        with self._power_lock:
+            if self._power_pending:
+                raise ApiError(409, "power_pending", "A power operation is already in progress.")
+
     def _control_motion(self, body):
+        self._ensure_not_power_pending()
         action = _require_string(body, "action", max_length=32)
         if action not in MOTION_ACTIONS:
             raise ApiError(400, "invalid_action", "action must be one of: " + ", ".join(MOTION_ACTIONS))
@@ -1478,6 +1647,8 @@ class RobotApi:
         enabled = body.get("enabled")
         if not isinstance(enabled, bool):
             raise ApiError(400, "invalid_request", "'enabled' must be true or false")
+        if enabled:
+            self._ensure_not_power_pending()
         action = "explore_start" if enabled else "explore_stop"
         response = self._motor_call({"action": action})
         ok = response.get("status") == "ok"
@@ -1579,8 +1750,15 @@ class RobotApi:
                     "power_prep_failed",
                     "Could not stop the robot before the power action.",
                 )
+            def _reset_power_pending():
+                with self._power_lock:
+                    self._power_pending = False
+
             try:
-                self.power_runner(action)
+                if self.power_runner is _default_power_runner:
+                    self.power_runner(action, on_failure=_reset_power_pending)
+                else:
+                    self.power_runner(action)
             except Exception as exc:
                 raise ApiError(500, "power_failed", "Could not schedule the power action.") from exc
         except Exception:
@@ -1605,20 +1783,43 @@ class RobotRequestHandler(BaseHTTPRequestHandler):
         return
 
     def _read_body(self):
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            raise ApiError(501, "unsupported_transfer_encoding", "Transfer-Encoding is not supported")
         raw_length = self.headers.get("Content-Length")
         if raw_length is None:
             return {}
         try:
             length = int(raw_length)
         except ValueError as exc:
+            self.close_connection = True
             raise ApiError(400, "invalid_content_length", "invalid Content-Length") from exc
         if length < 0:
+            self.close_connection = True
             raise ApiError(400, "invalid_content_length", "invalid Content-Length")
         if length > MAX_BODY_BYTES:
+            self.close_connection = True
             raise ApiError(413, "payload_too_large", "request body is too large")
         if length == 0:
             return {}
-        raw = self.rfile.read(length)
+        deadline = time.monotonic() + BODY_READ_TIMEOUT
+        chunks = []
+        remaining = length
+        while remaining > 0:
+            if time.monotonic() > deadline:
+                self.close_connection = True
+                raise ApiError(408, "request_timeout", "timed out reading request body")
+            try:
+                chunk = self.rfile.read(remaining)
+            except (socket.timeout, TimeoutError) as exc:
+                self.close_connection = True
+                raise ApiError(408, "request_timeout", "timed out reading request body") from exc
+            if not chunk:
+                self.close_connection = True
+                raise ApiError(400, "incomplete_body", "request body was truncated")
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
         try:
             parsed = json.loads(raw.decode("utf-8"))
         except Exception as exc:
@@ -1631,6 +1832,8 @@ class RobotRequestHandler(BaseHTTPRequestHandler):
         self.send_response(int(status))
         for key, value in headers.items():
             self.send_header(key, value)
+        if self.close_connection and "Connection" not in headers:
+            self.send_header("Connection", "close")
         if "Content-Length" not in headers:
             self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -1683,39 +1886,60 @@ class RobotRequestHandler(BaseHTTPRequestHandler):
         api = self.server.api
         if not api.ctx.enabled:
             raise ApiError(503, "api_disabled", "Shatrox API is disabled in configuration")
-        api.authenticate(self.headers.get("Authorization"))
+        auth_header = self.headers.get("Authorization")
+        api.authenticate(auth_header)
+        bearer_token = str(auth_header)[7:].strip()
+        sse_sem = getattr(self.server, "_sse_sem", None)
+        if sse_sem is not None and not sse_sem.acquire(blocking=False):
+            raise ApiError(503, "too_many_connections", "Too many active event streams.")
         self.close_connection = True
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache, no-store")
-        self.send_header("Connection", "close")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        last_payload = None
-        last_heartbeat = 0.0
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.send_header("Connection", "close")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            last_comparable = None
+            last_heartbeat = 0.0
+            last_auth_check = time.monotonic()
             while True:
-                payload = api._live(cache_seconds=4.0)
-                data = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
                 now = time.monotonic()
-                if data != last_payload or now - last_heartbeat >= 1.5:
+                if now - last_auth_check >= STREAM_AUTH_RECHECK_SECONDS:
+                    if not api.ctx.enabled or api.pairing.verify_token(bearer_token, update_last_seen=False) is None:
+                        return
+                    last_auth_check = now
+                payload = api._live(cache_seconds=4.0)
+                comparable_payload = {k: v for k, v in payload.items() if k != "time"}
+                comparable = json.dumps(comparable_payload, ensure_ascii=True, separators=(",", ":"))
+                if comparable != last_comparable or now - last_heartbeat >= 1.5:
+                    data = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
                     self.wfile.write(f"event: snapshot\ndata: {data}\n\n".encode("utf-8"))
                     self.wfile.flush()
-                    last_payload = data
+                    last_comparable = comparable
                     last_heartbeat = now
                 time.sleep(0.75)
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
+        finally:
+            if sse_sem is not None:
+                sse_sem.release()
 
     def _serve_camera_stream(self, query):
         api = self.server.api
         if not api.ctx.enabled:
             raise ApiError(503, "api_disabled", "Shatrox API is disabled in configuration")
-        api.authenticate(self.headers.get("Authorization"))
+        auth_header = self.headers.get("Authorization")
+        api.authenticate(auth_header)
+        bearer_token = str(auth_header)[7:].strip()
         profile = (query.get("profile") or [api.ctx.stream_default_profile])[0]
         session = api.open_camera_stream(profile)
         self.close_connection = True
         try:
+            try:
+                self.connection.settimeout(STREAM_WRITE_TIMEOUT)
+            except OSError:
+                pass
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=shatroxframe")
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
@@ -1723,7 +1947,13 @@ class RobotRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
+            last_auth_check = time.monotonic()
             for frame in session.frames():
+                now = time.monotonic()
+                if now - last_auth_check >= STREAM_AUTH_RECHECK_SECONDS:
+                    if not api.ctx.enabled or api.pairing.verify_token(bearer_token, update_last_seen=False) is None:
+                        break
+                    last_auth_check = now
                 header = (
                     f"--shatroxframe\r\n"
                     f"Content-Type: image/jpeg\r\n"
@@ -1755,6 +1985,34 @@ class RobotApiServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    def __init__(self, server_address, RequestHandlerClass, bind_and_activate=True):
+        self._conn_sem = threading.BoundedSemaphore(MAX_CONCURRENT_CONNECTIONS)
+        self._sse_sem = threading.BoundedSemaphore(MAX_SSE_CLIENTS)
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate=bind_and_activate)
+
+    def process_request(self, request, client_address):
+        if not self._conn_sem.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._conn_sem.release()
+            self.shutdown_request(request)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            if isinstance(request, ssl.SSLSocket):
+                try:
+                    request.settimeout(TLS_HANDSHAKE_TIMEOUT)
+                    request.do_handshake()
+                except (ssl.SSLError, OSError, TimeoutError):
+                    self.shutdown_request(request)
+                    return
+            super().process_request_thread(request, client_address)
+        finally:
+            self._conn_sem.release()
+
 
 class MdnsAdvertiser:
     """Advertises the robot API over mDNS/DNS-SD using the optional zeroconf package."""
@@ -1766,6 +2024,8 @@ class MdnsAdvertiser:
         self._zeroconf = None
         self._info = None
         self._started = False
+        self._stop_event = threading.Event()
+        self._retry_thread = None
 
     def service_name(self):
         safe = re.sub(r"[^A-Za-z0-9-]+", "-", self.ctx.robot_name or DEFAULT_ROBOT_NAME).strip("-")
@@ -1782,6 +2042,47 @@ class MdnsAdvertiser:
             "path": "/api/v1",
         }
 
+    def _build_service_info(self, ServiceInfo, ip_str):
+        addresses = []
+        try:
+            addresses.append(socket.inet_aton(ip_str))
+        except OSError:
+            pass
+        if not addresses:
+            addresses.append(socket.inet_aton("127.0.0.1"))
+        instance = f"{self.service_name()}.{self.SERVICE_TYPE}"
+        return ServiceInfo(
+            self.SERVICE_TYPE,
+            instance,
+            addresses=addresses,
+            port=self.ctx.port,
+            properties=self.properties(),
+            server=f"shatrox-{self.ctx.server_id()[:8]}.local.",
+        )
+
+    def _retry_lan_ip(self, ServiceInfo):
+        for _ in range(20):
+            if self._stop_event.wait(3.0):
+                return
+            primary = _primary_ipv4()
+            if not primary or primary.startswith("127."):
+                continue
+            zc = self._zeroconf
+            if zc is None or not self._started:
+                return
+            new_info = self._build_service_info(ServiceInfo, primary)
+            try:
+                if hasattr(zc, "update_service"):
+                    zc.update_service(new_info)
+                else:
+                    if self._info is not None:
+                        zc.unregister_service(self._info)
+                    zc.register_service(new_info)
+                self._info = new_info
+            except Exception:
+                pass
+            return
+
     def start(self):
         if self._started:
             return True
@@ -1790,23 +2091,9 @@ class MdnsAdvertiser:
         except ImportError:
             print("WARNING: zeroconf is not installed; mDNS discovery advertisement disabled", flush=True)
             return False
-        addresses = []
+        self._stop_event.clear()
         primary = _primary_ipv4()
-        try:
-            addresses.append(socket.inet_aton(primary))
-        except OSError:
-            pass
-        if not addresses:
-            addresses.append(socket.inet_aton("127.0.0.1"))
-        instance = f"{self.service_name()}.{self.SERVICE_TYPE}"
-        info = ServiceInfo(
-            self.SERVICE_TYPE,
-            instance,
-            addresses=addresses,
-            port=self.ctx.port,
-            properties=self.properties(),
-            server=f"shatrox-{self.ctx.server_id()[:8]}.local.",
-        )
+        info = self._build_service_info(ServiceInfo, primary)
         zeroconf = Zeroconf()
         try:
             zeroconf.register_service(info)
@@ -1819,9 +2106,15 @@ class MdnsAdvertiser:
         self._zeroconf = zeroconf
         self._info = info
         self._started = True
+        if primary.startswith("127."):
+            self._retry_thread = threading.Thread(
+                target=self._retry_lan_ip, args=(ServiceInfo,), daemon=True, name="MdnsLanRetry"
+            )
+            self._retry_thread.start()
         return True
 
     def stop(self):
+        self._stop_event.set()
         if not self._started:
             return
         self._started = False
@@ -1864,7 +2157,9 @@ def create_server(
         ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
         ssl_context.load_cert_chain(ctx.tls_cert_file, ctx.tls_key_file)
-        server.socket = ssl_context.wrap_socket(server.socket, server_side=True)
+        server.socket = ssl_context.wrap_socket(
+            server.socket, server_side=True, do_handshake_on_connect=False
+        )
     server.api = api or RobotApi(ctx)
     return server
 
@@ -1957,6 +2252,14 @@ def main(argv=None):
         f"(enabled={ctx.enabled}, robot={ctx.robot_name}, id={ctx.server_id()})",
         flush=True,
     )
+    def _handle_stop_signal(signum, frame):
+        threading.Thread(target=server.shutdown, daemon=True, name="ApiSignalShutdown").start()
+
+    try:
+        signal.signal(signal.SIGTERM, _handle_stop_signal)
+        signal.signal(signal.SIGINT, _handle_stop_signal)
+    except ValueError:
+        pass
     try:
         server.serve_forever()
     except KeyboardInterrupt:

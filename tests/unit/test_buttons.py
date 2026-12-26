@@ -19,7 +19,7 @@ def test_button_gpio_pin_mapping(buttons_module):
 
 def test_k1_press_release_toggle_and_timeout(buttons_module, monkeypatch):
     sent = []
-    monkeypatch.setattr(buttons_module, "send_ai_command", lambda cmd: sent.append(cmd))
+    monkeypatch.setattr(buttons_module, "send_ai_command", lambda cmd: (sent.append(cmd) or "OK"))
 
     fall = buttons_module.EdgeEvent.Type.FALLING_EDGE
     rise = buttons_module.EdgeEvent.Type.RISING_EDGE
@@ -43,9 +43,39 @@ def test_k1_press_release_toggle_and_timeout(buttons_module, monkeypatch):
     # Stuck recording exceeding K1_RECORDING_TIMEOUT -> forces stop then starts fresh
     sent.clear()
     buttons_module.k1_is_recording = True
-    buttons_module.k1_recording_start_time = time.time() - (buttons_module.K1_RECORDING_TIMEOUT + 5)
+    buttons_module.k1_recording_start_time = time.monotonic() - (buttons_module.K1_RECORDING_TIMEOUT + 5)
     buttons_module._handle_button_press_impl("K1", fall)
     assert sent == ["STOP_RECORDING", "START_RECORDING"]
+
+
+def test_k1_failed_start_does_not_mark_recording_and_k8_sends_power_prep(
+    buttons_module, monkeypatch
+):
+    sent_ai = []
+    motor_stops = []
+    shutdown_cmds = []
+
+    monkeypatch.setattr(buttons_module, "send_ai_command", lambda cmd: (sent_ai.append(cmd) or None))
+    monkeypatch.setattr(buttons_module, "send_motor_stop", lambda: (motor_stops.append(1) or "ok"))
+    monkeypatch.setattr(
+        buttons_module.subprocess,
+        "run",
+        lambda cmd, **kwargs: (shutdown_cmds.append(cmd) or MagicMock(returncode=0)),
+    )
+    buttons_module.k8_shutdown_started = False
+
+    fall = buttons_module.EdgeEvent.Type.FALLING_EDGE
+    buttons_module._handle_button_press_impl("K1", fall)
+    assert sent_ai == ["START_RECORDING"]
+    assert buttons_module.k1_is_recording is False
+
+    # K8 sends POWER_PREP + motor stop before shutdown, and ignores duplicate presses
+    sent_ai.clear()
+    buttons_module._handle_button_press_impl("K8", fall)
+    buttons_module._handle_button_press_impl("K8", fall)
+    assert sent_ai == ["POWER_PREP"]
+    assert motor_stops == [1]
+    assert [c for c in shutdown_cmds if c and c[0] == "shutdown"] == [["shutdown", "-h", "now"]]
 
 
 def test_k1_emergency_stop_response_does_not_start_recording(buttons_module, monkeypatch):
@@ -106,5 +136,8 @@ def test_k2_k4_k8_states_and_chatbot_arbitration(buttons_module, isolated_runtim
     assert robot_ipc.read_display_state(state_file)["owner"] == "chatbot"
 
     # K8 shutdown always overrides active state
+    buttons_module.k8_shutdown_started = False
+    monkeypatch.setattr(buttons_module, "send_ai_command", lambda cmd: "OK")
+    monkeypatch.setattr(buttons_module, "send_motor_stop", lambda: "ok")
     buttons_module._handle_button_press_impl("K8", fall)
     assert robot_ipc.read_display_state(state_file)["state"] == "shutdown"

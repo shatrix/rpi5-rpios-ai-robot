@@ -59,12 +59,13 @@ def _release_flock(fd):
         pass
 
 
-def _write_capture_request():
+def _write_capture_request(locked=False):
     path = _path(CAPTURE_REQUEST_NAME)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
     try:
-        os.write(fd, f"{os.getpid()} {time.time():.3f}\n".encode("ascii"))
+        suffix = " locked" if locked else ""
+        os.write(fd, f"{os.getpid()} {time.time():.3f}{suffix}\n".encode("ascii"))
     finally:
         os.close(fd)
     try:
@@ -80,6 +81,29 @@ def _remove_capture_request():
         pass
 
 
+def _capture_lock_is_unheld():
+    """Return True if camera.capture.lock is not currently held by any process."""
+    lock_path = _path(CAPTURE_LOCK_NAME)
+    if not os.path.exists(lock_path):
+        return True
+    try:
+        fd = os.open(lock_path, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, OSError):
+            return False
+        _release_flock(fd)
+        return True
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def capture_request_pending(max_age=MAX_CAPTURE_REQUEST_AGE):
     """Return True while a still-capture caller is waiting/using the camera."""
     path = _path(CAPTURE_REQUEST_NAME)
@@ -87,12 +111,31 @@ def capture_request_pending(max_age=MAX_CAPTURE_REQUEST_AGE):
         st = os.stat(path)
     except OSError:
         return False
-    if time.time() - st.st_mtime > max_age:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+    age = time.time() - st.st_mtime
+    if age > max_age:
+        _remove_capture_request()
         return False
+    try:
+        with open(path, "r", encoding="ascii", errors="ignore") as handle:
+            parts = handle.read(128).strip().split()
+    except OSError:
+        return False
+    if parts:
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            pid = 0
+        if pid > 0 and pid != os.getpid():
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                _remove_capture_request()
+                return False
+            except OSError:
+                pass
+        if "locked" in parts[2:] and _capture_lock_is_unheld():
+            _remove_capture_request()
+            return False
     return True
 
 
@@ -117,7 +160,7 @@ def camera_capture_slot(timeout=8.0, wait_for_stream=6.0, poll=0.05):
         if not _acquire_flock(capture_fd, timeout=timeout, poll=poll):
             yield False
             return
-        _write_capture_request()
+        _write_capture_request(locked=True)
         request_written = True
         device_fd = os.open(_path(DEVICE_LOCK_NAME), os.O_CREAT | os.O_RDWR, 0o600)
         deadline = time.monotonic() + max(0.0, float(wait_for_stream))
@@ -175,6 +218,12 @@ class CameraStreamLease:
                     time.sleep(self.poll)
                     continue
                 if _acquire_flock(fd, timeout=0.0, poll=self.poll):
+                    if capture_request_pending():
+                        _release_flock(fd)
+                        if time.monotonic() >= deadline:
+                            break
+                        time.sleep(self.poll)
+                        continue
                     self._fd = fd
                     return True
                 if time.monotonic() >= deadline:

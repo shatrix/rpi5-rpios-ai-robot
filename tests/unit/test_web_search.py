@@ -381,6 +381,7 @@ def test_client_search_sanitizes_results_sends_bounded_request_and_uses_cache(
     assert kwargs["headers"]["X-Subscription-Token"] == FAKE_KEY
     assert kwargs["timeout"] == 4.0
     assert kwargs["stream"] is True
+    assert kwargs["allow_redirects"] is False
 
     # Cache hit is case/whitespace insensitive and avoids another API call
     second = client.search("raspberry pi 5 price")
@@ -1077,3 +1078,49 @@ def test_bot_web_search_disabled_falls_back_to_local_chat(
     assert "llm_request_started" in names
     route = next(row for row in rows if row["event"] == "route_selected")
     assert route["category"] == "CHAT"
+
+
+def test_web_search_security_multivar_env_and_temperature_edge_cases(tmp_path, monkeypatch):
+    # Plaintext remote http:// endpoint is rejected back to DEFAULT_ENDPOINT
+    insecure = web_search.resolve_config({"endpoint": "http://evil.example/search"})
+    assert insecure["endpoint"] == web_search.DEFAULT_ENDPOINT
+    # Local test HTTP endpoint remains permitted
+    local_ep = web_search.resolve_config({"endpoint": "http://127.0.0.1:8080/search"})
+    assert local_ep["endpoint"] == "http://127.0.0.1:8080/search"
+
+    # Multi-variable secrets.env finds BRAVE_API_KEY even when not on first line
+    env_file = _write_key(tmp_path, f"OTHER_VAR=foo\nBRAVE_API_KEY={FAKE_KEY}\n")
+    assert web_search.load_brave_api_key(str(env_file)) == FAKE_KEY
+
+    # Temperature ranges convert both endpoints; model names like "iPhone 5c" stay intact
+    assert web_search.apply_temperature_unit("Expect 45-50 F today.", "celsius") == (
+        "Expect 7.2 to 10 degrees Celsius today."
+    )
+    assert web_search.apply_temperature_unit("Apple launched the iPhone 5c.", "celsius") == (
+        "Apple launched the iPhone 5c."
+    )
+    # Non-weather build_summary_messages does not rewrite snippets
+    non_weather = web_search.build_summary_messages(
+        "iPhone 5c release date",
+        [{"title": "iPhone 5c", "snippet": "Released with 5C and 5c specs.", "source": "Wiki"}],
+        {"temperature_unit": "celsius"},
+    )
+    assert "5c" in non_weather[1]["content"] and "degrees Celsius" not in non_weather[1]["content"]
+
+    # Streaming network error during iter_content maps to WebSearchError("network_error")
+    class BrokenStreamResponse:
+        status_code = 200
+        headers = {}
+
+        def iter_content(self, chunk_size=8192):
+            yield b'{"web":'
+            raise web_search.requests.exceptions.ChunkedEncodingError("drop")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(web_search.requests, "get", lambda *a, **kw: BrokenStreamResponse())
+    client = web_search.BraveSearchClient({"api_key_file": str(env_file)})
+    with pytest.raises(web_search.WebSearchError) as exc:
+        client.search("test streaming error")
+    assert exc.value.code == "network_error"

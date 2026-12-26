@@ -278,6 +278,8 @@ class AIChatBot:
         self._processing_lock = threading.Lock()
         self._processing_thread = None
         self.explore_active = False
+        self._pending_shutdown_until = 0.0
+        self._shutdown_confirm_timeout = 15.0
         self._announce_lock = threading.Lock()
         self._announce_queue = deque()
         self._announce_running = False
@@ -2187,7 +2189,9 @@ class AIChatBot:
                         cancel_event=cancel_event,
                     )
                     raw_answer = response.get('message', {}).get('content') or ''
-                    raw_answer = web_search.apply_temperature_unit(raw_answer, temp_unit)
+                    is_weather_q = web_search._is_weather_query(effective_query)
+                    if is_weather_q:
+                        raw_answer = web_search.apply_temperature_unit(raw_answer, temp_unit)
                     answer = web_search.sanitize_spoken_answer(raw_answer)
                     if answer:
                         answer = web_search.ensure_source_attribution(
@@ -2196,13 +2200,15 @@ class AIChatBot:
                         llm_used = True
                     else:
                         answer = web_search.format_fallback_answer(effective_query, results)
-                        answer = web_search.apply_temperature_unit(answer, temp_unit)
+                        if is_weather_q:
+                            answer = web_search.apply_temperature_unit(answer, temp_unit)
                         answer = web_search.sanitize_spoken_answer(answer)
                         fallback_reason = "llm_empty"
                 except Exception as exc:
                     self.log(f"Web search summary failed: {type(exc).__name__}", "WARN")
                     answer = web_search.format_fallback_answer(effective_query, results)
-                    answer = web_search.apply_temperature_unit(answer, temp_unit)
+                    if web_search._is_weather_query(effective_query):
+                        answer = web_search.apply_temperature_unit(answer, temp_unit)
                     answer = web_search.sanitize_spoken_answer(answer)
                     fallback_reason = "llm_failed"
             if search_error is not None:
@@ -2257,6 +2263,112 @@ class AIChatBot:
         )
         self._finish_web_search_answer(answer)
 
+    def _clear_pending_shutdown(self):
+        """Clear any pending spoken shutdown confirmation."""
+        self._pending_shutdown_until = 0.0
+
+    @staticmethod
+    def _parse_shutdown_confirmation(text):
+        """Classify a reply during shutdown confirmation: 'confirm', 'cancel', or 'other'."""
+        cleaned = re.sub(r"[^a-z0-9'\s]", " ", (text or "").lower())
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        cleaned = re.sub(r"^(?:(?:hey|ok|okay|hi)\s+jarvis|jarvis)\s+", "", cleaned).strip()
+        if not cleaned:
+            return "cancel"
+        if re.fullmatch(
+            r"(?:no|nope|nah|cancel|cancel\s+shutdown|never\s*mind|stop|abort|wait|"
+            r"not\s+now|don't|do\s+not|don't\s+shut\s*down|do\s+not\s+shut\s*down|"
+            r"no\s+thanks|no\s+don't)",
+            cleaned,
+        ):
+            return "cancel"
+        if re.fullmatch(
+            r"(?:yes|yeah|yep|yup|confirm|confirmed|do\s+it|go\s+ahead|sure|proceed|"
+            r"yes\s+please|yes\s+shut\s*down|yes\s+power\s+off|ok\s+shut\s*down|"
+            r"okay\s+shut\s*down|shut\s*down|shut\s*down\s+now|power\s+off)",
+            cleaned,
+        ):
+            return "confirm"
+        return "other"
+
+    def _begin_shutdown_confirmation(self, turn_id, cancel_event, answer_t0):
+        """Ask for explicit second-turn confirmation before shutting down."""
+        self._pending_shutdown_until = time.monotonic() + self._shutdown_confirm_timeout
+        prompt = "Are you sure you want to shut down? Say yes to confirm or no to cancel."
+        self.log("SHUTDOWN_COMMAND received - awaiting second-turn confirmation")
+        self._metric_event(
+            "direct_command_completed",
+            category="SHUTDOWN_COMMAND",
+            latency_ms=round((time.monotonic() - answer_t0) * 1000.0, 2),
+            awaiting_confirmation=True,
+        )
+        if cancel_event.is_set() or not self._turn_is_current(turn_id):
+            self._clear_pending_shutdown()
+            return
+        self.conversation_history.append({"role": "assistant", "content": prompt})
+        self.update_qa_display(question=self.current_question, answer=prompt)
+        self.speak_answer(prompt)
+
+    def _handle_pending_shutdown_reply(self, question, turn_id, cancel_event, answer_t0):
+        """Handle a follow-up reply while shutdown confirmation is pending.
+
+        Returns True if the reply was consumed (confirmed or cancelled), or
+        False if the pending state expired / was cleared by an unrelated query.
+        """
+        if self._pending_shutdown_until <= 0.0:
+            return False
+        now = time.monotonic()
+        if now > self._pending_shutdown_until:
+            self._clear_pending_shutdown()
+            return False
+        decision = self._parse_shutdown_confirmation(question)
+        self._clear_pending_shutdown()
+        if decision == "cancel":
+            self.log("Shutdown cancelled by user")
+            msg = "Shutdown cancelled."
+            self._metric_event(
+                "direct_command_completed",
+                category="SHUTDOWN_COMMAND",
+                latency_ms=round((time.monotonic() - answer_t0) * 1000.0, 2),
+                confirmed=False,
+            )
+            if cancel_event.is_set() or not self._turn_is_current(turn_id):
+                return True
+            self.conversation_history.append({"role": "assistant", "content": msg})
+            self.update_qa_display(question=self.current_question, answer=msg)
+            self.speak_answer(msg)
+            return True
+        if decision == "confirm":
+            self.log("Shutdown confirmed by user - stopping motors and shutting down")
+            self.explore_active = False
+            try:
+                self.cancel_vision_navigation(wait=False)
+            except Exception:
+                pass
+            try:
+                from system_tools import motor_stop
+                motor_stop()
+                robot_ipc.update_motion_state("stopped", force=True, motion_file=MOTION_STATE_FILE)
+            except Exception as e:
+                self.log(f"Motor stop before confirmed shutdown failed: {e}", "WARN")
+            self.update_display("shutdown", "Shutting down...")
+            result = execute_tool("shutdown_system", {}) if execute_tool else "System will shut down shortly."
+            self._metric_event(
+                "direct_command_completed",
+                category="SHUTDOWN_COMMAND",
+                latency_ms=round((time.monotonic() - answer_t0) * 1000.0, 2),
+                confirmed=True,
+            )
+            if cancel_event.is_set() or not self._turn_is_current(turn_id):
+                return True
+            spoken = self._naturalize_response(str(result))
+            self.conversation_history.append({"role": "assistant", "content": spoken})
+            self.update_qa_display(question=self.current_question, answer=spoken)
+            self.speak_answer(spoken)
+            return True
+        self.log("Pending shutdown cleared by unrelated query")
+        return False
+
     def answer_question(self, question):
         """Get answer from LLM with tool calling support"""
         turn_id = self._ensure_turn("question")
@@ -2272,6 +2384,7 @@ class AIChatBot:
             self.log("Resetting conversation history (timeout)")
             self.conversation_history = []
             self._last_web_sources = []
+            self._clear_pending_shutdown()
         
         # Update last interaction time
         self.last_interaction_time = time.time()
@@ -2289,6 +2402,10 @@ class AIChatBot:
             self.conversation_history = self.conversation_history[-max_history:]
         
         try:
+            # Handle active second-turn spoken shutdown confirmation before Stage 1
+            if self._handle_pending_shutdown_reply(question, turn_id, cancel_event, answer_t0):
+                return
+
             # STAGE 1: Detect command CATEGORY using regex (loose matching)
             command_category = None
             if detect_command_category:
@@ -2441,6 +2558,10 @@ class AIChatBot:
                     self.speak_answer(result)
                     return
                 
+                if command_category == 'SHUTDOWN_COMMAND':
+                    self._begin_shutdown_confirmation(turn_id, cancel_event, answer_t0)
+                    return
+
                 if command_category == 'MOTOR_EXPLORE':
                     self._execute_motor_explore()
                     return
@@ -2565,7 +2686,9 @@ class AIChatBot:
                             self.capture_camera()
                             return  # Camera handles the rest
                         if func_name == 'shutdown_system':
-                            self.update_display("shutdown", "Shutting down...")
+                            # Defense-in-depth: never execute shutdown via Stage 2 without two-turn confirmation
+                            self._begin_shutdown_confirmation(turn_id, cancel_event, answer_t0)
+                            return
                         
                         # Execute other tools
                         result = execute_tool(func_name, func_args)
@@ -2758,6 +2881,7 @@ class AIChatBot:
         except Exception:
             pass
         self.explore_active = False
+        self._clear_pending_shutdown()
         try:
             self.cancel_vision_navigation(wait=False)
         except Exception:
@@ -3545,6 +3669,7 @@ class AIChatBot:
         except Exception:
             pass
         self.explore_active = False
+        self._clear_pending_shutdown()
         try:
             self.cancel_vision_navigation(wait=False)
         except Exception:
@@ -3661,6 +3786,7 @@ class AIChatBot:
             })
         
         elif command == "RESET":
+            self._clear_pending_shutdown()
             self.cancel_vision_navigation(wait=False)
             self.conversation_history = []
             self._last_web_sources = []

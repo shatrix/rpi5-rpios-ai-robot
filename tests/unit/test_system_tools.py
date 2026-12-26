@@ -42,10 +42,44 @@ import system_tools
         ("what is the capital of Egypt", None),
         ("tell me a joke about robots", None),
         ("why did the battery explode", None),
+        # C4 safety & precedence regressions
+        ("cancel exploring", "MOTOR_STOP"),
+        ("stop exploration", "MOTOR_STOP"),
+        ("stop now.", "MOTOR_STOP"),
+        ("tell me about space exploration", None),
+        ("what is reverse osmosis", None),
+        ("don't shut down", None),
+        ("do not move forward", None),
+        ("never explore", None),
+        ("how do I shut down Linux", None),
+        ("how far is Mars", None),
+        ("mute the volume", "VOLUME_COMMAND"),
+        ("volume max", "VOLUME_COMMAND"),
+        ("make it louder", "VOLUME_COMMAND"),
+        ("a little quieter", "VOLUME_COMMAND"),
     ],
 )
 def test_detect_command_category(phrase, expected):
     assert system_tools.detect_command_category(phrase) == expected
+
+
+def test_explicit_web_search_beats_action_and_time_regexes():
+    assert (
+        system_tools.detect_command_category(
+            "search the web for what time the store opens",
+            web_search_enabled=True,
+            web_search_config={},
+        )
+        == "WEB_SEARCH"
+    )
+    assert (
+        system_tools.detect_command_category(
+            "search the web for Mars exploration",
+            web_search_enabled=True,
+            web_search_config={},
+        )
+        == "WEB_SEARCH"
+    )
 
 
 def test_motor_stop_beats_shutdown_precedence():
@@ -103,6 +137,8 @@ def test_set_volume_clamps_bounds(monkeypatch):
         ("set volume to 150", 100),
         ("volume 40", 40),
         ("turn volume up", None),
+        ("turn volume up 10 percent", None),
+        ("turn volume down 20 percent", None),
         ("volume up", None),
         ("set volume", None),
         ("what is volume", None),

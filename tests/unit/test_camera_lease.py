@@ -41,6 +41,17 @@ def test_capture_request_expires_when_stale(isolated_runtime):
     assert camera_lease.capture_request_pending() is False
     assert not os.path.exists(marker)
 
+    # Stale request left behind by a dead/crashed capture process clears immediately
+    with open(marker, "w", encoding="ascii") as handle:
+        handle.write(f"999999 {time.time():.3f} locked\n")
+    assert camera_lease.capture_request_pending() is False
+    assert not os.path.exists(marker)
+
+    # Request marked 'locked' when capture.lock is unheld clears immediately
+    camera_lease._write_capture_request(locked=True)
+    assert camera_lease.capture_request_pending() is False
+    assert not os.path.exists(marker)
+
 
 def test_stream_lease_yields_to_capture_request(isolated_runtime):
     lease = camera_lease.CameraStreamLease(timeout=0.5)

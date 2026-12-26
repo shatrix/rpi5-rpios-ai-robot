@@ -146,7 +146,13 @@ def resolve_config(config=None):
     cfg["enabled"] = _as_bool(cfg.get("enabled"), True)
     cfg["auto_search"] = _as_bool(cfg.get("auto_search"), True)
     cfg["endpoint"] = str(cfg.get("endpoint") or DEFAULT_ENDPOINT).strip()
-    if not re.match(r"^https?://", cfg["endpoint"], re.IGNORECASE):
+    parsed_ep = urlparse(cfg["endpoint"])
+    is_https = parsed_ep.scheme.lower() == "https" and bool(parsed_ep.netloc)
+    is_local_http = (
+        parsed_ep.scheme.lower() == "http"
+        and parsed_ep.hostname in ("127.0.0.1", "localhost")
+    )
+    if not (is_https or is_local_http):
         cfg["endpoint"] = DEFAULT_ENDPOINT
     cfg["api_key_file"] = str(cfg.get("api_key_file") or DEFAULT_API_KEY_FILE).strip()
     cfg["default_location"] = clean_text(
@@ -189,13 +195,19 @@ def load_brave_api_key(path=None):
         raise WebSearchError("key_unreadable") from None
 
     value = ""
+    raw_fallback = ""
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
         match = re.match(r"^(?:export\s+)?BRAVE_API_KEY\s*=\s*(.*)$", line)
-        value = match.group(1).strip() if match else line
-        break
+        if match:
+            value = match.group(1).strip()
+            break
+        if not raw_fallback and not re.match(r"^(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=", line):
+            raw_fallback = line
+    if not value:
+        value = raw_fallback
     if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
         value = value[1:-1].strip()
     if not value:
@@ -386,6 +398,7 @@ class BraveSearchClient:
         }
         if self.config["default_country"]:
             params["country"] = self.config["default_country"]
+        deadline = time.monotonic() + float(self.config["timeout"])
         try:
             resp = requests.get(
                 self.config["endpoint"],
@@ -393,6 +406,7 @@ class BraveSearchClient:
                 headers=headers,
                 timeout=self.config["timeout"],
                 stream=True,
+                allow_redirects=False,
             )
         except requests.exceptions.Timeout:
             raise WebSearchError("timeout") from None
@@ -419,15 +433,24 @@ class BraveSearchClient:
                 iterator = resp.iter_content(chunk_size=8192)
             except AttributeError:
                 iterator = [getattr(resp, "content", b"")]
-            for chunk in iterator:
-                if not chunk:
-                    continue
-                if isinstance(chunk, str):
-                    chunk = chunk.encode("utf-8")
-                total += len(chunk)
-                if total > max_bytes:
-                    raise WebSearchError("response_too_large")
-                chunks.append(chunk)
+            try:
+                for chunk in iterator:
+                    if time.monotonic() > deadline:
+                        raise WebSearchError("timeout")
+                    if not chunk:
+                        continue
+                    if isinstance(chunk, str):
+                        chunk = chunk.encode("utf-8")
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise WebSearchError("response_too_large")
+                    chunks.append(chunk)
+            except WebSearchError:
+                raise
+            except (requests.exceptions.Timeout, TimeoutError):
+                raise WebSearchError("timeout") from None
+            except (requests.exceptions.RequestException, OSError):
+                raise WebSearchError("network_error") from None
             raw = b"".join(chunks)
         finally:
             close = getattr(resp, "close", None)
@@ -522,41 +545,72 @@ def apply_temperature_unit(text, unit="celsius"):
     if target == "celsius":
         # Dual notation like "47 F (9 C)" -> trust the already-converted Celsius.
         dual = re.compile(
-            r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*(?:°\s*|degrees?\s+)?f(?:ahrenheit)?"
-            r"\s*\(\s*(-?\d+(?:\.\d+)?)\s*(?:°\s*|degrees?\s+)?c(?:elsius)?\s*\)",
+            r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*(?:°\s*|degrees?\s+)?(?:fahrenheit|F|(?<=\s)f|(?<=°)f|(?<=degrees\s)f|(?<=degree\s)f)"
+            r"\s*\(\s*(-?\d+(?:\.\d+)?)\s*(?:°\s*|degrees?\s+)?(?:celsius|C|(?<=\s)c|(?<=°)c|(?<=degrees\s)c|(?<=degree\s)c)\s*\)",
             re.IGNORECASE,
         )
+        # Ranges like "45-50 F" or "45 to 50°F" -> convert both endpoints.
+        source_range = re.compile(
+            r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*(?:-|to)\s*(-?\d+(?:\.\d+)?)"
+            r"(?:\s*°\s*[Ff]|\s+degrees?\s+(?:fahrenheit|[Ff])|\s+(?:fahrenheit|[Ff])|[Ff])\b"
+        )
+        target_range = re.compile(
+            r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*(?:-|to)\s*(-?\d+(?:\.\d+)?)"
+            r"(?:\s*°\s*[Cc]|\s+degrees?\s+(?:celsius|[Cc])|\s+(?:celsius|[Cc])|[Cc])\b"
+        )
+        # Attached single-letter unit without space/degree requires uppercase F/C so
+        # model identifiers like "iPhone 5c" are never rewritten.
         source_pattern = re.compile(
-            r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*(?:°\s*)?(?:degrees?\s+)?"
-            r"(?:fahrenheit|f)\b",
-            re.IGNORECASE,
+            r"(?<![\w.])(-?\d+(?:\.\d+)?)"
+            r"(?:\s*°\s*[Ff]|\s+degrees?\s+(?:[Ff]ahrenheit|[Ff])|\s+[Ff]ahrenheit|\s+[Ff]|F)\b"
         )
         target_label_pattern = re.compile(
-            r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*(?:°\s*|degrees?\s+)?"
-            r"(?:celsius|c)\b",
-            re.IGNORECASE,
+            r"(?<![\w.])(-?\d+(?:\.\d+)?)"
+            r"(?:\s*°\s*[Cc]|\s+degrees?\s+(?:[Cc]elsius|[Cc])|\s+[Cc]elsius|\s+[Cc]|C)\b"
         )
         label = "Celsius"
     else:
         dual = re.compile(
-            r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*(?:°\s*|degrees?\s+)?c(?:elsius)?"
-            r"\s*\(\s*(-?\d+(?:\.\d+)?)\s*(?:°\s*|degrees?\s+)?f(?:ahrenheit)?\s*\)",
+            r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*(?:°\s*|degrees?\s+)?(?:celsius|C|(?<=\s)c|(?<=°)c|(?<=degrees\s)c|(?<=degree\s)c)"
+            r"\s*\(\s*(-?\d+(?:\.\d+)?)\s*(?:°\s*|degrees?\s+)?(?:fahrenheit|F|(?<=\s)f|(?<=°)f|(?<=degrees\s)f|(?<=degree\s)f)\s*\)",
             re.IGNORECASE,
+        )
+        source_range = re.compile(
+            r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*(?:-|to)\s*(-?\d+(?:\.\d+)?)"
+            r"(?:\s*°\s*[Cc]|\s+degrees?\s+(?:celsius|[Cc])|\s+(?:celsius|[Cc])|[Cc])\b"
+        )
+        target_range = re.compile(
+            r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*(?:-|to)\s*(-?\d+(?:\.\d+)?)"
+            r"(?:\s*°\s*[Ff]|\s+degrees?\s+(?:fahrenheit|[Ff])|\s+(?:fahrenheit|[Ff])|[Ff])\b"
         )
         source_pattern = re.compile(
-            r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*(?:°\s*)?(?:degrees?\s+)?"
-            r"(?:celsius|c)\b",
-            re.IGNORECASE,
+            r"(?<![\w.])(-?\d+(?:\.\d+)?)"
+            r"(?:\s*°\s*[Cc]|\s+degrees?\s+(?:[Cc]elsius|[Cc])|\s+[Cc]elsius|\s+[Cc]|C)\b"
         )
         target_label_pattern = re.compile(
-            r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*(?:°\s*|degrees?\s+)?"
-            r"(?:fahrenheit|f)\b",
-            re.IGNORECASE,
+            r"(?<![\w.])(-?\d+(?:\.\d+)?)"
+            r"(?:\s*°\s*[Ff]|\s+degrees?\s+(?:[Ff]ahrenheit|[Ff])|\s+[Ff]ahrenheit|\s+[Ff]|F)\b"
         )
         label = "Fahrenheit"
 
     def replace_dual(match):
         return f"{format_number(float(match.group(2)))} degrees {label}"
+
+    def replace_source_range(match):
+        try:
+            low = to_target(float(match.group(1)))
+            high = to_target(float(match.group(2)))
+        except Exception:
+            return match.group(0)
+        return f"{format_number(low)} to {format_number(high)} degrees {label}"
+
+    def replace_target_range(match):
+        try:
+            low = float(match.group(1))
+            high = float(match.group(2))
+        except Exception:
+            return match.group(0)
+        return f"{format_number(low)} to {format_number(high)} degrees {label}"
 
     def replace_converted(match):
         try:
@@ -573,6 +627,8 @@ def apply_temperature_unit(text, unit="celsius"):
         return f"{format_number(value)} degrees {label}"
 
     text = dual.sub(replace_dual, text)
+    text = source_range.sub(replace_source_range, text)
+    text = target_range.sub(replace_target_range, text)
     text = source_pattern.sub(replace_converted, text)
     text = target_label_pattern.sub(replace_label, text)
     return text
@@ -587,6 +643,7 @@ def search_web(query, config=None, client=None):
 def build_summary_messages(query, results, config=None):
     cfg = resolve_config(config)
     unit = cfg["temperature_unit"]
+    convert_temps = _is_weather_query(query)
     lines = [
         f"Question: {clean_text(query, 240)}",
         "",
@@ -594,9 +651,13 @@ def build_summary_messages(query, results, config=None):
     ]
     for index, item in enumerate(results, 1):
         source = clean_text(item.get("source", ""), 80) or "a web source"
-        title = apply_temperature_unit(clean_text(item.get("title", ""), 100), unit)
+        title = clean_text(item.get("title", ""), 100)
         raw_snippet = clean_text(item.get("snippet", ""), 220)
-        snippet = apply_temperature_unit(raw_snippet, unit)
+        if convert_temps:
+            title = apply_temperature_unit(title, unit)
+            snippet = apply_temperature_unit(raw_snippet, unit)
+        else:
+            snippet = raw_snippet
         snippet = snippet or title or "(no snippet)"
         lines.append(f"{index}. {source}: {snippet}")
     return [

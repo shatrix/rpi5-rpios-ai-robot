@@ -550,7 +550,7 @@ def test_pairing_rejects_busy_robot_bad_codes_limit_and_expiry(api_env):
     )
     assert status == 200
     overlay = json.loads((api_env.runtime / "pairing.json").read_text(encoding="utf-8"))
-    api_env.api.pairing._expires_at = time.time() - 1.0
+    api_env.api.pairing._expires_mono = api_env.api.pairing._mono_clock() - 1.0
     status, _, body = api_env.request(
         "POST", "/api/v1/pair", token=None, body={"code": overlay["code"]}
     )
@@ -566,11 +566,138 @@ def test_pairing_rate_limit(api_env):
             "POST", "/api/v1/pair/request", token=None, body={"device_name": "Test Phone"}
         )
         assert status == 200
+        api_env.api.pairing.cancel_pairing()
     status, _, body = api_env.request(
         "POST", "/api/v1/pair/request", token=None, body={"device_name": "Test Phone"}
     )
     assert status == 429
     assert body["error"] == "pairing_rate_limited"
+
+
+def test_pairing_rejects_overlapping_request_and_shutdown_clears_overlay(api_env):
+    status, _, _ = api_env.request(
+        "POST", "/api/v1/pair/request", token=None, body={"device_name": "Phone A"}
+    )
+    assert status == 200
+    first_overlay = json.loads((api_env.runtime / "pairing.json").read_text(encoding="utf-8"))
+    assert first_overlay["state"] == "active"
+
+    # Second overlapping pairing request must be rejected with 409 without overwriting code
+    status, _, body = api_env.request(
+        "POST", "/api/v1/pair/request", token=None, body={"device_name": "Phone B"}
+    )
+    assert status == 409
+    assert body["error"] == "pairing_already_active"
+    still_overlay = json.loads((api_env.runtime / "pairing.json").read_text(encoding="utf-8"))
+    assert still_overlay["code"] == first_overlay["code"]
+
+    # Server shutdown clears active pairing overlay so QML face is not left stuck
+    api_env.api.pairing.shutdown()
+    cleared = json.loads((api_env.runtime / "pairing.json").read_text(encoding="utf-8"))
+    assert cleared["state"] == "idle"
+    assert cleared["code"] == ""
+
+
+def test_stalled_tls_client_does_not_block_health_or_emergency_stop(api_env):
+    stalled = socket.create_connection(("127.0.0.1", api_env.ctx.port), timeout=2)
+    try:
+        # Send nothing so TLS handshake remains incomplete on this connection.
+        t0 = time.monotonic()
+        status, _, body = api_env.request("GET", "/api/v1/health", token=None)
+        assert status == 200 and body["status"] == "ok"
+        status, _, stop_body = api_env.request("POST", "/api/v1/control/stop", body={})
+        assert status == 200 and stop_body["ok"] is True
+        assert time.monotonic() - t0 < 2.0
+    finally:
+        stalled.close()
+
+
+def test_revoked_token_terminates_active_sse_and_mjpeg_streams(api_env, monkeypatch):
+    monkeypatch.setattr(robot_api, "STREAM_AUTH_RECHECK_SECONDS", 0.05)
+
+    # Pair a real device token
+    status, _, _ = api_env.request(
+        "POST", "/api/v1/pair/request", token=None, body={"device_name": "Stream Phone"}
+    )
+    assert status == 200
+    code = json.loads((api_env.runtime / "pairing.json").read_text(encoding="utf-8"))["code"]
+    status, _, paired = api_env.request(
+        "POST", "/api/v1/pair", token=None, body={"code": code, "device_name": "Stream Phone"}
+    )
+    assert status == 200
+    dev_token = paired["token"]
+    lock_file = api_env.tmp_path / "api_tokens.json.lock"
+    assert lock_file.exists()
+    assert os.stat(lock_file).st_mode & 0o777 == 0o600
+
+    # Open an SSE stream with the paired token, read first event, then revoke all tokens
+    conn = http.client.HTTPSConnection(
+        "127.0.0.1", api_env.ctx.port, context=api_env.ssl_ctx, timeout=4
+    )
+    try:
+        conn.request("GET", "/api/v1/events", headers={"Authorization": f"Bearer {dev_token}"})
+        resp = conn.getresponse()
+        assert resp.status == 200
+        # Read until first data line
+        for _ in range(10):
+            line = resp.fp.readline().decode("utf-8").strip()
+            if line.startswith("data: "):
+                break
+        api_env.api.pairing.revoke_all_tokens()
+        # Stream should close promptly after auth recheck
+        deadline = time.monotonic() + 3.0
+        closed = False
+        while time.monotonic() < deadline:
+            chunk = resp.fp.readline()
+            if not chunk:
+                closed = True
+                break
+        assert closed is True
+    finally:
+        conn.close()
+
+
+def test_transfer_encoding_rejected_and_power_pending_blocks_motion(api_env):
+    sock = socket.create_connection(("127.0.0.1", api_env.ctx.port), timeout=3)
+    try:
+        wrapped = api_env.ssl_ctx.wrap_socket(sock, server_hostname="127.0.0.1")
+        raw_req = (
+            "POST /api/v1/control/motion HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            "Authorization: Bearer test-token-123\r\n"
+            "Transfer-Encoding: chunked\r\n\r\n"
+            "0\r\n\r\n"
+        ).encode("ascii")
+        wrapped.sendall(raw_req)
+        wrapped.settimeout(2.0)
+        chunks = []
+        while True:
+            try:
+                chunk = wrapped.recv(4096)
+            except socket.timeout:
+                break
+            if not chunk:
+                break
+            chunks.append(chunk)
+        response = b"".join(chunks).decode("utf-8", "replace")
+        assert "501" in response.splitlines()[0]
+        assert "unsupported_transfer_encoding" in response
+    finally:
+        sock.close()
+
+    # Power pending blocks new motion/explore commands
+    status, _, _ = api_env.request(
+        "POST", "/api/v1/system/power", body={"action": "shutdown", "confirm": "SHUTDOWN"}
+    )
+    assert status == 202
+    status, _, body = api_env.request(
+        "POST", "/api/v1/control/motion", body={"action": "move_forward", "duration": 1.0}
+    )
+    assert status == 409 and body["error"] == "power_pending"
+    status, _, body = api_env.request(
+        "POST", "/api/v1/control/explore", body={"enabled": True}
+    )
+    assert status == 409 and body["error"] == "power_pending"
 
 
 def test_pairing_announce_failure_cancels_window(api_env):

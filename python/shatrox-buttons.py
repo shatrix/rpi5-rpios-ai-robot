@@ -8,6 +8,7 @@ import gpiod
 from gpiod.line import Direction, Bias, Edge
 from gpiod import EdgeEvent
 import time
+import json
 import subprocess
 import sys
 import threading
@@ -42,11 +43,15 @@ DEBOUNCE_MS = 50  # 50ms is sufficient for mechanical bounce, 200ms is too long 
 DISPLAY_LOG = robot_ipc.DISPLAY_LOG
 DISPLAY_STATE_FILE = robot_ipc.STATE_FILE
 AI_CHATBOT_SOCKET = robot_ipc.CHATBOT_SOCKET
+MOTOR_CONTROL_SOCKET = robot_ipc.MOTOR_SOCKET
 
 last_press_time = {}
 k1_is_recording = False
-k1_recording_start_time = None  # RELIABILITY FIX: Track when K1 recording started
+k1_recording_start_time = None  # Monotonic timestamp when K1 recording started
 K1_RECORDING_TIMEOUT = 15  # Seconds - force stop if stuck
+k1_lock = threading.Lock()
+k8_shutdown_lock = threading.Lock()
+k8_shutdown_started = False
 speak_lock = threading.Lock()
 
 # Track which buttons have active threads running
@@ -123,62 +128,80 @@ def speak_with_display(spoken_text, display_text=None, question="", state="speak
 def send_ai_command(command):
     """Send command to AI chatbot socket"""
     try:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.connect(AI_CHATBOT_SOCKET)
-        sock.sendall(command.encode('utf-8'))
-        response = sock.recv(1024).decode('utf-8')
-        sock.close()
-        return response
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(2.0)
+            sock.connect(AI_CHATBOT_SOCKET)
+            sock.sendall(command.encode('utf-8'))
+            return sock.recv(1024).decode('utf-8')
     except Exception as e:
         display_print(f"[AI] Error communicating with chatbot: {e}")
+        return None
+
+
+def send_motor_stop():
+    """Send direct emergency stop to the motor controller before shutdown."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(1.5)
+            sock.connect(MOTOR_CONTROL_SOCKET)
+            sock.sendall(json.dumps({"action": "stop"}).encode('utf-8'))
+            return sock.recv(1024).decode('utf-8')
+    except Exception as e:
+        display_print(f"[MOTOR] Stop before shutdown failed: {e}")
         return None
 
 
 
 def _handle_button_press_impl(button_name, event_type):
     """Implementation of button press handling (runs in thread)"""
-    global k1_is_recording, k1_recording_start_time
-    
+    global k1_is_recording, k1_recording_start_time, k8_shutdown_started
+
     try:
         # ----------------------------------------------
         # K1: VOICE CHAT (HOLD TO TALK)
         # ----------------------------------------------
         if button_name == "K1":
-            if event_type == EdgeEvent.Type.FALLING_EDGE: # Press
-                # RELIABILITY FIX: Check for stuck recording (timeout recovery)
-                if k1_is_recording and k1_recording_start_time:
-                    elapsed = time.time() - k1_recording_start_time
-                    if elapsed > K1_RECORDING_TIMEOUT:
-                        display_print(f"[K1] Recording timeout ({elapsed:.1f}s) - forcing stop")
+            with k1_lock:
+                if event_type == EdgeEvent.Type.FALLING_EDGE:  # Press
+                    # Check for stuck recording (timeout recovery)
+                    if k1_is_recording and k1_recording_start_time is not None:
+                        elapsed = time.monotonic() - k1_recording_start_time
+                        if elapsed > K1_RECORDING_TIMEOUT:
+                            display_print(f"[K1] Recording timeout ({elapsed:.1f}s) - forcing stop")
+                            send_ai_command("STOP_RECORDING")
+                            k1_is_recording = False
+                            k1_recording_start_time = None
+
+                    if not k1_is_recording:
+                        # Start recording, unless chatbot reports emergency stop or error
+                        display_print("[K1] Starting voice recording (hold to speak)...")
+                        response = send_ai_command("START_RECORDING")
+                        reply = str(response or "").strip()
+                        if reply == "STOPPED":
+                            display_print("[K1] Emergency stop triggered while moving")
+                            k1_is_recording = False
+                            k1_recording_start_time = None
+                        elif reply == "OK":
+                            k1_is_recording = True
+                            k1_recording_start_time = time.monotonic()
+                        else:
+                            display_print(f"[K1] Start recording did not succeed ({reply or 'no response'})")
+                            k1_is_recording = False
+                            k1_recording_start_time = None
+                    else:
+                        # TOGGLE FALLBACK: If already recording, stop it
+                        # This handles cases where release event wasn't detected
+                        display_print("[K1] Stopping recording (toggle fallback)...")
                         send_ai_command("STOP_RECORDING")
                         k1_is_recording = False
                         k1_recording_start_time = None
-                
-                if not k1_is_recording:
-                    # Start recording, unless chatbot reports immediate emergency stop
-                    display_print("[K1] Starting voice recording (hold to speak)...")
-                    response = send_ai_command("START_RECORDING")
-                    if str(response or "").strip() == "STOPPED":
-                        display_print("[K1] Emergency stop triggered while moving")
+
+                elif event_type == EdgeEvent.Type.RISING_EDGE:  # Release
+                    if k1_is_recording:
+                        display_print("[K1] Stopping voice recording...")
+                        send_ai_command("STOP_RECORDING")
                         k1_is_recording = False
                         k1_recording_start_time = None
-                    else:
-                        k1_is_recording = True
-                        k1_recording_start_time = time.time()  # Track start time
-                else:
-                    # TOGGLE FALLBACK: If already recording, stop it
-                    # This handles cases where release event wasn't detected
-                    display_print("[K1] Stopping recording (toggle fallback)...")
-                    send_ai_command("STOP_RECORDING")
-                    k1_is_recording = False
-                    k1_recording_start_time = None
-            
-            elif event_type == EdgeEvent.Type.RISING_EDGE: # Release
-                if k1_is_recording:
-                    display_print("[K1] Stopping voice recording...")
-                    send_ai_command("STOP_RECORDING")
-                    k1_is_recording = False
-                    k1_recording_start_time = None
             return
 
         # ----------------------------------------------
@@ -199,7 +222,14 @@ def _handle_button_press_impl(button_name, event_type):
         # K8: SHUTDOWN
         # ----------------------------------------------
         if button_name == "K8":
+            with k8_shutdown_lock:
+                if k8_shutdown_started:
+                    display_print("[K8] Shutdown already in progress")
+                    return
+                k8_shutdown_started = True
             display_print("[K8] System shutdown initiated...")
+            send_ai_command("POWER_PREP")
+            send_motor_stop()
             speak_with_display(
                 "System is shutting down in 3 2 1",
                 display_text="System shutting down in 3, 2, 1...",
@@ -283,23 +313,23 @@ def run():
                 if request.wait_edge_events(timeout=None):
                     events = request.read_edge_events()
 
-                    # Process ONLY the first real event inside this batch
+                    # Debounce each button independently using monotonic time
                     for event in events:
                         gpio_pin = event.line_offset
                         button_name = BUTTON_MAP.get(gpio_pin, "Unknown")
-                        event_type = event.event_type # 1=Rising(Release), 2=Falling(Press)
+                        if button_name == "Unknown":
+                            continue
+                        event_type = event.event_type  # 1=Rising(Release), 2=Falling(Press)
 
-                        now = time.time() * 1000
+                        now_ms = time.monotonic() * 1000.0
+                        prev_ms = last_press_time.get(button_name)
 
-                        # Debounce check
-                        if now - last_press_time.get(button_name, 0) < DEBOUNCE_MS:
+                        # Debounce check (immune to wall-clock NTP steps)
+                        if prev_ms is not None and (now_ms - prev_ms) < DEBOUNCE_MS:
                             continue
 
-                        last_press_time[button_name] = now
+                        last_press_time[button_name] = now_ms
                         handle_button_press(button_name, event_type)
-
-                        # Crucial: stop processing this batch (bounce fix)
-                        break
 
     except OSError as e:
         display_print(f"GPIO Error: {e}")

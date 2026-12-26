@@ -488,3 +488,61 @@ def test_chatbot_e2e_web_search_uses_real_http_summary_and_no_secret_leak(
     completed = next(row for row in rows if row["event"] == "web_search_completed")
     assert completed["ok"] is True and completed["llm_used"] is True
     assert completed["result_count"] == 1 and completed["trigger"] == "explicit"
+
+
+def test_chatbot_e2e_two_turn_spoken_shutdown_confirmation(
+    chatbot_module, isolated_runtime, tmp_path, monkeypatch, stub_llama_server
+):
+    server_url, stub = stub_llama_server
+    bot = _build_e2e_bot(chatbot_module, isolated_runtime, tmp_path, monkeypatch, server_url)
+    bot.wake_word_enabled = False
+    bot.set_state(chatbot_module.State.IDLE)
+
+    spoken = []
+    executed_tools = []
+    motor_stops = []
+
+    def fake_speak_run(cmd, **kwargs):
+        if cmd and cmd[0] == "speak":
+            spoken.append(cmd[1])
+        m = MagicMock()
+        m.returncode = 0
+        return m
+
+    monkeypatch.setattr(chatbot_module.subprocess, "run", fake_speak_run)
+    monkeypatch.setattr(
+        chatbot_module,
+        "execute_tool",
+        lambda name, args: (executed_tools.append((name, args)) or "Shutting down now."),
+    )
+    import system_tools
+
+    monkeypatch.setattr(
+        system_tools, "motor_stop", lambda: (motor_stops.append(1) or "Motors stopped")
+    )
+
+    # Turn 1: "shut down" asks for confirmation and does NOT execute shutdown_system
+    bot.answer_question("shut down")
+    assert executed_tools == []
+    assert "Are you sure you want to shut down?" in spoken[-1]
+    assert stub.requests == []
+
+    # Turn 2a: "no" cancels safely
+    bot.answer_question("no")
+    assert executed_tools == []
+    assert spoken[-1] == "Shutdown cancelled."
+
+    # Turn 1b -> Turn 2b: "shut down" -> "yes" stops motors and executes shutdown_system
+    bot.answer_question("power off")
+    assert executed_tools == []
+    bot.answer_question("yes")
+    assert motor_stops == [1]
+    assert executed_tools == [("shutdown_system", {})]
+    assert "Shutting down" in spoken[-1]
+
+    # Pending confirmation expires cleanly and does not trigger on later "yes"
+    executed_tools.clear()
+    bot.answer_question("shut down")
+    bot._pending_shutdown_until = 0.01  # Expired monotonic timestamp
+    bot.answer_question("yes")
+    assert executed_tools == []
