@@ -105,11 +105,6 @@ fun ShatroxApp(viewModel: RobotViewModel, state: RobotUiState) {
     }
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    LaunchedEffect(state.profile.configured) {
-        if (state.profile.configured) {
-            selectedTab = 0
-        }
-    }
     val currentTab = MainTab.entries.getOrElse(selectedTab) { MainTab.Monitor }
     val connected = state.live != null && state.liveError == null
 

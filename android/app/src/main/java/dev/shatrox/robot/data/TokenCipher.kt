@@ -21,10 +21,25 @@ interface TokenCipher {
 class KeystoreTokenCipher : TokenCipher {
     private val alias = "shatrox_device_token_key"
 
-    private fun secretKey(): SecretKey {
+    @Synchronized
+    private fun secretKey(recreate: Boolean = false): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val existing = keyStore.getEntry(alias, null) as? KeyStore.SecretKeyEntry
-        if (existing != null) return existing.secretKey
+        if (recreate) {
+            try {
+                if (keyStore.containsAlias(alias)) {
+                    keyStore.deleteEntry(alias)
+                }
+            } catch (_: Exception) {
+                // Ignore deletion failure; KeyGenerator below will overwrite the alias.
+            }
+        } else {
+            val existing = try {
+                keyStore.getEntry(alias, null) as? KeyStore.SecretKeyEntry
+            } catch (_: Exception) {
+                null
+            }
+            if (existing != null) return existing.secretKey
+        }
         val generator = KeyGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_AES,
             "AndroidKeyStore",
@@ -41,10 +56,9 @@ class KeystoreTokenCipher : TokenCipher {
         return generator.generateKey()
     }
 
-    override fun encrypt(plaintext: String): String {
-        if (plaintext.isEmpty()) return ""
+    private fun encryptWithKey(plaintext: String, key: SecretKey): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv
         val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
         val combined = ByteArray(1 + iv.size + encrypted.size)
@@ -52,6 +66,16 @@ class KeystoreTokenCipher : TokenCipher {
         System.arraycopy(iv, 0, combined, 1, iv.size)
         System.arraycopy(encrypted, 0, combined, 1 + iv.size, encrypted.size)
         return Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
+
+    override fun encrypt(plaintext: String): String {
+        if (plaintext.isEmpty()) return ""
+        return try {
+            encryptWithKey(plaintext, secretKey(recreate = false))
+        } catch (_: Exception) {
+            // Recover once from a corrupted or invalidated Keystore alias.
+            encryptWithKey(plaintext, secretKey(recreate = true))
+        }
     }
 
     override fun decrypt(ciphertext: String): String {

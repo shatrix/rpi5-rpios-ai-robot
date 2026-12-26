@@ -22,6 +22,7 @@ import dev.shatrox.robot.data.RobotProfile
 import dev.shatrox.robot.data.RobotRepository
 import dev.shatrox.robot.data.safetyCodeForFingerprint
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -35,7 +36,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 
 enum class PairingPhase {
@@ -122,8 +125,11 @@ class RobotViewModel(
     private val diagnosticsMutex = Mutex()
     private var liveJob: Job? = null
     private var discoveryJob: Job? = null
+    private var pairingJob: Job? = null
     private var pairingCountdownJob: Job? = null
     private var liveStreamJob: Job? = null
+    private var appForeground: Boolean = true
+    private val activeActionCount = AtomicInteger(0)
     private var lastPhotoKey: Pair<String, Long?>? = null
     private var lastProfileKey: String? = null
     private val pendingDeviceId: String = UUID.randomUUID().toString()
@@ -187,6 +193,16 @@ class RobotViewModel(
         }
         if (!profile.configured) return
         stopDiscovery()
+        if (appForeground) {
+            startLiveLoop(profile)
+            viewModelScope.launch { refreshInfo(profile) }
+            viewModelScope.launch { refreshDiagnosticsInternal(profile) }
+        }
+    }
+
+    private fun startLiveLoop(profile: RobotProfile) {
+        if (!profile.configured || !appForeground) return
+        liveJob?.cancel()
         liveJob = viewModelScope.launch {
             while (isActive) {
                 try {
@@ -207,8 +223,27 @@ class RobotViewModel(
                 delay(1000L)
             }
         }
-        viewModelScope.launch { refreshInfo(profile) }
-        viewModelScope.launch { refreshDiagnosticsInternal(profile) }
+    }
+
+    fun setAppForeground(foreground: Boolean) {
+        if (appForeground == foreground) return
+        appForeground = foreground
+        if (!foreground) {
+            liveJob?.cancel()
+            liveJob = null
+            stopLiveStream(resetFrame = false)
+            return
+        }
+        val profile = _uiState.value.profile
+        if (profile.configured && liveJob?.isActive != true) {
+            startLiveLoop(profile)
+            if (_uiState.value.info == null) {
+                viewModelScope.launch { refreshInfo(profile) }
+            }
+            if (_uiState.value.diagnostics == null) {
+                viewModelScope.launch { refreshDiagnosticsInternal(profile) }
+            }
+        }
     }
 
     private suspend fun refreshInfo(profile: RobotProfile) {
@@ -279,6 +314,8 @@ class RobotViewModel(
     }
 
     private fun resetPairing() {
+        pairingJob?.cancel()
+        pairingJob = null
         stopPairingCountdown()
         _uiState.update { it.copy(pairing = PairingUiState()) }
     }
@@ -353,7 +390,8 @@ class RobotViewModel(
                 )
             )
         }
-        viewModelScope.launch {
+        pairingJob?.cancel()
+        pairingJob = viewModelScope.launch {
             when (val result = repository.requestPairing(candidate, deviceName)) {
                 is ApiResult.Failure -> {
                     _uiState.update {
@@ -434,7 +472,8 @@ class RobotViewModel(
                 )
             )
         }
-        viewModelScope.launch {
+        pairingJob?.cancel()
+        pairingJob = viewModelScope.launch {
             val probe = repository.probeCertificate(host, port)
             if (probe is ApiResult.Failure) {
                 _uiState.update {
@@ -618,7 +657,8 @@ class RobotViewModel(
         _uiState.update {
             it.copy(pairing = it.pairing.copy(phase = PairingPhase.COMPLETING, error = null))
         }
-        viewModelScope.launch {
+        pairingJob?.cancel()
+        pairingJob = viewModelScope.launch {
             when (val result = repository.completePairing(
                 candidate = candidate,
                 code = code,
@@ -697,10 +737,12 @@ class RobotViewModel(
             _uiState.update { it.copy(photoBusy = true) }
             when (val result = repository.latestPhoto(profile)) {
                 is ApiResult.Success -> {
-                    val bitmap = try {
-                        BitmapFactory.decodeByteArray(result.data, 0, result.data.size)
-                    } catch (_: Exception) {
-                        null
+                    val bitmap = withContext(Dispatchers.Default) {
+                        try {
+                            BitmapFactory.decodeByteArray(result.data, 0, result.data.size)
+                        } catch (_: Exception) {
+                            null
+                        }
                     }
                     if (bitmap != null) {
                         _uiState.update {
@@ -795,6 +837,17 @@ class RobotViewModel(
     // ------------------------------------------------------------------
     // Controls
     // ------------------------------------------------------------------
+    private suspend fun <T> withActionBusy(block: suspend () -> T): T {
+        activeActionCount.incrementAndGet()
+        _uiState.update { it.copy(actionBusy = true) }
+        return try {
+            block()
+        } finally {
+            val remaining = activeActionCount.decrementAndGet().coerceAtLeast(0)
+            _uiState.update { it.copy(actionBusy = remaining > 0) }
+        }
+    }
+
     private fun performAction(
         afterSuccess: (suspend (RobotProfile) -> Unit)? = null,
         block: suspend (RobotProfile) -> ApiResult<ActionResponse>,
@@ -805,22 +858,22 @@ class RobotViewModel(
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(actionBusy = true) }
-            when (val result = block(profile)) {
-                is ApiResult.Success -> {
-                    val response = result.data
-                    val message = response.message.ifBlank {
-                        if (response.ok) "Done." else "Action failed."
+            withActionBusy {
+                when (val result = block(profile)) {
+                    is ApiResult.Success -> {
+                        val response = result.data
+                        val message = response.message.ifBlank {
+                            if (response.ok) "Done." else "Action failed."
+                        }
+                        emitMessage(message)
+                        if (response.ok) {
+                            afterSuccess?.invoke(profile)
+                        }
+                        refreshLiveInternal(profile, silent = true)
                     }
-                    emitMessage(message)
-                    if (response.ok) {
-                        afterSuccess?.invoke(profile)
-                    }
-                    refreshLiveInternal(profile, silent = true)
+                    is ApiResult.Failure -> emitMessage(result.message)
                 }
-                is ApiResult.Failure -> emitMessage(result.message)
             }
-            _uiState.update { it.copy(actionBusy = false) }
         }
     }
 
@@ -866,16 +919,16 @@ class RobotViewModel(
         }
         val clamped = percent.coerceIn(0, 100)
         viewModelScope.launch {
-            _uiState.update { it.copy(actionBusy = true) }
-            when (val result = repository.volume(profile, clamped)) {
-                is ApiResult.Success -> {
-                    emitMessage(result.data.message.ifBlank { "Volume updated." })
-                    delay(800L)
-                    refreshLiveInternal(profile, silent = true)
+            withActionBusy {
+                when (val result = repository.volume(profile, clamped)) {
+                    is ApiResult.Success -> {
+                        emitMessage(result.data.message.ifBlank { "Volume updated." })
+                        delay(800L)
+                        refreshLiveInternal(profile, silent = true)
+                    }
+                    is ApiResult.Failure -> emitMessage(result.message)
                 }
-                is ApiResult.Failure -> emitMessage(result.message)
             }
-            _uiState.update { it.copy(actionBusy = false) }
         }
     }
 
@@ -886,16 +939,21 @@ class RobotViewModel(
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(actionBusy = true, photoBusy = true) }
-            when (val result = repository.captureCamera(profile)) {
-                is ApiResult.Success -> {
-                    emitMessage(result.data.message.ifBlank { "Camera capture completed." })
-                    refreshLiveInternal(profile, silent = true)
-                    refreshPhotoInternal(profile, force = true)
+            withActionBusy {
+                _uiState.update { it.copy(photoBusy = true) }
+                try {
+                    when (val result = repository.captureCamera(profile)) {
+                        is ApiResult.Success -> {
+                            emitMessage(result.data.message.ifBlank { "Camera capture completed." })
+                            refreshLiveInternal(profile, silent = true)
+                            refreshPhotoInternal(profile, force = true)
+                        }
+                        is ApiResult.Failure -> emitMessage(result.message)
+                    }
+                } finally {
+                    _uiState.update { it.copy(photoBusy = false) }
                 }
-                is ApiResult.Failure -> emitMessage(result.message)
             }
-            _uiState.update { it.copy(actionBusy = false, photoBusy = false) }
         }
     }
 
@@ -911,19 +969,19 @@ class RobotViewModel(
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(actionBusy = true) }
-            when (val result = repository.assistant(profile, trimmed)) {
-                is ApiResult.Success -> {
-                    val response = result.data
-                    emitMessage(response.message.ifBlank { if (response.ok) "Command accepted." else "Command rejected." })
-                    if (response.ok) {
-                        delay(600L)
-                        refreshLiveInternal(profile, silent = true)
+            withActionBusy {
+                when (val result = repository.assistant(profile, trimmed)) {
+                    is ApiResult.Success -> {
+                        val response = result.data
+                        emitMessage(response.message.ifBlank { if (response.ok) "Command accepted." else "Command rejected." })
+                        if (response.ok) {
+                            delay(600L)
+                            refreshLiveInternal(profile, silent = true)
+                        }
                     }
+                    is ApiResult.Failure -> emitMessage(result.message)
                 }
-                is ApiResult.Failure -> emitMessage(result.message)
             }
-            _uiState.update { it.copy(actionBusy = false) }
         }
     }
 
@@ -960,10 +1018,12 @@ class RobotViewModel(
             while (isActive) {
                 try {
                     repository.cameraStream(profile, quality).collect { bytes ->
-                        val bitmap = try {
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        } catch (_: Exception) {
-                            null
+                        val bitmap = withContext(Dispatchers.Default) {
+                            try {
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            } catch (_: Exception) {
+                                null
+                            }
                         }
                         if (bitmap != null) {
                             _uiState.update {
@@ -1118,14 +1178,14 @@ class RobotViewModel(
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(actionBusy = true) }
-            when (val result = repository.power(profile, action)) {
-                is ApiResult.Success -> emitMessage(result.data.message.ifBlank {
-                    if (action == "shutdown") "Shutting down in 3 seconds." else "Rebooting in 3 seconds."
-                })
-                is ApiResult.Failure -> emitMessage(result.message)
+            withActionBusy {
+                when (val result = repository.power(profile, action)) {
+                    is ApiResult.Success -> emitMessage(result.data.message.ifBlank {
+                        if (action == "shutdown") "Shutting down in 3 seconds." else "Rebooting in 3 seconds."
+                    })
+                    is ApiResult.Failure -> emitMessage(result.message)
+                }
             }
-            _uiState.update { it.copy(actionBusy = false) }
         }
     }
 }

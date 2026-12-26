@@ -6,6 +6,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -29,16 +30,13 @@ sealed interface ApiResult<out T> {
 class RobotRepository(private val settingsStore: RobotSettingsStore) {
     val settings: Flow<AppSettings> = settingsStore.settings
 
-    @Volatile
+    private val clientLock = Any()
+
     private var cachedKey: String? = null
-
-    @Volatile
     private var cachedApi: RobotApi? = null
-
-    @Volatile
+    private var cachedStopKey: String? = null
+    private var cachedStopApi: RobotApi? = null
     private var cachedStreamingClient: OkHttpClient? = null
-
-    @Volatile
     private var cachedStreamingKey: String? = null
 
     suspend fun saveProfile(profile: RobotProfile) {
@@ -56,10 +54,14 @@ class RobotRepository(private val settingsStore: RobotSettingsStore) {
     }
 
     private fun invalidateClients() {
-        cachedKey = null
-        cachedApi = null
-        cachedStreamingKey = null
-        cachedStreamingClient = null
+        synchronized(clientLock) {
+            cachedKey = null
+            cachedApi = null
+            cachedStopKey = null
+            cachedStopApi = null
+            cachedStreamingKey = null
+            cachedStreamingClient = null
+        }
     }
 
     private fun cacheKey(profile: RobotProfile): String =
@@ -70,35 +72,61 @@ class RobotRepository(private val settingsStore: RobotSettingsStore) {
         require(profile.port in 1..65535) { "Robot port is invalid" }
         require(profile.certificateFingerprint.isNotBlank()) { "Robot certificate is not pinned" }
         val key = cacheKey(profile)
-        cachedApi?.let { api ->
-            if (cachedKey == key) return api
+        synchronized(clientLock) {
+            cachedApi?.let { api ->
+                if (cachedKey == key) return api
+            }
+            val api = CertificatePinning.buildApi(
+                host = profile.host,
+                port = profile.port,
+                pinnedFingerprint = profile.certificateFingerprint,
+                token = profile.deviceToken,
+            )
+            cachedApi = api
+            cachedKey = key
+            return api
         }
-        val api = CertificatePinning.buildApi(
-            host = profile.host,
-            port = profile.port,
-            pinnedFingerprint = profile.certificateFingerprint,
-            token = profile.deviceToken,
-        )
-        cachedApi = api
-        cachedKey = key
-        return api
+    }
+
+    private fun stopApiFor(profile: RobotProfile): RobotApi {
+        require(profile.host.isNotBlank()) { "Robot host is not configured" }
+        require(profile.port in 1..65535) { "Robot port is invalid" }
+        require(profile.certificateFingerprint.isNotBlank()) { "Robot certificate is not pinned" }
+        val key = cacheKey(profile)
+        synchronized(clientLock) {
+            cachedStopApi?.let { api ->
+                if (cachedStopKey == key) return api
+            }
+            val api = CertificatePinning.buildApi(
+                host = profile.host,
+                port = profile.port,
+                pinnedFingerprint = profile.certificateFingerprint,
+                token = profile.deviceToken,
+                fastStop = true,
+            )
+            cachedStopApi = api
+            cachedStopKey = key
+            return api
+        }
     }
 
     private fun streamingClientFor(profile: RobotProfile): OkHttpClient {
         val key = cacheKey(profile)
-        cachedStreamingClient?.let { client ->
-            if (cachedStreamingKey == key) return client
+        synchronized(clientLock) {
+            cachedStreamingClient?.let { client ->
+                if (cachedStreamingKey == key) return client
+            }
+            val client = CertificatePinning.buildClient(
+                host = profile.host,
+                port = profile.port,
+                pinnedFingerprint = profile.certificateFingerprint,
+                token = profile.deviceToken,
+                streaming = true,
+            )
+            cachedStreamingClient = client
+            cachedStreamingKey = key
+            return client
         }
-        val client = CertificatePinning.buildClient(
-            host = profile.host,
-            port = profile.port,
-            pinnedFingerprint = profile.certificateFingerprint,
-            token = profile.deviceToken,
-            streaming = true,
-        )
-        cachedStreamingClient = client
-        cachedStreamingKey = key
-        return client
     }
 
     private fun parseErrorBody(code: Int, bodyText: String?): String {
@@ -504,7 +532,7 @@ class RobotRepository(private val settingsStore: RobotSettingsStore) {
                             }
                         }
                         if (contentLength <= 0 || contentLength > 4L * 1024L * 1024L) {
-                            continue
+                            throw IOException("Invalid MJPEG frame length: $contentLength")
                         }
                         val frame = source.readByteArray(contentLength)
                         if (frame.isNotEmpty()) {
@@ -524,7 +552,7 @@ class RobotRepository(private val settingsStore: RobotSettingsStore) {
             call.cancel()
             thread.interrupt()
         }
-    }
+    }.conflate()
 
     // ------------------------------------------------------------------
     // Controls
@@ -532,8 +560,15 @@ class RobotRepository(private val settingsStore: RobotSettingsStore) {
     suspend fun motion(profile: RobotProfile, request: MotionRequest): ApiResult<ActionResponse> =
         safeProfileCall(profile) { it.motion(request) }
 
-    suspend fun stop(profile: RobotProfile): ApiResult<ActionResponse> =
-        safeProfileCall(profile) { it.stop() }
+    suspend fun stop(profile: RobotProfile): ApiResult<ActionResponse> {
+        return try {
+            ApiResult.Success(stopApiFor(profile).stop())
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            mapFailure(error)
+        }
+    }
 
     suspend fun explore(profile: RobotProfile, enabled: Boolean): ApiResult<ActionResponse> =
         safeProfileCall(profile) { it.explore(ExploreRequest(enabled)) }

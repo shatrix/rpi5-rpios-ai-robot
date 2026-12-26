@@ -21,22 +21,25 @@ class MdnsDiscovery(context: Context) {
             return@callbackFlow
         }
         val serviceType = "_shatrox._tcp."
+        val lock = Any()
         val found = LinkedHashMap<String, DiscoveredRobot>()
         val pending = ArrayDeque<NsdServiceInfo>()
         var resolving = false
 
-        fun emitRobots() {
+        fun emitRobotsLocked() {
             trySend(found.values.sortedBy { it.robotName.lowercase() })
         }
 
         fun resolveNext() {
-            if (resolving || pending.isEmpty()) return
-            val service = pending.removeFirst()
-            resolving = true
+            val service = synchronized(lock) {
+                if (resolving || pending.isEmpty()) return
+                resolving = true
+                pending.removeFirst()
+            }
             try {
                 nsd.resolveService(service, object : NsdManager.ResolveListener {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                        resolving = false
+                        synchronized(lock) { resolving = false }
                         resolveNext()
                     }
 
@@ -49,30 +52,33 @@ class MdnsDiscovery(context: Context) {
                                 attrs["fp"].orEmpty()
                             )
                             if (!host.isNullOrBlank() && port in 1..65535 &&
+                                CertificatePinning.isValidHost(host) &&
                                 fingerprint.length == 64 &&
                                 fingerprint.all { it in "0123456789abcdef" }
                             ) {
                                 val serverId = attrs["id"].orEmpty()
                                 val robotName = attrs["name"].orEmpty().ifBlank { "Shatrox" }
                                 val apiVersion = attrs["api"]?.toIntOrNull() ?: 1
-                                found[serviceInfo.serviceName] = DiscoveredRobot(
-                                    host = host,
-                                    port = port,
-                                    robotName = robotName,
-                                    serverId = serverId,
-                                    fingerprint = fingerprint,
-                                    apiVersion = apiVersion,
-                                )
-                                emitRobots()
+                                synchronized(lock) {
+                                    found[serviceInfo.serviceName] = DiscoveredRobot(
+                                        host = host,
+                                        port = port,
+                                        robotName = robotName,
+                                        serverId = serverId,
+                                        fingerprint = fingerprint,
+                                        apiVersion = apiVersion,
+                                    )
+                                    emitRobotsLocked()
+                                }
                             }
                         } finally {
-                            resolving = false
+                            synchronized(lock) { resolving = false }
                             resolveNext()
                         }
                     }
                 })
             } catch (_: Exception) {
-                resolving = false
+                synchronized(lock) { resolving = false }
             }
         }
 
@@ -82,13 +88,15 @@ class MdnsDiscovery(context: Context) {
             override fun onServiceFound(service: NsdServiceInfo) {
                 val type = service.serviceType
                 if (type != null && type != serviceType && type != "_shatrox._tcp") return
-                pending.addLast(service)
+                synchronized(lock) { pending.addLast(service) }
                 resolveNext()
             }
 
             override fun onServiceLost(service: NsdServiceInfo) {
-                if (found.remove(service.serviceName) != null) {
-                    emitRobots()
+                synchronized(lock) {
+                    if (found.remove(service.serviceName) != null) {
+                        emitRobotsLocked()
+                    }
                 }
             }
 

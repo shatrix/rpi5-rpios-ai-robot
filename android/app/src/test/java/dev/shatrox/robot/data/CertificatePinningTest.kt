@@ -2,6 +2,7 @@ package dev.shatrox.robot.data
 
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -35,5 +36,20 @@ class CertificatePinningTest {
         assertEquals("https://192.0.2.10:8081/", CertificatePinning.baseUrl("192.0.2.10", 8081))
         assertEquals("https://[fd00::1]:8081/", CertificatePinning.baseUrl("fd00::1", 8081))
         assertEquals("https://[fd00::1]:8081/", CertificatePinning.baseUrl("[fd00::1]", 8081))
+    }
+
+    @Test
+    fun rejectsInvalidHostsWithInjectionCharacters() {
+        assertTrue(CertificatePinning.isValidHost("192.0.2.10"))
+        assertTrue(CertificatePinning.isValidHost("shatrox.local"))
+        assertTrue(CertificatePinning.isValidHost("fd00::1"))
+        assertFalse(CertificatePinning.isValidHost("user@192.0.2.10"))
+        assertFalse(CertificatePinning.isValidHost("192.0.2.10:8081"))
+        assertFalse(CertificatePinning.isValidHost("192.0.2.10/api"))
+        assertFalse(CertificatePinning.isValidHost("192.0.2.10?x=1"))
+        assertFalse(CertificatePinning.isValidHost("192.0.2.10#frag"))
+        assertThrows(IllegalArgumentException::class.java) {
+            CertificatePinning.baseUrl("user@192.0.2.10", 8081)
+        }
     }
 }

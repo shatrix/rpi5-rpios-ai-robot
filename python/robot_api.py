@@ -357,10 +357,10 @@ class ApiContext:
 
     @staticmethod
     def safety_code(fingerprint):
-        fp = str(fingerprint or "")[:8].upper()
-        if len(fp) < 8:
+        fp = str(fingerprint or "").strip()[:16].upper()
+        if len(fp) < 4:
             return fp
-        return f"{fp[:4]}-{fp[4:8]}"
+        return "-".join(fp[i : i + 4] for i in range(0, len(fp), 4))
 
 
 def ensure_tls_material(ctx, force_cert=False):

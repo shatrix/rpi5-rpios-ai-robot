@@ -51,6 +51,7 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun QrScannerDialog(
@@ -117,12 +118,13 @@ private fun QrScannerView(
     val executor = remember { Executors.newSingleThreadExecutor() }
     val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
     var provider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
-    var scanned by remember { mutableStateOf(false) }
-    var disposed by remember { mutableStateOf(false) }
+    var previewViewState by remember { mutableStateOf<PreviewView?>(null) }
+    val scanned = remember { AtomicBoolean(false) }
+    val disposed = remember { AtomicBoolean(false) }
 
     DisposableEffect(Unit) {
         onDispose {
-            disposed = true
+            disposed.set(true)
             try {
                 provider?.unbindAll()
             } catch (_: Exception) {
@@ -130,6 +132,53 @@ private fun QrScannerView(
             }
             executor.shutdown()
         }
+    }
+
+    LaunchedEffect(previewViewState, lifecycleOwner) {
+        val previewView = previewViewState ?: return@LaunchedEffect
+        val future = ProcessCameraProvider.getInstance(context)
+        future.addListener({
+            if (disposed.get()) return@addListener
+            val cameraProvider = try {
+                future.get()
+            } catch (_: Exception) {
+                return@addListener
+            }
+            provider = cameraProvider
+            val preview = Preview.Builder().build().also {
+                it.setSurfaceProvider(previewView.surfaceProvider)
+            }
+            val analysis = ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+            analysis.setAnalyzer(executor) { imageProxy ->
+                try {
+                    if (!scanned.get() && !disposed.get()) {
+                        val result = decodeQr(imageProxy)
+                        if (result != null && scanned.compareAndSet(false, true)) {
+                            mainExecutor.execute {
+                                if (!disposed.get()) {
+                                    onScanned(result)
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    imageProxy.close()
+                }
+            }
+            try {
+                cameraProvider.unbindAll()
+                cameraProvider.bindToLifecycle(
+                    lifecycleOwner,
+                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    preview,
+                    analysis,
+                )
+            } catch (_: Exception) {
+                // Leave the preview surface blank; the user can still close and type the code.
+            }
+        }, mainExecutor)
     }
 
     Box(
@@ -142,49 +191,9 @@ private fun QrScannerView(
             factory = { viewContext ->
                 PreviewView(viewContext).apply {
                     scaleType = PreviewView.ScaleType.FILL_CENTER
+                }.also { created ->
+                    previewViewState = created
                 }
-            },
-            update = { previewView ->
-                val future = ProcessCameraProvider.getInstance(context)
-                future.addListener({
-                    if (disposed) return@addListener
-                    val cameraProvider = try {
-                        future.get()
-                    } catch (_: Exception) {
-                        return@addListener
-                    }
-                    provider = cameraProvider
-                    val preview = Preview.Builder().build().also {
-                        it.setSurfaceProvider(previewView.surfaceProvider)
-                    }
-                    val analysis = ImageAnalysis.Builder()
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build()
-                    analysis.setAnalyzer(executor) { imageProxy ->
-                        try {
-                            if (!scanned && !disposed) {
-                                val result = decodeQr(imageProxy)
-                                if (result != null) {
-                                    scanned = true
-                                    mainExecutor.execute { onScanned(result) }
-                                }
-                            }
-                        } finally {
-                            imageProxy.close()
-                        }
-                    }
-                    try {
-                        cameraProvider.unbindAll()
-                        cameraProvider.bindToLifecycle(
-                            lifecycleOwner,
-                            CameraSelector.DEFAULT_BACK_CAMERA,
-                            preview,
-                            analysis,
-                        )
-                    } catch (_: Exception) {
-                        // Leave the preview surface blank; the user can still close and type the code.
-                    }
-                }, mainExecutor)
             },
         )
         Row(

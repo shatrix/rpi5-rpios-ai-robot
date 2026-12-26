@@ -392,6 +392,9 @@ def test_info_returns_identity_fingerprint_and_capabilities(api_env):
     assert body["robot_name"] == "Shatrox Test"
     assert body["backend"] == "llamacpp"
     assert body["certificate_fingerprint"] == api_env.ctx.cert_fingerprint()
+    assert len(body["certificate_safety_code"]) == 19
+    assert body["certificate_safety_code"].count("-") == 3
+    assert body["certificate_safety_code"].replace("-", "") == api_env.ctx.cert_fingerprint()[:16].upper()
     assert body["server_id"] == api_env.ctx.server_id()
     assert body["capabilities"]["pairing"] is True
     assert body["capabilities"]["power"] is True
@@ -446,6 +449,8 @@ def test_pairing_flow_issues_hashed_revocable_token(api_env):
     assert body["ok"] is True
     assert body["expires_in_seconds"] == 30
     assert body["robot_name"] == "Shatrox Test"
+    assert body["safety_code"] == api_env.ctx.safety_code(api_env.ctx.cert_fingerprint())
+    assert len(body["safety_code"]) == 19
     assert "code" not in body
     assert api_env.state["announcements"] == [robot_api.PAIRING_PROMPT_START]
 

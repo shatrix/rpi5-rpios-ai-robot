@@ -9,15 +9,21 @@ STATUS_FILE="$RUNTIME_DIR/volume-status"
 echo "Volume monitor starting - watching speaker volume"
 
 while true; do
-    # Get current speaker volume percentage from ALSA
+    # Get current speaker volume percentage and mute state from ALSA
     # amixer output example: "Front Left: Playback 18 [49%] [-19.00dB] [on]"
-    VOLUME_PERCENT=$(amixer -c 0 get Speaker | grep -o '\[[0-9]\+%\]' | head -n 1 | tr -d '[]%')
-    
-    if [ -n "$VOLUME_PERCENT" ]; then
-        # Write volume percentage to status file
-        echo "$VOLUME_PERCENT" > "$STATUS_FILE"
+    AMIXER_OUT=$(amixer -c 0 get Speaker 2>/dev/null)
+    if grep -q '\[off\]' <<< "$AMIXER_OUT"; then
+        VOLUME_PERCENT="0"
+    else
+        VOLUME_PERCENT=$(grep -o '\[[0-9]\+%\]' <<< "$AMIXER_OUT" | head -n 1 | tr -d '[]%')
     fi
-    
+
+    if [ -n "$VOLUME_PERCENT" ]; then
+        # Atomically update volume status file so QML never reads a truncated write
+        TMP_FILE="${STATUS_FILE}.tmp.$$"
+        echo "$VOLUME_PERCENT" > "$TMP_FILE" && mv -f "$TMP_FILE" "$STATUS_FILE"
+    fi
+
     # Check every 500ms (same as QML polling rate)
     sleep 0.5
 done

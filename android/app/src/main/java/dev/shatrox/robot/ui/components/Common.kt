@@ -38,7 +38,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -258,9 +259,13 @@ fun HoldToConfirmButton(
             .semantics {
                 role = Role.Button
                 contentDescription = description
-                onClick(label = description) {
-                    onConfirmed()
-                    true
+                if (!enabled) {
+                    disabled()
+                } else {
+                    onLongClick(label = description) {
+                        onConfirmed()
+                        true
+                    }
                 }
             }
             .pointerInput(enabled, holdMillis) {

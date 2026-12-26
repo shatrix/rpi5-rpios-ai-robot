@@ -237,13 +237,21 @@ ApplicationWindow {
             triggerConfused()
         }
 
-        if (newState === "wake_detected" || newState === "listening" || newState === "follow_up" || newState === "camera") {
+        if (newState === "wake_detected" || newState === "listening" || newState === "camera") {
             holdingQA = false
             isConfused = false
             postSpeechHoldTimer.stop()
-            if (newState === "listening" || newState === "wake_detected" || newState === "follow_up") {
+            if (newState === "listening" || newState === "wake_detected") {
                 currentQuestion = ""
                 currentAnswer = ""
+            }
+        } else if (newState === "follow_up") {
+            isConfused = false
+            // Keep the just-spoken answer readable during the 5s follow-up window
+            // if a post-speech Q&A hold is active.
+            if (!holdingQA && (currentAnswer !== "" || currentQuestion !== "")) {
+                holdingQA = true
+                postSpeechHoldTimer.restart()
             }
         } else if (newState === "speaking" || newState === "happy_speaking") {
             holdingQA = false
@@ -983,6 +991,12 @@ ApplicationWindow {
             visible: opacity > 0.01
         }
 
+        // Swallow touches while photo viewfinder overlay is visible
+        MouseArea {
+            anchors.fill: parent
+            enabled: photoOverlay.opacity > 0.05
+        }
+
         NumberAnimation {
             id: shutterFlashAnim
             target: shutterFlash
@@ -1038,6 +1052,12 @@ ApplicationWindow {
             width: parent.width
             height: 3
             color: root.colAmber
+        }
+
+        // Swallow touches while pairing overlay covers the robot face
+        MouseArea {
+            anchors.fill: parent
+            enabled: pairingOverlay.visible
         }
 
         Text {
@@ -1115,10 +1135,17 @@ ApplicationWindow {
 
             Text {
                 visible: root.pairingState === "active"
-                text: "Verify fingerprint: " + root.pairingSafetyCode
+                text: {
+                    var sc = root.pairingSafetyCode || ""
+                    if (sc.length > 9 && sc.charAt(9) === "-") {
+                        return "Verify fingerprint:\n" + sc.substring(0, 9) + "\n" + sc.substring(10)
+                    }
+                    return "Verify fingerprint: " + sc
+                }
                 color: root.colText
                 font.family: "Monospace"
-                font.pixelSize: 13
+                font.pixelSize: 12
+                lineHeight: 1.15
             }
 
             Text {
@@ -1311,7 +1338,10 @@ ApplicationWindow {
                 lastRaw = content
                 try {
                     var parsed = JSON.parse(content)
-                    root.hasStateJson = true
+                    if (!root.hasStateJson) {
+                        root.hasStateJson = true
+                        legacyQaMonitor.stop()
+                    }
                     root.applyStateUpdate(
                         parsed.state || "wake_listening",
                         parsed.text || "",
@@ -1356,8 +1386,8 @@ ApplicationWindow {
                     } else if (newAction !== "stopped") {
                         root.obstacleAlertActive = true
                         obstacleAlertTimer.stop()
-                    } else if (initialized && prevObstacle === "none") {
-                        // Brief startled glance when an object appears while parked
+                    } else if (initialized && (prevObstacle === "none" || root.obstacleAlertActive)) {
+                        // Brief startled glance when parked or transitioning from moving -> stopped at an obstacle
                         root.obstacleAlertActive = true
                         obstacleAlertTimer.restart()
                     }
@@ -1434,10 +1464,11 @@ ApplicationWindow {
             if (trigger !== "" && trigger !== lastTrigger) {
                 lastTrigger = trigger
                 console.log("New photo detected - showing viewfinder overlay")
+                photoFadeOut.stop()
                 photoDisplay.source = ""
                 photoDisplay.source = "file://" + photoFile
-                photoFadeIn.start()
-                shutterFlashAnim.start()
+                photoFadeIn.restart()
+                shutterFlashAnim.restart()
                 photoHideTimer.restart()
             }
         }
@@ -1526,36 +1557,79 @@ ApplicationWindow {
 
         property string pairingFile: "/run/ai-robot/pairing.json"
         property string pairingQrFile: "/run/ai-robot/pairing-qr.png"
+        property string lastRaw: ""
+        property string lastQrKey: ""
 
         onTriggered: {
             var content = fileReader.readFile(pairingFile)
             if (content === "") {
+                lastRaw = ""
+                lastQrKey = ""
                 root.pairingActive = false
                 root.pairingState = "idle"
                 root.pairingQrSource = ""
+                root.pairingRemainingSeconds = 0
                 return
             }
-            try {
-                var parsed = JSON.parse(content)
-                var state = parsed.state || "idle"
-                root.pairingState = state
-                root.pairingActive = state !== "idle"
-                root.pairingRobotName = parsed.robot_name || "Shatrox"
-                root.pairingCode = parsed.code || ""
-                root.pairingSafetyCode = parsed.safety_code || ""
-                root.pairingPhoneName = parsed.phone_name || ""
-                root.pairingMessage = parsed.message || ""
-                root.pairingExpiresAt = parsed.expires_at || 0
-                root.pairingQrSource = state === "active" ? "file://" + pairingQrFile : ""
-                if (state === "active" && root.pairingExpiresAt > 0) {
-                    root.pairingRemainingSeconds = Math.max(0, Math.ceil(root.pairingExpiresAt - Date.now() / 1000))
-                } else {
+            var nowSec = Date.now() / 1000
+            if (content !== lastRaw) {
+                lastRaw = content
+                try {
+                    var parsed = JSON.parse(content)
+                    var state = parsed.state || "idle"
+                    var exp = parsed.expires_at || 0
+                    // Auto-dismiss orphaned pairing.json left by a crashed API process
+                    if (state === "active" && exp > 0 && nowSec > exp + 10) {
+                        root.pairingState = "idle"
+                        root.pairingActive = false
+                        root.pairingQrSource = ""
+                        root.pairingRemainingSeconds = 0
+                        lastQrKey = ""
+                        return
+                    }
+                    root.pairingState = state
+                    root.pairingActive = state !== "idle"
+                    root.pairingRobotName = parsed.robot_name || "Shatrox"
+                    root.pairingCode = parsed.code || ""
+                    root.pairingSafetyCode = parsed.safety_code || ""
+                    root.pairingPhoneName = parsed.phone_name || ""
+                    root.pairingMessage = parsed.message || ""
+                    root.pairingExpiresAt = exp
+                    if (state === "active") {
+                        var qrKey = state + "|" + (parsed.code || "") + "|" + (parsed.updated_at || "")
+                        if (qrKey !== lastQrKey) {
+                            lastQrKey = qrKey
+                            // Force Qt Image to reload PNG from disk on consecutive pairing sessions
+                            root.pairingQrSource = ""
+                            pairingQrImage.source = ""
+                            root.pairingQrSource = "file://" + pairingQrFile
+                            pairingQrImage.source = root.pairingQrSource
+                        }
+                    } else {
+                        lastQrKey = ""
+                        root.pairingQrSource = ""
+                    }
+                } catch (e) {
+                    lastQrKey = ""
+                    root.pairingActive = false
+                    root.pairingState = "idle"
+                    root.pairingQrSource = ""
                     root.pairingRemainingSeconds = 0
+                    return
                 }
-            } catch (e) {
-                root.pairingActive = false
-                root.pairingState = "idle"
-                root.pairingQrSource = ""
+            }
+            if (root.pairingState === "active" && root.pairingExpiresAt > 0) {
+                if (nowSec > root.pairingExpiresAt + 10) {
+                    root.pairingActive = false
+                    root.pairingState = "idle"
+                    root.pairingQrSource = ""
+                    root.pairingRemainingSeconds = 0
+                    lastQrKey = ""
+                } else {
+                    root.pairingRemainingSeconds = Math.max(0, Math.ceil(root.pairingExpiresAt - nowSec))
+                }
+            } else {
+                root.pairingRemainingSeconds = 0
             }
         }
     }
@@ -1574,7 +1648,7 @@ ApplicationWindow {
         anchors.fill: parent
         color: "#000000"
         opacity: root.splashOpacity
-        visible: root.splashOpacity > 0.01
+        visible: opacity > 0.01
         z: 1000
 
         Behavior on opacity {

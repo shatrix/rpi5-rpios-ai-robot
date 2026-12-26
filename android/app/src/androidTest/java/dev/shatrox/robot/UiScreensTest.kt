@@ -39,7 +39,7 @@ class UiScreensTest {
         serverId = "server-1",
         robotName = "Shatrox Test",
         certificateFingerprint = fingerprint,
-        certificateSafetyCode = "A1B2-C3D4",
+        certificateSafetyCode = "A1B2-C3D4-0000-0000",
         deviceToken = "token",
         deviceId = "phone-1",
     )
@@ -96,7 +96,7 @@ class UiScreensTest {
                     fingerprint = fingerprint,
                 ),
                 robotName = "Shatrox Test",
-                safetyCode = "A1B2-C3D4",
+                safetyCode = "A1B2-C3D4-0000-0000",
                 code = "123456",
                 remainingSeconds = 90,
                 fingerprintConfirmed = true,

@@ -16,8 +16,8 @@ DEBOUNCE_SECONDS=2
 echo "Touch monitor starting - watching ADS7846 IRQ count (threshold: $MIN_IRQ_CHANGE)"
 
 while true; do
-    # Get current interrupt count for ads7846
-    CURRENT_COUNT=$(grep ads7846 /proc/interrupts | awk '{print $2}')
+    # Sum ADS7846 interrupts across all CPU cores (not just CPU0)
+    CURRENT_COUNT=$(awk '/ads7846/ { s=0; for (i=2; i<=NF; i++) if ($i ~ /^[0-9]+$/) s+=$i; print s; exit }' /proc/interrupts)
     
     if [ -n "$CURRENT_COUNT" ] && [ "$LAST_COUNT" -gt 0 ]; then
         IRQ_DELTA=$((CURRENT_COUNT - LAST_COUNT))
@@ -26,7 +26,8 @@ while true; do
         
         # Only trigger if enough IRQs changed AND enough time has passed
         if [ "$IRQ_DELTA" -ge "$MIN_IRQ_CHANGE" ] && [ "$TIME_SINCE_LAST" -ge "$DEBOUNCE_SECONDS" ]; then
-            echo "$(date +%s%N)" > "$TRIGGER_FILE"
+            TMP_FILE="${TRIGGER_FILE}.tmp.$$"
+            echo "$(date +%s%N)" > "$TMP_FILE" && mv -f "$TMP_FILE" "$TRIGGER_FILE"
             echo "Touch detected! IRQ delta: $IRQ_DELTA (count: $LAST_COUNT -> $CURRENT_COUNT)"
             
             # Play laugh sound directly (keep face in laugh mode instead of Q&A drawer)
@@ -36,6 +37,6 @@ while true; do
         fi
     fi
     
-    LAST_COUNT=$CURRENT_COUNT
+    LAST_COUNT=${CURRENT_COUNT:-0}
     sleep 0.2
 done

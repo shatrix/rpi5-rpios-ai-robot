@@ -1,5 +1,6 @@
 package dev.shatrox.robot.data
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URLDecoder
 
 data class PairingQrPayload(
@@ -33,6 +34,8 @@ object PairingQr {
         val serverId = params["sid"].orEmpty()
         val apiVersion = params["v"]?.toIntOrNull() ?: 1
         if (host.isBlank() || port !in 1..65535) return null
+        if (!CertificatePinning.isValidHost(host)) return null
+        if (CertificatePinning.baseUrl(host, port).toHttpUrlOrNull() == null) return null
         if (fingerprint.length != 64 || !fingerprint.all { it in "0123456789abcdef" }) return null
         if (code.length != 6 || !code.all { it.isDigit() }) return null
         if (apiVersion != 1) return null

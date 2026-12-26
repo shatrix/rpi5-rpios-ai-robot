@@ -70,8 +70,9 @@ data class RobotCandidate(
 }
 
 fun safetyCodeForFingerprint(fingerprint: String): String {
-    val hex = fingerprint.trim().lowercase(Locale.US).take(8).uppercase(Locale.US)
-    return if (hex.length >= 8) "${hex.substring(0, 4)}-${hex.substring(4, 8)}" else hex
+    val hex = fingerprint.trim().lowercase(Locale.US).take(16).uppercase(Locale.US)
+    if (hex.length < 4) return hex
+    return hex.chunked(4).joinToString("-")
 }
 
 @Serializable
