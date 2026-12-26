@@ -83,7 +83,7 @@ _TRIGGER_RES = (
     ("echo", re.compile(r"^echo\b(.*)$", re.IGNORECASE | re.DOTALL)),
 )
 
-_LEADING_SEPARATOR_RE = re.compile(r"^[\s,;:.!?\-–—]+")
+_LEADING_SEPARATOR_RE = re.compile(r"^(?:[\s,;:.!?–—]|-(?!\d))+")
 _PLEASE_RE = re.compile(r"^please\b", re.IGNORECASE)
 _SMART_REPLACEMENTS = (
     ("\u2019", "'"),

@@ -574,6 +574,31 @@ def test_collect_ip_speaks_private_lan_address_only(monkeypatch):
     assert "8.8.8.8" not in diagnostics._format_ip(public)
     assert diagnostics._format_ip(public) == "I do not have a private local IPv4 address right now."
 
+    # Virtual/container and DOWN interfaces are ignored in favor of active LAN NIC
+    docker_ip = ".".join(["172", "17", "0", "1"])
+    down_ip = ".".join(["10", "0", "0", "5"])
+    lan_ip = ".".join(["10", "0", "0", "42"])
+
+    def mixed_ifaces(args, timeout=1.0):
+        if args[:3] == ["ip", "-j", "route"]:
+            return {"ok": True, "missing": False, "timeout": False, "stdout": "[]"}
+        return {
+            "ok": True,
+            "missing": False,
+            "timeout": False,
+            "stdout": json.dumps([
+                {"ifname": "docker0", "operstate": "UP", "addr_info": [{"family": "inet", "local": docker_ip, "prefixlen": 16}]},
+                {"ifname": "tailscale0", "operstate": "UP", "addr_info": [{"family": "inet", "local": "100.64.0.1", "prefixlen": 32}]},
+                {"ifname": "eth0", "operstate": "DOWN", "addr_info": [{"family": "inet", "local": down_ip, "prefixlen": 24}]},
+                {"ifname": "wlan0", "operstate": "UP", "addr_info": [{"family": "inet", "local": lan_ip, "prefixlen": 24}]},
+            ]),
+        }
+
+    monkeypatch.setattr(diagnostics, "_run_cmd", mixed_ifaces)
+    chosen = diagnostics.collect_ip()
+    assert chosen["interface"] == "wlan0"
+    assert chosen["ipv4"] == lan_ip
+
 
 def test_collect_network_online_offline_and_nmcli(monkeypatch):
     monkeypatch.setattr(diagnostics, "collect_ip", lambda cfg=None: _ip_data())

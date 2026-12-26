@@ -578,3 +578,120 @@ def test_motor_controller_async_ack_and_long_turn_no_timeout(motor_module, monke
         assert mc._motion_action == "stopped"
     finally:
         mc.stop()
+
+
+def test_sentence_chunker_does_not_split_decimals_or_abbreviations():
+    chunker = tts_stream.SentenceChunker(min_clause_chars=24, max_chunk_chars=160)
+    out = []
+    for tok in ["Pi is 3.", "14159", " today. ", "Dr.", " Smith is here."]:
+        out.extend(chunker.feed(tok))
+    out.extend(chunker.flush())
+    assert out == ["Pi is 3.14159 today.", "Dr. Smith is here."]
+
+
+def test_wake_word_handler_no_deadlock_from_stale_listening_and_turn_id_isolation(
+    chatbot_module, tmp_path, monkeypatch
+):
+    bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
+    bot.wake_word_enabled = True
+    bot.set_state(chatbot_module.State.LISTENING)
+    bot.is_recording = False
+    bot.last_wake_word_time = 0.0
+
+    # C5: calling wake_word_detected_handler from stale LISTENING must not deadlock
+    done = threading.Event()
+
+    def _run_wake():
+        bot.wake_word_detected_handler(detected_model="hey_jarvis", score=0.9)
+        done.set()
+
+    t = threading.Thread(target=_run_wake, daemon=True)
+    t.start()
+    assert done.wait(2.0), "wake_word_detected_handler deadlocked on recording_lock"
+    assert bot.is_recording is True
+    assert bot.state == chatbot_module.State.LISTENING
+
+    # C6: stale transcribe_audio from Turn 1 must not clobber Turn 2's active recording
+    turn1 = bot.current_turn_id
+    bot._cancel_current_turn("k1_interrupt")
+    bot.is_recording = False
+    bot.start_recording()
+    turn2 = bot.current_turn_id
+    assert turn2 != turn1 and turn2 is not None
+
+    bot.transcribe_audio(audio_file=str(tmp_path / "nonexistent.wav"), turn_id=turn1)
+    assert bot.is_recording is True
+    assert bot.state == chatbot_module.State.LISTENING
+    assert bot.current_turn_id == turn2
+
+    # #6: stale _return_to_idle_state(turn_id=turn1) must not clobber Turn 2
+    bot._return_to_idle_state(turn_id=turn1)
+    assert bot.state == chatbot_module.State.LISTENING
+    assert bot.current_turn_id == turn2
+
+    # Refcounted wake_word_paused stays paused until all holders release
+    bot._pause_wake_word()
+    bot._pause_wake_word()
+    assert bot.wake_word_paused is True
+    bot._resume_wake_word()
+    assert bot.wake_word_paused is True
+    bot._resume_wake_word()
+    assert bot.wake_word_paused is False
+
+    # metrics=None still generates valid non-None turn_id
+    bot.metrics = None
+    tid = bot._begin_turn("no_metrics")
+    assert tid is not None and bot._turn_is_current(tid) is True
+
+
+def test_streaming_turn_cancelled_preserves_spoken_history(
+    chatbot_module, tmp_path, monkeypatch
+):
+    piper, aplay = _make_fake_audio_tools(tmp_path)
+    voice = tmp_path / "voice.onnx"
+    voice.write_bytes(b"fake")
+    bot = _make_phase1_bot(
+        chatbot_module,
+        tmp_path,
+        monkeypatch,
+        extra=(
+            f"piper_bin = {piper}\n"
+            f"voice_model = {voice}\n"
+        ),
+    )
+    orig_create = bot._create_tts_streamer
+
+    def _create_with_fake_aplay(turn_id, cancel_event):
+        streamer = tts_stream.TTSStreamer(
+            piper_bin=piper,
+            voice_model=str(voice),
+            audio_device="default",
+            output_dir=str(tmp_path),
+            aplay_bin=aplay,
+            cancel_event=cancel_event,
+        )
+        with bot._tts_streamer_lock:
+            bot._tts_streamer = streamer
+        return streamer
+
+    assert orig_create is not None
+    monkeypatch.setattr(bot, "_create_tts_streamer", _create_with_fake_aplay)
+    bot.wake_word_enabled = False
+    turn_id = bot._begin_turn("stream_cancel")
+    cancel_event = bot._get_turn_cancel_event(turn_id)
+
+    def fake_ollama_chat(messages, model_type="text", num_predict=None,
+                         stream_callback=None, cancel_event=None, **kwargs):
+        stream_callback("First spoken sentence. ")
+        time.sleep(0.25)
+        cancel_event.set()
+        raise chatbot_module.TurnCancelled()
+
+    monkeypatch.setattr(bot, "ollama_chat", fake_ollama_chat)
+    bot._answer_question_streaming(
+        [{"role": "user", "content": "hi"}], 60, turn_id, cancel_event, time.monotonic()
+    )
+    assert any(
+        m.get("role") == "assistant" and "First spoken sentence." in m.get("content", "")
+        for m in bot.conversation_history
+    )

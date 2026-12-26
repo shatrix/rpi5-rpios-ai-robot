@@ -1128,6 +1128,27 @@ def _is_private_ipv4(value):
     )
 
 
+_VIRTUAL_IFACE_PREFIXES = (
+    "lo",
+    "docker",
+    "veth",
+    "br-",
+    "virbr",
+    "lxcbr",
+    "tailscale",
+    "wg",
+    "tun",
+    "tap",
+)
+
+
+def _is_virtual_interface(name):
+    low = str(name or "").lower()
+    if not low or low == "lo":
+        return True
+    return any(low.startswith(prefix) for prefix in _VIRTUAL_IFACE_PREFIXES)
+
+
 def collect_ip(config=None):
     warnings = []
     data = {
@@ -1146,7 +1167,7 @@ def collect_ip(config=None):
             if not isinstance(route, dict):
                 continue
             dev = route.get("dev")
-            if dev and dev != "lo":
+            if dev and not _is_virtual_interface(dev):
                 default_iface = dev
                 default_prefsrc = route.get("prefsrc")
                 break
@@ -1159,7 +1180,10 @@ def collect_ip(config=None):
         if not isinstance(iface, dict):
             continue
         name = iface.get("ifname")
-        if not name or name == "lo":
+        if not name or _is_virtual_interface(name):
+            continue
+        operstate = str(iface.get("operstate") or "").upper()
+        if operstate == "DOWN":
             continue
         for info in iface.get("addr_info", []) or []:
             if not isinstance(info, dict) or info.get("family") != "inet":

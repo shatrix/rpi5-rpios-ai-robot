@@ -33,21 +33,31 @@ def _path(name):
     return os.path.join(robot_ipc.RUNTIME_DIR, name)
 
 
-def _acquire_flock(fd, timeout=0.0, poll=0.05):
+def _acquire_flock(fd, timeout=0.0, poll=0.05, cancel_event=None):
     deadline = time.monotonic() + max(0.0, float(timeout))
     while True:
+        if cancel_event is not None and cancel_event.is_set():
+            return False
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return True
         except BlockingIOError:
             if time.monotonic() >= deadline:
                 return False
-            time.sleep(poll)
+            if cancel_event is not None:
+                if cancel_event.wait(poll):
+                    return False
+            else:
+                time.sleep(poll)
         except OSError as exc:
             if exc.errno in (errno.EAGAIN, errno.EACCES):
                 if time.monotonic() >= deadline:
                     return False
-                time.sleep(poll)
+                if cancel_event is not None:
+                    if cancel_event.wait(poll):
+                        return False
+                else:
+                    time.sleep(poll)
                 continue
             raise
 
@@ -140,12 +150,16 @@ def capture_request_pending(max_age=MAX_CAPTURE_REQUEST_AGE):
 
 
 @contextlib.contextmanager
-def camera_capture_slot(timeout=8.0, wait_for_stream=6.0, poll=0.05):
+def camera_capture_slot(timeout=8.0, wait_for_stream=6.0, poll=0.05, cancel_event=None):
     """Reserve exclusive camera access for a still capture.
 
     Yields True when the camera was reserved (caller must release through the
-    context manager) or False when the lease could not be obtained in time.
+    context manager) or False when the lease could not be obtained in time or
+    was cancelled via ``cancel_event``.
     """
+    if cancel_event is not None and cancel_event.is_set():
+        yield False
+        return
     try:
         os.makedirs(robot_ipc.RUNTIME_DIR, exist_ok=True)
         capture_fd = os.open(_path(CAPTURE_LOCK_NAME), os.O_CREAT | os.O_RDWR, 0o600)
@@ -157,7 +171,7 @@ def camera_capture_slot(timeout=8.0, wait_for_stream=6.0, poll=0.05):
     acquired = False
     request_written = False
     try:
-        if not _acquire_flock(capture_fd, timeout=timeout, poll=poll):
+        if not _acquire_flock(capture_fd, timeout=timeout, poll=poll, cancel_event=cancel_event):
             yield False
             return
         _write_capture_request(locked=True)
@@ -165,12 +179,18 @@ def camera_capture_slot(timeout=8.0, wait_for_stream=6.0, poll=0.05):
         device_fd = os.open(_path(DEVICE_LOCK_NAME), os.O_CREAT | os.O_RDWR, 0o600)
         deadline = time.monotonic() + max(0.0, float(wait_for_stream))
         while True:
-            if _acquire_flock(device_fd, timeout=0.0, poll=poll):
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            if _acquire_flock(device_fd, timeout=0.0, poll=poll, cancel_event=cancel_event):
                 acquired = True
                 break
             if time.monotonic() >= deadline:
                 break
-            time.sleep(poll)
+            if cancel_event is not None:
+                if cancel_event.wait(poll):
+                    break
+            else:
+                time.sleep(poll)
         if not acquired:
             yield False
             return

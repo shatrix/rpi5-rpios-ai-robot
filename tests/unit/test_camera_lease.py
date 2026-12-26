@@ -135,3 +135,29 @@ def test_camera_stream_session_stops_when_capture_waits(isolated_runtime, tmp_pa
     finally:
         camera_lease._remove_capture_request()
         session.close()
+
+
+def test_camera_capture_slot_honors_cancel_event_when_blocked(isolated_runtime):
+    lease = camera_lease.CameraStreamLease(timeout=0.5)
+    assert lease.acquire() is True
+    cancel = threading.Event()
+    result = {}
+
+    def _try_capture():
+        with camera_lease.camera_capture_slot(
+            timeout=5.0, wait_for_stream=5.0, cancel_event=cancel
+        ) as ok:
+            result["ok"] = ok
+
+    try:
+        t0 = time.monotonic()
+        t = threading.Thread(target=_try_capture, daemon=True)
+        t.start()
+        time.sleep(0.05)
+        cancel.set()
+        t.join(timeout=1.5)
+        assert not t.is_alive()
+        assert result.get("ok") is False
+        assert time.monotonic() - t0 < 1.0
+    finally:
+        lease.release()

@@ -770,14 +770,17 @@ def _capture_vision_frame(camera_cmd, prefix, chatbot, cancel_event=None):
         '--rotation', '180',
         '--nopreview',
     ])
+    if cancel_event is not None and cancel_event.is_set():
+        return None
     slot_cm = (
-        camera_capture_slot(timeout=6.0, wait_for_stream=4.0)
+        camera_capture_slot(timeout=6.0, wait_for_stream=4.0, cancel_event=cancel_event)
         if camera_capture_slot is not None
         else nullcontext(True)
     )
     with slot_cm as acquired:
         if not acquired:
-            chatbot.log("Camera capture skipped: camera is busy", "WARN")
+            if cancel_event is None or not cancel_event.is_set():
+                chatbot.log("Camera capture skipped: camera is busy", "WARN")
             return None
         return _run_still_capture(args, image_path, chatbot, cancel_event)
 
@@ -871,33 +874,71 @@ def _capture_nav_frame_with_retry(camera_cmd, prefix, chatbot, cancel_event,
     return None
 
 
-def _show_photo_overlay(image_path, chatbot):
-    """Display captured image on the QML overlay"""
+def _prune_camera_dir(camera_dir, keep=20, preserve_path=None):
+    """Keep tmpfs camera directory bounded by deleting oldest JPEGs beyond keep."""
     try:
-        if os.path.islink(_LATEST_PHOTO_LINK) or os.path.exists(_LATEST_PHOTO_LINK):
-            os.remove(_LATEST_PHOTO_LINK)
-        os.symlink(image_path, _LATEST_PHOTO_LINK)
+        preserve_real = os.path.realpath(preserve_path) if preserve_path else None
+        entries = []
+        for name in os.listdir(camera_dir):
+            if not name.lower().endswith((".jpg", ".jpeg")):
+                continue
+            full = os.path.join(camera_dir, name)
+            try:
+                st = os.stat(full)
+                entries.append((st.st_mtime, full))
+            except OSError:
+                continue
+        entries.sort(reverse=True)
+        for _, path in entries[max(1, int(keep)):]:
+            if preserve_real and os.path.realpath(path) == preserve_real:
+                continue
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _show_photo_overlay(image_path, chatbot):
+    """Atomically update latest-photo symlink and trigger QML overlay."""
+    try:
+        tmp_link = f"{_LATEST_PHOTO_LINK}.tmp.{os.getpid()}"
+        if os.path.lexists(tmp_link):
+            os.unlink(tmp_link)
+        os.symlink(image_path, tmp_link)
+        os.replace(tmp_link, _LATEST_PHOTO_LINK)
         with open(_PHOTO_TRIGGER_FILE, "w") as f:
             f.write(f"{time.time()}\n")
+        _prune_camera_dir(_CAMERA_DIR, keep=20, preserve_path=image_path)
     except Exception as e:
         chatbot.log(f"Failed to update photo overlay: {e}", "WARN")
 
 
-def _query_vision_model(chatbot, image_path, prompt):
+def _query_vision_model(chatbot, image_path, prompt, cancel_event=None):
     """
     Query vision model via chatbot.ollama_chat (with think=False, keep_alive, and
     automatic network -> local fallback). Returns uppercase response string, or None on failure.
     """
     messages = [{'role': 'user', 'content': prompt, 'images': [image_path]}]
-    
+
     if hasattr(chatbot, 'ollama_chat'):
         try:
-            response = chatbot.ollama_chat(
-                messages,
-                model_type='vision',
-                temperature=_VISION_QUERY_TEMPERATURE,
-                num_predict=_VISION_QUERY_MAX_TOKENS,
-            )
+            try:
+                response = chatbot.ollama_chat(
+                    messages,
+                    model_type='vision',
+                    temperature=_VISION_QUERY_TEMPERATURE,
+                    num_predict=_VISION_QUERY_MAX_TOKENS,
+                    cancel_event=cancel_event,
+                )
+            except TypeError:
+                response = chatbot.ollama_chat(
+                    messages,
+                    model_type='vision',
+                    temperature=_VISION_QUERY_TEMPERATURE,
+                    num_predict=_VISION_QUERY_MAX_TOKENS,
+                )
             return response['message']['content'].strip().upper()
         except Exception as e:
             chatbot.log(f"Vision model query failed: {e}", "ERROR")
@@ -934,12 +975,21 @@ def _query_vision_model(chatbot, image_path, prompt):
         return None
 
 
-def _query_nav_vision_with_retry(chatbot, image_path, prompt, limit=_VISION_MODEL_ERROR_LIMIT):
+def _query_nav_vision_with_retry(
+    chatbot, image_path, prompt, limit=_VISION_MODEL_ERROR_LIMIT, cancel_event=None
+):
     """Query the VLM for one nav frame, retrying once on backend failure."""
     for attempt in range(max(1, int(limit))):
-        answer = _query_vision_model(chatbot, image_path, prompt)
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        try:
+            answer = _query_vision_model(chatbot, image_path, prompt, cancel_event=cancel_event)
+        except TypeError:
+            answer = _query_vision_model(chatbot, image_path, prompt)
         if answer is not None:
             return answer
+        if cancel_event is not None and cancel_event.is_set():
+            return None
         if attempt + 1 < limit:
             chatbot.log(f"Retrying vision model query ({attempt + 2}/{limit})", "WARN")
     return None
@@ -1044,7 +1094,12 @@ def vision_search_object(question, chatbot, cancel_event=None):
                 f"Is there a {target_object} visible in this image? "
                 "Reply with exactly one token: YES_LEFT, YES_CENTER, YES_RIGHT, or NO."
             )
-            answer = _query_nav_vision_with_retry(chatbot, image_path, prompt)
+            try:
+                answer = _query_nav_vision_with_retry(
+                    chatbot, image_path, prompt, cancel_event=cancel_ev
+                )
+            except TypeError:
+                answer = _query_nav_vision_with_retry(chatbot, image_path, prompt)
             if cancel_ev.is_set():
                 if os.path.exists(image_path):
                     os.remove(image_path)
@@ -1169,7 +1224,12 @@ def vision_come_here(chatbot, cancel_event=None):
                 "YES_LEFT, YES_CENTER, YES_RIGHT, YES_CLOSE, or NO. "
                 "Use YES_CLOSE if the person takes up most of the frame."
             )
-            answer = _query_nav_vision_with_retry(chatbot, image_path, prompt)
+            try:
+                answer = _query_nav_vision_with_retry(
+                    chatbot, image_path, prompt, cancel_event=cancel_ev
+                )
+            except TypeError:
+                answer = _query_nav_vision_with_retry(chatbot, image_path, prompt)
             if os.path.exists(image_path):
                 os.remove(image_path)
             if cancel_ev.is_set():
@@ -1237,7 +1297,7 @@ def vision_come_here(chatbot, cancel_event=None):
                     return "Coming to you cancelled."
                 if forward_result["status"] == "blocked":
                     chatbot.log(f"Come-here stopped on obstacle ({position})", "ERROR")
-                    if position in ('CENTER', 'LEFT', 'RIGHT', 'YES'):
+                    if position == 'CENTER':
                         return _abort("I'm here!")
                     return _abort("There is an obstacle in my way.")
                 if forward_result["status"] in ("error", "timeout"):

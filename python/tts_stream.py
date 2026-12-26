@@ -20,7 +20,10 @@ import time
 from collections import deque
 
 
-_SENTENCE_BOUNDARY = re.compile(r'[.!?]+["\')\]]*(?=\s|$)')
+# Require trailing whitespace in incremental feed() so decimals ("3." + "14")
+# are not split mid-stream; flush() emits the final sentence at end-of-text.
+_SENTENCE_BOUNDARY = re.compile(r'[.!?]+["\')\]]*(?=\s)')
+_ABBREV_RE = re.compile(r'(?:^|\s)(?:Mr|Mrs|Ms|Dr|St|Jr|Sr|vs|etc|e\.g|i\.e)\.$', re.IGNORECASE)
 _CLAUSE_BOUNDARY = re.compile(r'[,;:](?=\s)')
 
 
@@ -38,7 +41,17 @@ class SentenceChunker:
         self._buffer += str(text)
         chunks = []
         while self._buffer:
-            sentence = _SENTENCE_BOUNDARY.search(self._buffer)
+            sentence = None
+            search_pos = 0
+            while search_pos < len(self._buffer):
+                cand = _SENTENCE_BOUNDARY.search(self._buffer, search_pos)
+                if not cand:
+                    break
+                if _ABBREV_RE.search(self._buffer[:cand.end()]):
+                    search_pos = cand.end()
+                    continue
+                sentence = cand
+                break
             if sentence:
                 end = sentence.end()
                 chunk = self._buffer[:end].strip()
@@ -270,14 +283,16 @@ class TTSStreamer:
         ]
         proc = None
         try:
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                start_new_session=True,
-            )
             with self._proc_lock:
+                if self._is_cancelled():
+                    return False
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    start_new_session=True,
+                )
                 self._active_synth = proc
             try:
                 proc.communicate(input=(text + "\n").encode("utf-8"), timeout=self.piper_timeout)
@@ -309,7 +324,8 @@ class TTSStreamer:
                 _terminate_process_group(proc)
 
     def _record_error(self, code):
-        self._errors.append(str(code))
+        with self._cond:
+            self._errors.append(str(code))
         self._log(f"TTS stream error: {code}", "WARN")
         if self._on_error:
             try:
@@ -352,6 +368,10 @@ class TTSStreamer:
         finally:
             self._cleanup_ready_files()
             self._finished.set()
+            # Ensure work_dir is always cleaned up once both synth and play are done,
+            # even if caller wait(timeout) returned early on cancel/timeout.
+            if self._synth_done:
+                shutil.rmtree(self._work_dir, ignore_errors=True)
 
     def _play_wav(self, wav_path):
         cmd = [self.aplay_bin, "-q"]
@@ -361,13 +381,15 @@ class TTSStreamer:
         proc = None
         play_t0 = time.monotonic()
         try:
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
             with self._proc_lock:
+                if self._is_cancelled():
+                    return False
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
                 self._active_play = proc
             if self._first_audio_ms is None:
                 self._first_audio_ms = round((play_t0 - self._started_at) * 1000.0, 2)
@@ -408,6 +430,14 @@ class TTSStreamer:
             self._play_thread.join(timeout=1.0)
             self._cleanup_ready_files()
             shutil.rmtree(self._work_dir, ignore_errors=True)
+        elif self._is_cancelled():
+            # Force-kill any straggling processes and clean up once threads exit
+            self.cancel()
+            self._synth_thread.join(timeout=0.5)
+            self._play_thread.join(timeout=0.5)
+            if not self._synth_thread.is_alive() and not self._play_thread.is_alive():
+                self._cleanup_ready_files()
+                shutil.rmtree(self._work_dir, ignore_errors=True)
         return completed
 
     @property

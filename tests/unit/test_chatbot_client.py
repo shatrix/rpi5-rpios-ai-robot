@@ -3,6 +3,7 @@
 import base64
 import json
 import threading
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -438,3 +439,39 @@ def test_handle_command_power_prep_stops_quietly(chatbot_module, monkeypatch):
     assert bot.explore_active is False
     assert bot.state == chatbot_module.State.WAKE_LISTENING
     assert robot_ipc.read_motion_state()["action"] == "stopped"
+
+
+def test_stop_controls_respects_tts_cooldown_and_reset_cancels_turn(
+    chatbot_module, monkeypatch
+):
+    bot = _make_bot(chatbot_module, monkeypatch)
+    bot.explore_active = True
+    bot.voice_stop_enabled = True
+    bot.clap_stop_enabled = True
+    bot.tts_cooldown_until = time.time() + 5.0
+    bot.clap_detector = MagicMock()
+    bot.clap_detector.process.return_value = True
+
+    class FakeAudio:
+        def tobytes(self):
+            return b"\x00\x00" * 1280
+
+    # Must ignore audio while TTS cooldown is active so robot doesn't self-stop
+    assert bot.process_stop_controls(FakeAudio()) is False
+    assert bot.explore_active is True
+
+    # RESET cancels active turn and CAMERA_CAPTURE queues asynchronously
+    tid = bot._begin_turn("active")
+    cancel_ev = bot._get_turn_cancel_event(tid)
+    assert bot.handle_command("RESET") == "OK"
+    assert cancel_ev.is_set() is True
+
+    captured = threading.Event()
+    monkeypatch.setattr(bot, "capture_camera", lambda: captured.set())
+    bot.set_state(chatbot_module.State.WAKE_LISTENING)
+    assert bot.handle_command("CAMERA_CAPTURE") == "QUEUED"
+    assert captured.wait(2.0)
+
+    # cleanup() is idempotent when called twice
+    bot.cleanup()
+    bot.cleanup()

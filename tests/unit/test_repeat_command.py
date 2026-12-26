@@ -64,6 +64,9 @@ def test_parser_payload_cleaning_bounds_and_preservation():
     req = repeat_command.parse_repeat_command("repeat after me I\u2019m here \u2014 now")
     assert req.payload == "I'm here - now"
 
+    req = repeat_command.parse_repeat_command("repeat after me -5 degrees")
+    assert req.payload == "-5 degrees"
+
     req = repeat_command.parse_repeat_command(
         "repeat after me " + "x" * 30, config={"max_chars": 20}
     )

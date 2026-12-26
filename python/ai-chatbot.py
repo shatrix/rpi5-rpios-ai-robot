@@ -212,7 +212,8 @@ class AIChatBot:
         self.wake_word_enabled = self.config['wake_word'].getboolean('enabled', fallback=False)
         self.wake_word_thread = None
         self.wake_word_running = False
-        self.wake_word_paused = False  # Pause wake word during TTS only
+        self._wake_pause_lock = threading.Lock()
+        self._wake_pause_count = 0
         self._wake_debug_counter = 0   # For debug logging
         
         # Audio buffer for PyAudio recording (unified for wake word + K1)
@@ -221,8 +222,9 @@ class AIChatBot:
         self.recording_duration = 5.0  # Default fallback (if VAD disabled)
         self.is_recording = False
         
-        # RELIABILITY FIX: Thread-safe recording state management
-        self.recording_lock = threading.Lock()  # Mutex for recording state changes
+        # Thread-safe recording & ring-buffer state management
+        self.recording_lock = threading.RLock()  # Reentrant guard for short atomic flag updates
+        self._ring_lock = threading.Lock()       # Guards ring_buffer across wake loop & K1 thread
         self.recording_source = None  # 'wake_word' or 'k1_button' - tracks who started recording
         
         # Ring buffer for pre-speech audio (captures audio BEFORE wake word)
@@ -230,6 +232,7 @@ class AIChatBot:
         
         # Silero VAD for end-of-speech detection (replaces webrtcvad)
         self.silero_vad = None
+        self._vad_remainder = b""
         self.vad_trigger_count = 0
         self.vad_trigger_level = int(self.config['wake_word'].get('vad_trigger_level', 2))
         self.last_speech_time = None
@@ -355,11 +358,16 @@ class AIChatBot:
 
         # Turn/latency telemetry state (Phase 0: additive, feature-flagged)
         self._turn_lock = threading.Lock()
+        self._turn_seq = 0
         self.current_turn_id = None
         self._turn_active = False
         self._turn_start_mono = None
         self._listen_start_mono = None
         self._turn_cancel_event = threading.Event()
+        self._active_llm_resp = None
+        self._active_llm_lock = threading.Lock()
+        self._cleanup_lock = threading.Lock()
+        self._cleaned_up = False
         self._last_recording_source = None
         self._last_speech_mono = None
         self.metrics = None
@@ -477,6 +485,32 @@ class AIChatBot:
             except Exception:
                 pass
 
+    @property
+    def wake_word_paused(self):
+        with self._wake_pause_lock:
+            return self._wake_pause_count > 0
+
+    @wake_word_paused.setter
+    def wake_word_paused(self, value):
+        with self._wake_pause_lock:
+            self._wake_pause_count = 1 if value else 0
+
+    def _pause_wake_word(self):
+        with self._wake_pause_lock:
+            self._wake_pause_count += 1
+
+    def _resume_wake_word(self):
+        with self._wake_pause_lock:
+            self._wake_pause_count = max(0, self._wake_pause_count - 1)
+
+    @staticmethod
+    def _decimate_to_int16(audio_48k, factor=3):
+        """Filtered 48kHz -> 16kHz decimation with safe int16 clipping (no wraparound)."""
+        decimated = decimate(audio_48k, factor)
+        if hasattr(np, "clip") and hasattr(np, "rint"):
+            return np.clip(np.rint(decimated), -32768, 32767).astype(np.int16)
+        return decimated.astype(np.int16) if hasattr(decimated, "astype") else decimated
+
     def _begin_turn(self, source="utterance", **context):
         """Start a new telemetry turn and create a fresh cancellation event."""
         self._cancel_follow_up_timer()
@@ -488,6 +522,9 @@ class AIChatBot:
         metrics = getattr(self, 'metrics', None)
         turn_id = metrics.new_turn_id(source) if metrics is not None else None
         with self._turn_lock:
+            if not turn_id:
+                self._turn_seq += 1
+                turn_id = f"{source}-{self._turn_seq}"
             self.current_turn_id = turn_id
             self._turn_active = True
             self._turn_start_mono = time.monotonic()
@@ -556,6 +593,14 @@ class AIChatBot:
             was_active = self._turn_active
         if cancel_event is not None:
             cancel_event.set()
+        with self._active_llm_lock:
+            active_resp = self._active_llm_resp
+            self._active_llm_resp = None
+        if active_resp is not None:
+            try:
+                active_resp.close()
+            except Exception:
+                pass
         self._cancel_follow_up_timer()
         if self.filler_player is not None:
             try:
@@ -832,8 +877,14 @@ class AIChatBot:
                 "timestamp": time.time()
             }
             
-            # Write to shared log file (same as button service)
-            with open(DISPLAY_LOG, 'a') as f:
+            # Write to shared log file (bounded to 64KB in tmpfs)
+            mode = 'a'
+            try:
+                if os.path.exists(DISPLAY_LOG) and os.path.getsize(DISPLAY_LOG) >= 65536:
+                    mode = 'w'
+            except OSError:
+                pass
+            with open(DISPLAY_LOG, mode) as f:
                 f.write(f"CHAT_STATUS:{json.dumps(display_msg)}\n")
                 
         except Exception as e:
@@ -884,14 +935,23 @@ class AIChatBot:
         except Exception as e:
             self.log(f"Failed to update Q&A display: {e}", "ERROR")
     
-    def _return_to_idle_state(self):
+    def _return_to_idle_state(self, turn_id=None):
         """Return to WAKE_LISTENING when wake word is enabled, otherwise IDLE."""
+        if turn_id is not None and not self._turn_is_current(turn_id):
+            return
         self._cancel_follow_up_timer()
-        self._end_turn("idle")
+        self._end_turn("idle", turn_id=turn_id)
         if self.wake_word_enabled:
             self.set_state(State.WAKE_LISTENING)
         else:
             self.set_state(State.IDLE)
+
+    def _safe_return_to_idle(self, turn_id=None):
+        """Call _return_to_idle_state(turn_id) while tolerating 0-arg test doubles."""
+        try:
+            self._return_to_idle_state(turn_id=turn_id)
+        except TypeError:
+            self._return_to_idle_state()
 
     def _get_speaker_device(self):
         if self._speaker_device_cache:
@@ -972,7 +1032,7 @@ class AIChatBot:
         errors = streamer.errors
         was_cancelled = cancelled or cancel_event.is_set() or streamer.was_cancelled
         self._clear_tts_streamer(streamer)
-        self.wake_word_paused = False
+        self._resume_wake_word()
 
         if timed_out:
             self.log("TTS stream timeout", "ERROR")
@@ -1063,34 +1123,39 @@ class AIChatBot:
                 self._metric_event("follow_up_skipped", reason="not_idle")
                 return False
             self._begin_turn("follow_up")
-            self.set_state(State.FOLLOW_UP)
-            self.update_qa_display(listening=True)
-            self.update_display("follow_up", "Listening...")
-            if SILERO_VAD_AVAILABLE:
-                try:
-                    self.silero_vad = SileroVoiceActivityDetector()
-                except Exception as e:
-                    self.log(f"Failed to init Silero VAD for follow-up: {e}", "WARN")
-                    self.silero_vad = None
-            else:
-                self.silero_vad = None
+            self.recording_source = 'follow_up'
+            self._last_recording_source = 'follow_up'
+            self.is_recording = True
+        # Perform state/display/VAD initialization outside recording_lock
+        self.set_state(State.FOLLOW_UP)
+        self.update_qa_display(listening=True)
+        self.update_display("follow_up", "Listening...")
+        vad_instance = None
+        if SILERO_VAD_AVAILABLE:
+            try:
+                vad_instance = SileroVoiceActivityDetector()
+            except Exception as e:
+                self.log(f"Failed to init Silero VAD for follow-up: {e}", "WARN")
+        with self._ring_lock:
+            self.ring_buffer.clear()
+        with self.recording_lock:
+            if self.recording_source != 'follow_up' or not self.is_recording:
+                return False
+            self.silero_vad = vad_instance
+            self._vad_remainder = b""
             self.vad_trigger_count = 0
             self.last_speech_time = time.time()
             self._last_speech_mono = None
             self.speech_started = False
             self.wake_detected_time = time.time()
-            self.ring_buffer.clear()
             self.audio_buffer = []
             self.recording_start_time = time.time()
             self._listen_start_mono = time.monotonic()
-            self.is_recording = True
-            self.recording_source = 'follow_up'
-            self._last_recording_source = 'follow_up'
             self.recording_duration = float(self.config['wake_word'].get('max_recording_time', 10))
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             self.current_audio_file = os.path.join(RECORDINGS_DIR, f"recording_{timestamp}.wav")
-            self._metric_event("follow_up_started", timeout_s=self.follow_up_timeout)
-            self.log(f"Follow-up listening window ({self.follow_up_timeout:.1f}s, no wake word)")
+        self._metric_event("follow_up_started", timeout_s=self.follow_up_timeout)
+        self.log(f"Follow-up listening window ({self.follow_up_timeout:.1f}s, no wake word)")
         return True
 
     def _is_exit_phrase(self, text):
@@ -1163,7 +1228,7 @@ class AIChatBot:
 
     def _on_filler_play_start(self, phrase):
         """Pause wake word detection while a cached filler clip plays."""
-        self.wake_word_paused = True
+        self._pause_wake_word()
         self.log(f"Playing filler: {phrase}", "DEBUG")
         self._metric_event("filler_started", phrase_chars=len(phrase or ""))
         self.update_display("thinking_filler", phrase)
@@ -1171,7 +1236,7 @@ class AIChatBot:
     def _on_filler_play_end(self, phrase):
         """Apply post-playback cooldown and restore thinking status if still waiting."""
         self.tts_cooldown_until = time.time() + 1.5
-        self.wake_word_paused = False
+        self._resume_wake_word()
         self._metric_event("filler_finished", phrase_chars=len(phrase or ""))
         if self.state == State.ANSWERING:
             self.update_display("answering", "Thinking...")
@@ -1212,7 +1277,11 @@ class AIChatBot:
     
     def start_recording(self):
         """Start audio recording (K1 button triggered)"""
-        # RELIABILITY FIX: Thread-safe recording with K1 priority
+        # Thread-safe recording with K1 priority (keep recording_lock short; no display I/O inside)
+        pre_roll_chunks = max(0, int(round(self.pre_roll_seconds * 48000.0 / 3840.0)))
+        with self._ring_lock:
+            pre_roll_data = list(self.ring_buffer)[-pre_roll_chunks:] if pre_roll_chunks else []
+
         with self.recording_lock:
             # K1 button takes priority - if wake word started recording, take over
             if self.is_recording:
@@ -1229,65 +1298,60 @@ class AIChatBot:
                     )
             else:
                 self._begin_turn("k1_button")
-            
-            self.set_state(State.LISTENING)
-            
-            # Show listening indicator on display
-            self.update_qa_display(listening=True)
-            self.update_display(State.LISTENING.value, "Listening...")
-            
-            # CRITICAL FIX: Disable VAD for K1 button - recording stops on button RELEASE only
-            # This prevents stale VAD state from triggering early stop
+
+            # Disable VAD for K1 button - recording stops on button RELEASE only
             self.silero_vad = None
+            self._vad_remainder = b""
             self.vad_trigger_count = 0
             self.last_speech_time = None
             self._last_speech_mono = None
             self.speech_started = False
             self.wake_detected_time = None
-            
-            # Prepend a short pre-roll from the ring buffer so button-press speech
-            # does not lose its first syllable.
-            pre_roll_chunks = max(0, int(round(self.pre_roll_seconds * 48000.0 / 3840.0)))
-            self.audio_buffer = list(self.ring_buffer)[-pre_roll_chunks:] if pre_roll_chunks else []
+
+            self.audio_buffer = pre_roll_data
             self.recording_start_time = time.time()
             self._listen_start_mono = time.monotonic()
             self.is_recording = True
             self.recording_source = 'k1_button'  # Track source for priority handling
             self._last_recording_source = 'k1_button'
             self.recording_duration = 10.0  # K1 button: record for 10 seconds max or until button release
-            
-            # Generate unique filename
+
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             self.current_audio_file = os.path.join(RECORDINGS_DIR, f"recording_{timestamp}.wav")
-            
-            self.log(f"Started recording (K1 button, no VAD - waits for release)")
-            self._metric_event(
-                "recording_started",
-                source="k1_button",
-                vad_enabled=False,
-                max_recording_s=self.recording_duration,
-                pre_roll_chunks=len(self.audio_buffer),
-            )
-    
+            pre_roll_count = len(self.audio_buffer)
+
+        self.set_state(State.LISTENING)
+        self.update_qa_display(listening=True)
+        self.update_display(State.LISTENING.value, "Listening...")
+        self.log("Started recording (K1 button, no VAD - waits for release)")
+        self._metric_event(
+            "recording_started",
+            source="k1_button",
+            vad_enabled=False,
+            max_recording_s=self.recording_duration,
+            pre_roll_chunks=pre_roll_count,
+        )
+
     def stop_recording(self):
         """Stop audio recording and save buffer to WAV file"""
-        # RELIABILITY FIX: Thread-safe recording state check
+        # Thread-safe recording state check
         with self.recording_lock:
             if not self.is_recording:
                 self.log("Stop recording called but not currently recording")
                 return
-            
+
             # Clear recording flags atomically FIRST to prevent race conditions
             self.is_recording = False
             recording_source = self.recording_source  # Save for logging
             self.recording_source = None
-            
-            # CRITICAL FIX: Reset VAD state to prevent stale values in next session
+
+            # Reset VAD state to prevent stale values in next session
             self.silero_vad = None
+            self._vad_remainder = b""
             self.vad_trigger_count = 0
             self.last_speech_time = None
             self.speech_started = False
-            
+
             # Copy buffer and audio path so we can process outside lock
             audio_data = list(self.audio_buffer)
             audio_file = self.current_audio_file
@@ -1295,41 +1359,47 @@ class AIChatBot:
             self._last_recording_source = recording_source
             listen_start = getattr(self, '_listen_start_mono', None)
             self._listen_start_mono = None
-        
+
+        with self._turn_lock:
+            turn_id = self.current_turn_id if self._turn_active else None
+        if turn_id is None:
+            turn_id = self._ensure_turn(recording_source or "recording")
+
         # Processing happens outside the lock to avoid blocking other threads
         self.log(f"Stopped recording (was: {recording_source})")
         listen_duration_ms = round((time.monotonic() - listen_start) * 1000.0, 2) if listen_start else None
         self._metric_event(
             "recording_stopped",
+            turn_id=turn_id,
             source=recording_source,
             listen_duration_ms=listen_duration_ms,
             audio_chunks=len(audio_data),
         )
-        
+
         # DEFENSIVE FIX: Use try/finally to ensure cleanup always happens
         try:
             # Check if we have any audio data
             if not audio_data or len(audio_data) == 0:
                 self.log("No audio data recorded", "WARN")
-                self._metric_event("recording_discarded", reason="no_audio")
-                self._end_turn("no_audio")
+                self._metric_event("recording_discarded", turn_id=turn_id, reason="no_audio")
+                self._end_turn("no_audio", turn_id=turn_id)
                 self.update_qa_display(clear=True)  # Clear listening indicator
                 if self.wake_word_enabled:
                     self.set_state(State.WAKE_LISTENING)
                 else:
                     self.set_state(State.IDLE)
                 return
-            
+
             # Save buffered audio to WAV file using captured local path
             try:
                 self.save_audio_buffer_to_wav(audio_data=audio_data, audio_file=audio_file)
-                
+
                 # Check file size
                 file_size = os.path.getsize(audio_file)
                 if file_size < 1000:  # Less than 1KB
                     self.log(f"Recording too small ({file_size} bytes), no usable audio", "WARN")
-                    self._metric_event("recording_discarded", reason="too_small", file_bytes=file_size)
-                    self._end_turn("too_short")
+                    self._metric_event("recording_discarded", turn_id=turn_id, reason="too_small", file_bytes=file_size)
+                    self._end_turn("too_short", turn_id=turn_id)
                     os.remove(audio_file)
                     self.update_qa_display(clear=True)  # Clear listening indicator
                     if self.wake_word_enabled:
@@ -1337,45 +1407,54 @@ class AIChatBot:
                     else:
                         self.set_state(State.IDLE)
                     return
-                
+
+                if not self._turn_is_current(turn_id):
+                    if audio_file and os.path.exists(audio_file):
+                        os.remove(audio_file)
+                    return
+
                 # Hand off transcription + LLM + TTS to a background worker so the
                 # PyAudio wake-word capture loop keeps draining audio cleanly.
                 self.set_state(State.TRANSCRIBING)
-                self._start_post_recording_worker(audio_file)
-                
+                self._start_post_recording_worker(audio_file, turn_id=turn_id)
+
             except Exception as e:
                 self.log(f"Error saving/transcribing audio: {e}", "ERROR")
-                self._metric_event("recording_failed", error_type=type(e).__name__)
-                self._end_turn("audio_error")
+                self._metric_event("recording_failed", turn_id=turn_id, error_type=type(e).__name__)
+                self._end_turn("audio_error", turn_id=turn_id)
                 self.update_qa_display(clear=True)  # Clear listening indicator
                 if self.wake_word_enabled:
                     self.set_state(State.WAKE_LISTENING)
                 else:
                     self.set_state(State.IDLE)
-        
+
         finally:
-            # DEFENSIVE FIX: Always ensure display is clean
-            # This runs even if there were exceptions above
-            # Double-check that listening indicator is cleared (defensive)
             try:
-                # Only clear if we're not already in TRANSCRIBING state (which means transcribe succeeded)
                 if self.state != State.TRANSCRIBING:
                     self.update_qa_display(clear=True)
                     self.log("Ensured listening indicator cleared in finally block", "DEBUG")
             except Exception as e:
                 self.log(f"Failed to clear indicator in finally block: {e}", "WARN")
                 self.set_state(State.IDLE)
-    
-    def _start_post_recording_worker(self, audio_file):
+
+    def _start_post_recording_worker(self, audio_file, turn_id=None):
         """Run transcribe -> route -> LLM -> TTS off the PyAudio capture thread."""
         def _worker():
             with self._processing_lock:
                 try:
-                    self.transcribe_audio(audio_file=audio_file)
+                    if turn_id is not None and not self._turn_is_current(turn_id):
+                        if audio_file and os.path.exists(audio_file):
+                            os.remove(audio_file)
+                        return
+                    try:
+                        self.transcribe_audio(audio_file=audio_file, turn_id=turn_id)
+                    except TypeError:
+                        self.transcribe_audio(audio_file=audio_file)
                 except Exception as e:
                     self.log(f"Post-recording worker error: {e}", "ERROR")
-                    self.trigger_display_event("confused")
-                    self._return_to_idle_state()
+                    if turn_id is None or self._turn_is_current(turn_id):
+                        self.trigger_display_event("confused")
+                        self._safe_return_to_idle(turn_id=turn_id)
 
         worker = threading.Thread(target=_worker, daemon=True, name="PostRecordingWorker")
         self._processing_thread = worker
@@ -1391,34 +1470,40 @@ class AIChatBot:
         # Concatenate all audio chunks
         audio_48k_bytes = b''.join(audio_data)
         audio_48k = np.frombuffer(audio_48k_bytes, dtype=np.int16)
-        
-        # Decimate from 48kHz to 16kHz (factor of 3)
-        audio_16k = decimate(audio_48k, 3)
-        
+
+        # Decimate from 48kHz to 16kHz (factor of 3) with safe int16 clipping
+        audio_16k = self._decimate_to_int16(audio_48k, 3)
+
         # Save to WAV file
         with wave.open(audio_file, 'wb') as wf:
             wf.setnchannels(1)  # Mono
             wf.setsampwidth(2)  # 16-bit
             wf.setframerate(16000)  # 16kHz
-            wf.writeframes(audio_16k.astype(np.int16).tobytes())
-        
+            wf.writeframes(audio_16k.tobytes())
+
         self.log(f"Saved {len(audio_48k)/48000:.1f}s of audio to {audio_file}")
-    
-    def transcribe_audio(self, audio_file=None):
-        """Transcribe audio with VOSK using a captured local file path."""
+
+    def transcribe_audio(self, audio_file=None, turn_id=None):
+        """Transcribe audio with VOSK using a captured local file path and turn_id guard."""
         target_audio_file = audio_file or self.current_audio_file
-        self._ensure_turn("transcription")
+        if turn_id is None:
+            turn_id = self._ensure_turn("transcription")
+        elif not self._turn_is_current(turn_id):
+            if target_audio_file and os.path.exists(target_audio_file):
+                os.remove(target_audio_file)
+            return
+        cancel_event = self._get_turn_cancel_event(turn_id)
         transcribe_t0 = time.monotonic()
-        self._metric_event("transcription_started")
+        self._metric_event("transcription_started", turn_id=turn_id)
         self.set_state(State.TRANSCRIBING)
         self.update_display("transcribing", "🔄 Transcribing...")
-        
+
         try:
             if not target_audio_file:
                 self.log("No audio file provided for transcription", "ERROR")
-                self._metric_event("transcription_failed", error_type="missing_file")
-                self._end_turn("transcription_error")
-                self._return_to_idle_state()
+                self._metric_event("transcription_failed", turn_id=turn_id, error_type="missing_file")
+                self._end_turn("transcription_error", turn_id=turn_id)
+                self._safe_return_to_idle(turn_id=turn_id)
                 return
 
             # Open audio file
@@ -1426,31 +1511,40 @@ class AIChatBot:
                 # Check format
                 if wf.getnchannels() != 1 or wf.getsampwidth() != 2:
                     self.log("Audio format must be mono PCM WAV", "ERROR")
-                    self._metric_event("transcription_failed", error_type="bad_audio_format")
-                    self._end_turn("transcription_error")
-                    self._return_to_idle_state()
+                    self._metric_event("transcription_failed", turn_id=turn_id, error_type="bad_audio_format")
+                    self._end_turn("transcription_error", turn_id=turn_id)
+                    self._safe_return_to_idle(turn_id=turn_id)
                     return
 
                 # Create recognizer
                 rec = KaldiRecognizer(self.vosk_model, wf.getframerate())
                 rec.SetWords(True)
 
-                # Process audio
+                # Process audio (bail promptly if a newer turn interrupted)
                 while True:
+                    if cancel_event.is_set() or not self._turn_is_current(turn_id):
+                        return
                     data = wf.readframes(4000)
                     if len(data) == 0:
                         break
                     rec.AcceptWaveform(data)
 
+            if cancel_event.is_set() or not self._turn_is_current(turn_id):
+                return
+
             # Get final result
             result = json.loads(rec.FinalResult())
             transcribed_text = result.get("text", "").strip()
             transcribe_ms = round((time.monotonic() - transcribe_t0) * 1000.0, 2)
-            
+
+            if cancel_event.is_set() or not self._turn_is_current(turn_id):
+                return
+
             if transcribed_text:
                 self.log(f"Transcribed: {transcribed_text}")
                 self._metric_event(
                     "transcription_completed",
+                    turn_id=turn_id,
                     latency_ms=transcribe_ms,
                     text=transcribed_text,
                     text_chars=len(transcribed_text),
@@ -1458,7 +1552,7 @@ class AIChatBot:
                 )
                 if self._is_exit_phrase(transcribed_text):
                     self.log("Follow-up exit phrase detected")
-                    self._metric_event("follow_up_exit", text=transcribed_text)
+                    self._metric_event("follow_up_exit", turn_id=turn_id, text=transcribed_text)
                     self._cancel_follow_up_timer()
                     self.update_qa_display(clear=True)
                     if self.wake_word_enabled:
@@ -1468,11 +1562,14 @@ class AIChatBot:
                     self.speak_answer("Okay.", allow_follow_up=False)
                     return
                 self.update_display("transcribing", transcribed_text)
-                self.answer_question(transcribed_text)
+                try:
+                    self.answer_question(transcribed_text, turn_id=turn_id)
+                except TypeError:
+                    self.answer_question(transcribed_text)
             else:
                 self.log("No speech detected", "WARN")
-                self._metric_event("transcription_empty", latency_ms=transcribe_ms)
-                self._end_turn("no_speech")
+                self._metric_event("transcription_empty", turn_id=turn_id, latency_ms=transcribe_ms)
+                self._end_turn("no_speech", turn_id=turn_id)
                 self.trigger_display_event("confused")
                 self.update_qa_display(clear=True)  # FIX: Clear listening indicator
                 # Return to wake listening if enabled, otherwise IDLE
@@ -1483,17 +1580,19 @@ class AIChatBot:
                     self.set_state(State.WAKE_LISTENING)
                 else:
                     self.set_state(State.IDLE)
-                
+
         except Exception as e:
             self.log(f"Transcription failed: {e}", "ERROR")
             self._metric_event(
                 "transcription_failed",
+                turn_id=turn_id,
                 latency_ms=round((time.monotonic() - transcribe_t0) * 1000.0, 2),
                 error_type=type(e).__name__,
             )
-            self._end_turn("transcription_error")
-            self.update_qa_display(clear=True)  # FIX: Clear listening indicator
-            self._return_to_idle_state()
+            if self._turn_is_current(turn_id):
+                self._end_turn("transcription_error", turn_id=turn_id)
+                self.update_qa_display(clear=True)  # FIX: Clear listening indicator
+                self._safe_return_to_idle(turn_id=turn_id)
         finally:
             # Clean up only the captured audio file (never a newer recording's path)
             if target_audio_file and os.path.exists(target_audio_file):
@@ -1651,17 +1750,24 @@ class AIChatBot:
         resp = self._http_session.post(
             url, json=payload, timeout=(5.0, self.llamacpp_timeout), stream=True
         )
+        with self._active_llm_lock:
+            self._active_llm_resp = resp
         try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise TurnCancelled()
             resp.raise_for_status()
             content_parts = []
             timings = {}
             usage = {}
-            for raw_line in resp.iter_lines(decode_unicode=True):
+            for raw_line in resp.iter_lines(decode_unicode=False):
                 if cancel_event is not None and cancel_event.is_set():
                     raise TurnCancelled()
                 if not raw_line:
                     continue
-                line = raw_line.strip()
+                if isinstance(raw_line, bytes):
+                    line = raw_line.decode('utf-8', errors='replace').strip()
+                else:
+                    line = str(raw_line).strip()
                 if not line.startswith('data:'):
                     continue
                 data_str = line[5:].strip()
@@ -1691,7 +1797,14 @@ class AIChatBot:
                 'timings': timings,
                 'usage': usage,
             }
+        except (OSError, Exception):
+            if cancel_event is not None and cancel_event.is_set():
+                raise TurnCancelled() from None
+            raise
         finally:
+            with self._active_llm_lock:
+                if self._active_llm_resp is resp:
+                    self._active_llm_resp = None
             try:
                 resp.close()
             except Exception:
@@ -1830,7 +1943,7 @@ class AIChatBot:
         streamer = self._create_tts_streamer(turn_id, cancel_event)
         if streamer is None:
             return False
-        self.wake_word_paused = True
+        self._pause_wake_word()
         self.log("Streaming LLM response into sentence-chunked TTS")
         chunker = SentenceChunker(
             min_clause_chars=24 if self.streaming_clause_split else 100000,
@@ -1868,83 +1981,90 @@ class AIChatBot:
             for chunk in chunker.feed(delta):
                 enqueue_chunk(chunk)
 
-        try:
-            self.ollama_chat(
-                chat_messages,
-                model_type='text',
-                num_predict=max_tokens,
-                stream_callback=on_delta,
-                cancel_event=cancel_event,
-            )
-            if cancel_event.is_set() or not self._turn_is_current(turn_id):
+        with self.tts_lock:
+            try:
+                self.ollama_chat(
+                    chat_messages,
+                    model_type='text',
+                    num_predict=max_tokens,
+                    stream_callback=on_delta,
+                    cancel_event=cancel_event,
+                )
+                if cancel_event.is_set() or not self._turn_is_current(turn_id):
+                    streamer.cancel()
+                    streamer.wait(2.0)
+                    spoken = streamer.spoken_text()
+                    self._clear_tts_streamer(streamer)
+                    self._resume_wake_word()
+                    if spoken:
+                        self.conversation_history.append({"role": "assistant", "content": spoken})
+                    self._metric_event(
+                        "answer_interrupted", turn_id=turn_id, spoken_chars=len(spoken)
+                    )
+                    return True
+                for chunk in chunker.flush():
+                    enqueue_chunk(chunk)
+                answer = self._sanitize_spoken_text("".join(full_parts))
+                if not answer:
+                    streamer.finish()
+                    streamer.wait(1.0)
+                    self._clear_tts_streamer(streamer)
+                    self._resume_wake_word()
+                    self.log("No valid answer generated (stream empty)", "WARN")
+                    self._metric_event("answer_empty", turn_id=turn_id)
+                    self._safe_return_to_idle(turn_id=turn_id)
+                    return True
+                if not tts_started:
+                    # Complete response without sentence punctuation fallback
+                    enqueue_chunk(answer)
+                streamer.finish()
+                self.update_qa_display(question=self.current_question, answer=answer)
+                self.update_display("speaking", answer)
+                self._metric_event(
+                    "answer_generated",
+                    turn_id=turn_id,
+                    latency_ms=round((time.monotonic() - answer_t0) * 1000.0, 2),
+                    answer_chars=len(answer),
+                    streaming=True,
+                    first_delta_ms=first_delta_ms,
+                )
+                spoken, cancelled, timed_out = self._finish_tts_stream(
+                    streamer, turn_id, cancel_event, tts_t0 or time.monotonic(),
+                    allow_follow_up=True,
+                )
+                if cancelled:
+                    if spoken:
+                        self.conversation_history.append({"role": "assistant", "content": spoken})
+                    self._metric_event(
+                        "answer_interrupted", turn_id=turn_id, spoken_chars=len(spoken)
+                    )
+                    return True
+                if timed_out:
+                    if spoken:
+                        self.conversation_history.append({"role": "assistant", "content": spoken})
+                    return True
+                self.conversation_history.append({"role": "assistant", "content": spoken or answer})
+                self.log(f"Answer: {answer}")
+                return True
+            except TurnCancelled:
                 streamer.cancel()
                 streamer.wait(2.0)
                 spoken = streamer.spoken_text()
                 self._clear_tts_streamer(streamer)
-                self.wake_word_paused = False
+                self._resume_wake_word()
                 if spoken:
                     self.conversation_history.append({"role": "assistant", "content": spoken})
                 self._metric_event(
                     "answer_interrupted", turn_id=turn_id, spoken_chars=len(spoken)
                 )
+                self.log("Streaming LLM response cancelled")
                 return True
-            for chunk in chunker.flush():
-                enqueue_chunk(chunk)
-            answer = self._sanitize_spoken_text("".join(full_parts))
-            if not answer:
-                streamer.finish()
+            except Exception:
+                streamer.cancel()
                 streamer.wait(1.0)
                 self._clear_tts_streamer(streamer)
-                self.wake_word_paused = False
-                self.log("No valid answer generated (stream empty)", "WARN")
-                self._metric_event("answer_empty", turn_id=turn_id)
-                self._return_to_idle_state()
-                return True
-            if not tts_started:
-                # Complete response without sentence punctuation fallback
-                enqueue_chunk(answer)
-            streamer.finish()
-            self.update_qa_display(question=self.current_question, answer=answer)
-            self.update_display("speaking", answer)
-            self._metric_event(
-                "answer_generated",
-                turn_id=turn_id,
-                latency_ms=round((time.monotonic() - answer_t0) * 1000.0, 2),
-                answer_chars=len(answer),
-                streaming=True,
-                first_delta_ms=first_delta_ms,
-            )
-            spoken, cancelled, timed_out = self._finish_tts_stream(
-                streamer, turn_id, cancel_event, tts_t0 or time.monotonic(),
-                allow_follow_up=True,
-            )
-            if cancelled:
-                if spoken:
-                    self.conversation_history.append({"role": "assistant", "content": spoken})
-                self._metric_event(
-                    "answer_interrupted", turn_id=turn_id, spoken_chars=len(spoken)
-                )
-                return True
-            if timed_out:
-                if spoken:
-                    self.conversation_history.append({"role": "assistant", "content": spoken})
-                return True
-            self.conversation_history.append({"role": "assistant", "content": spoken or answer})
-            self.log(f"Answer: {answer}")
-            return True
-        except TurnCancelled:
-            streamer.cancel()
-            streamer.wait(2.0)
-            self._clear_tts_streamer(streamer)
-            self.wake_word_paused = False
-            self.log("Streaming LLM response cancelled")
-            return True
-        except Exception:
-            streamer.cancel()
-            streamer.wait(1.0)
-            self._clear_tts_streamer(streamer)
-            self.wake_word_paused = False
-            raise
+                self._resume_wake_word()
+                raise
 
     def _handle_repeat_command(self, question, turn_id, cancel_event, answer_t0, command_category):
         """Handle a deterministic repeat-after-me command without an LLM."""
@@ -2369,12 +2489,17 @@ class AIChatBot:
         self.log("Pending shutdown cleared by unrelated query")
         return False
 
-    def answer_question(self, question):
+    def answer_question(self, question, turn_id=None):
         """Get answer from LLM with tool calling support"""
-        turn_id = self._ensure_turn("question")
+        if turn_id is None:
+            turn_id = self._ensure_turn("question")
+        elif not self._turn_is_current(turn_id):
+            return
         cancel_event = self._get_turn_cancel_event(turn_id)
+        if cancel_event.is_set() or not self._turn_is_current(turn_id):
+            return
         answer_t0 = time.monotonic()
-        self._metric_event("routing_started", question_chars=len(question or ""))
+        self._metric_event("routing_started", turn_id=turn_id, question_chars=len(question or ""))
         self.set_state(State.ANSWERING)
         self.update_display("answering", "🤔 Thinking...")
         
@@ -2713,7 +2838,7 @@ class AIChatBot:
                         self.update_qa_display(question=self.current_question, answer=combined_result)
                         self.speak_answer(combined_result)
                     else:
-                        self._return_to_idle_state()
+                        self._safe_return_to_idle(turn_id=turn_id)
                 else:
                     # AI couldn't parse the command - fallback to best guess
                     self.log("AI couldn't parse command, asking for clarification", "WARN")
@@ -2789,8 +2914,9 @@ class AIChatBot:
             )
             import traceback
             self.log(traceback.format_exc(), "ERROR")
-            self.trigger_display_event("confused")
-            self._return_to_idle_state()
+            if self._turn_is_current(turn_id):
+                self.trigger_display_event("confused")
+                self._safe_return_to_idle(turn_id=turn_id)
 
     
     def speak_notification(self, text):
@@ -2799,8 +2925,8 @@ class AIChatBot:
             self.filler_player.stop_all()
         with self.tts_lock:
             tts_t0 = time.monotonic()
+            self._pause_wake_word()
             try:
-                self.wake_word_paused = True
                 subprocess.run(['speak', text], timeout=30)
                 self.tts_cooldown_until = time.time() + 1.5
                 self._metric_event(
@@ -2816,7 +2942,7 @@ class AIChatBot:
                     error_type=type(e).__name__,
                 )
             finally:
-                self.wake_word_paused = False
+                self._resume_wake_word()
 
     def cancel_vision_navigation(self, wait=False):
         """Cancel any active background vision navigation task"""
@@ -2870,10 +2996,10 @@ class AIChatBot:
             return False
         self._stop_listener_cooldown_until = now + self.stop_listener_cooldown
         self.log(f"STOP CONTROL triggered: {reason}")
-        self._emergency_stop(reason)
+        self._emergency_stop(reason, async_speak=True)
         return True
 
-    def _emergency_stop(self, reason=""):
+    def _emergency_stop(self, reason="", async_speak=False):
         """Stop motors immediately, cancel explore/vision mode, and clear motion state."""
         self.log(f"Emergency stop: {reason}" if reason else "Emergency stop")
         try:
@@ -2909,12 +3035,22 @@ class AIChatBot:
         except Exception:
             pass
         self._reset_stop_listener()
-        try:
-            self.speak_notification("Stopped." if stop_ok else "Stop failed.")
-        except Exception as e:
-            self.log(f"Emergency stop announcement failed: {e}", "WARN")
+        msg = "Stopped." if stop_ok else "Stop failed."
+        if async_speak:
+            def _speak_stop():
+                try:
+                    self.speak_notification(msg)
+                except Exception as e:
+                    self.log(f"Emergency stop announcement failed: {e}", "WARN")
+
+            threading.Thread(target=_speak_stop, daemon=True, name="StopControlAnnounce").start()
+        else:
+            try:
+                self.speak_notification(msg)
+            except Exception as e:
+                self.log(f"Emergency stop announcement failed: {e}", "WARN")
         if not self.is_recording and self.state not in (State.WAKE_LISTENING, State.IDLE):
-            self._return_to_idle_state()
+            self._safe_return_to_idle()
         return "STOPPED"
 
     def process_stop_controls(self, audio_16k):
@@ -2926,6 +3062,7 @@ class AIChatBot:
             self.is_motion_active()
             and not self.wake_word_paused
             and not self.is_recording
+            and now >= self.tts_cooldown_until
             and now >= self._stop_listener_cooldown_until
         )
         if not should_run:
@@ -3026,6 +3163,12 @@ class AIChatBot:
                     self._end_turn("vision_cancelled")
                     return
                 
+                # Mark vision navigation inactive BEFORE speaking the completion result so
+                # follow-up listening is allowed and K1 acts as normal barge-in.
+                with self.vision_nav_lock:
+                    if self.vision_nav_thread is threading.current_thread():
+                        self.vision_nav_thread = None
+
                 self._metric_event("vision_navigation_completed", mode=mode, result_chars=len(str(result)))
                 self.conversation_history.append({"role": "assistant", "content": result})
                 self.update_qa_display(question=question, answer=result)
@@ -3067,7 +3210,7 @@ class AIChatBot:
                     text_chars=len(text or ""),
                     streaming=True,
                 )
-                self.wake_word_paused = True
+                self._pause_wake_word()
                 self.log("Wake word detection PAUSED (speaking)")
                 chunks = split_sentences(
                     text,
@@ -3095,9 +3238,9 @@ class AIChatBot:
         self._metric_event("tts_started", turn_id=turn_id, text_chars=len(text or ""))
         
         with self.tts_lock:
+            self._pause_wake_word()
             try:
-                # ⚠️ CRITICAL: Mute wake word detection during TTS to prevent audio feedback loop
-                self.wake_word_paused = True
+                # Mute wake word detection during TTS to prevent audio feedback loop
                 self.log("Wake word detection PAUSED (speaking)")
                 
                 # Use 'speak' command (Piper TTS wrapper)
@@ -3111,22 +3254,19 @@ class AIChatBot:
                     text_chars=len(text or ""),
                 )
                 
-                # ⚠️ CRITICAL: Add cooldown to prevent TTS audio from triggering wake word
+                # Add cooldown to prevent TTS audio from triggering wake word
                 cooldown_seconds = 1.5  # Wait 1.5 seconds before accepting wake words
                 self.tts_cooldown_until = time.time() + cooldown_seconds
                 self.log(f"Wake word cooldown for {cooldown_seconds}s")
                 
-                # ⚠️ CRITICAL: Unmute wake word detection after TTS
-                self.wake_word_paused = False
-                self.log("Wake word detection RESUMED")
-                
-                # Return to wake listening if wake word enabled, otherwise IDLE
-                if self.wake_word_enabled:
-                    self.set_state(State.WAKE_LISTENING)
-                else:
-                    self.set_state(State.IDLE)
-                self._end_turn("spoken", turn_id=turn_id)
-                self._schedule_follow_up(allow=allow_follow_up)
+                # Return to wake listening only if this turn was not superseded
+                if self._turn_is_current(turn_id):
+                    if self.wake_word_enabled:
+                        self.set_state(State.WAKE_LISTENING)
+                    else:
+                        self.set_state(State.IDLE)
+                    self._end_turn("spoken", turn_id=turn_id)
+                    self._schedule_follow_up(allow=allow_follow_up)
                 
             except subprocess.TimeoutExpired:
                 self.log("TTS timeout", "ERROR")
@@ -3136,9 +3276,9 @@ class AIChatBot:
                     latency_ms=round((time.monotonic() - tts_t0) * 1000.0, 2),
                     error_type="timeout",
                 )
-                self._end_turn("tts_timeout", turn_id=turn_id)
-                self.wake_word_paused = False  # Unmute on error
-                self.set_state(State.WAKE_LISTENING if self.wake_word_enabled else State.IDLE)
+                if self._turn_is_current(turn_id):
+                    self._end_turn("tts_timeout", turn_id=turn_id)
+                    self.set_state(State.WAKE_LISTENING if self.wake_word_enabled else State.IDLE)
             except Exception as e:
                 self.log(f"TTS failed: {e}", "ERROR")
                 self._metric_event(
@@ -3147,9 +3287,12 @@ class AIChatBot:
                     latency_ms=round((time.monotonic() - tts_t0) * 1000.0, 2),
                     error_type=type(e).__name__,
                 )
-                self._end_turn("tts_error", turn_id=turn_id)
-                self.wake_word_paused = False  # Unmute on error
-                self.set_state(State.WAKE_LISTENING if self.wake_word_enabled else State.IDLE)
+                if self._turn_is_current(turn_id):
+                    self._end_turn("tts_error", turn_id=turn_id)
+                    self.set_state(State.WAKE_LISTENING if self.wake_word_enabled else State.IDLE)
+            finally:
+                self._resume_wake_word()
+                self.log("Wake word detection RESUMED")
     
     def capture_camera(self):
         """Capture image and describe it"""
@@ -3200,15 +3343,22 @@ class AIChatBot:
             
             self.log(f"Captured image: {image_path}")
         
-            # Create symlink for QML display overlay
+            # Atomically update symlink for QML display overlay & prune old captures
             try:
-                if os.path.lexists(LATEST_PHOTO_LINK):
-                    os.remove(LATEST_PHOTO_LINK)
-                os.symlink(image_path, LATEST_PHOTO_LINK)
+                tmp_link = f"{LATEST_PHOTO_LINK}.tmp.{os.getpid()}"
+                if os.path.lexists(tmp_link):
+                    os.remove(tmp_link)
+                os.symlink(image_path, tmp_link)
+                os.replace(tmp_link, LATEST_PHOTO_LINK)
                 # Write trigger timestamp for QML to detect
                 with open(PHOTO_TRIGGER_FILE, "w") as f:
                     f.write(f"{time.time()}\n")
                 os.chmod(PHOTO_TRIGGER_FILE, 0o644)
+                try:
+                    from system_tools import _prune_camera_dir
+                    _prune_camera_dir(CAMERA_DIR, keep=20, preserve_path=image_path)
+                except Exception:
+                    pass
                 self.log("Created photo symlink for display overlay")
             except Exception as e:
                 self.log(f"Failed to create photo symlink: {e}", "WARN")
@@ -3267,91 +3417,90 @@ class AIChatBot:
     def wake_word_detected_handler(self, detected_model=None, score=None):
         """Called when wake word is detected by wake word thread"""
         current_time = time.time()
-        
+
         # Check refractory period (prevent duplicate triggers)
         if (current_time - self.last_wake_word_time) < self.refractory_seconds:
             self.log("Wake word ignored - refractory period", "DEBUG")
             return
-        
+
         self.log("🔔 Wake word detected!", "INFO")
-        
-        # RELIABILITY FIX: Thread-safe check - K1 button has priority
+
+        # Short atomic reservation under recording_lock (K1 button keeps priority).
+        # Release recording_lock BEFORE set_state(), chime playback, and Silero VAD init
+        # so K1/watchdog are never blocked and set_state() cannot deadlock.
         with self.recording_lock:
             if self.is_recording:
                 if self.recording_source == 'k1_button':
-                    # K1 button is active - don't interrupt (user explicitly pressed button)
                     self.log("Wake word ignored - K1 button recording active", "DEBUG")
                     return
                 else:
-                    # Already recording from previous wake word - ignore duplicate detection
                     self.log("Wake word ignored - already recording from wake word", "DEBUG")
                     return
-            
-            # Update refractory time
             self.last_wake_word_time = current_time
             self.wake_detected_time = current_time
-            
-            self._begin_turn("wake_word")
-            self._metric_event(
-                "wake_word_detected",
-                model=detected_model,
-                score=round(float(score), 4) if score is not None else None,
-            )
+            turn_id = self._begin_turn("wake_word")
 
-            # Start recording with wake word source
-            self.set_state(State.WAKE_DETECTED)
-            
-            # Play wake feedback chime (blocking default preserves current capture timing)
-            self._play_wake_chime()
-            
-            # Show visual feedback on QML display (listening indicator)
-            self.update_display("wake_detected", "🔔 Listening for command...")
-            self.update_qa_display(listening=True)
-            
-            # Initialize Silero VAD for end-of-speech detection
-            if SILERO_VAD_AVAILABLE:
-                try:
-                    self.silero_vad = SileroVoiceActivityDetector()
-                    self.vad_trigger_count = 0
-                    self.log("Silero VAD initialized")
-                except Exception as e:
-                    self.log(f"Failed to init Silero VAD: {e}, using timer", "WARN")
-                    self.silero_vad = None
-            else:
-                self.silero_vad = None
-                self.log("Silero VAD not available, using timer-based recording")
-            
+        self._metric_event(
+            "wake_word_detected",
+            turn_id=turn_id,
+            model=detected_model,
+            score=round(float(score), 4) if score is not None else None,
+        )
+
+        # Transition to WAKE_DETECTED and play wake chime outside recording_lock
+        self.set_state(State.WAKE_DETECTED)
+        self._play_wake_chime()
+        self.update_display("wake_detected", "🔔 Listening for command...")
+        self.update_qa_display(listening=True)
+
+        # Initialize Silero VAD outside recording_lock
+        vad_instance = None
+        if SILERO_VAD_AVAILABLE:
+            try:
+                vad_instance = SileroVoiceActivityDetector()
+                self.log("Silero VAD initialized")
+            except Exception as e:
+                self.log(f"Failed to init Silero VAD: {e}, using timer", "WARN")
+        else:
+            self.log("Silero VAD not available, using timer-based recording")
+
+        with self._ring_lock:
+            self.ring_buffer.clear()
+
+        with self.recording_lock:
+            # If K1 or emergency stop took over while the chime/VAD ran, bail cleanly.
+            if (self.is_recording and self.recording_source == 'k1_button') or not self._turn_is_current(turn_id):
+                self.log("Wake word superseded during chime/VAD init", "DEBUG")
+                return
+            self.silero_vad = vad_instance
+            self._vad_remainder = b""
+            self.vad_trigger_count = 0
             self.last_speech_time = time.time()
             self._last_speech_mono = None
             self.speech_started = False
-            
-            # Clear ring buffer (it contains the wake word which we don't want transcribed)
-            # Don't pre-populate - start recording fresh AFTER the wake word
-            self.ring_buffer.clear()
             self.audio_buffer = []
-            self.log("Ring buffer cleared, starting fresh recording")
-            
             self.recording_start_time = time.time()
             self._listen_start_mono = time.monotonic()
             self.is_recording = True
-            self.recording_source = 'wake_word'  # Track source for priority handling
+            self.recording_source = 'wake_word'
             self._last_recording_source = 'wake_word'
             self.recording_duration = float(self.config['wake_word'].get('max_recording_time', 10))
-            
-            # Generate filename
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             self.current_audio_file = os.path.join(RECORDINGS_DIR, f"recording_{timestamp}.wav")
-            
-            self.set_state(State.LISTENING)
-            silence_threshold = float(self.config['wake_word'].get('silence_threshold', 0.8))
-            self.log(f"Recording... (stop after {silence_threshold}s silence, max {self.recording_duration}s)")
-            self._metric_event(
-                "recording_started",
-                source="wake_word",
-                vad_enabled=self.silero_vad is not None,
-                silence_threshold_s=silence_threshold,
-                max_recording_s=self.recording_duration,
-            )
+            vad_enabled = self.silero_vad is not None
+
+        self.log("Ring buffer cleared, starting fresh recording")
+        self.set_state(State.LISTENING)
+        silence_threshold = float(self.config['wake_word'].get('silence_threshold', 0.8))
+        self.log(f"Recording... (stop after {silence_threshold}s silence, max {self.recording_duration}s)")
+        self._metric_event(
+            "recording_started",
+            turn_id=turn_id,
+            source="wake_word",
+            vad_enabled=vad_enabled,
+            silence_threshold_s=silence_threshold,
+            max_recording_s=self.recording_duration,
+        )
     
     def _play_wake_chime(self):
         """Play wake feedback chime according to [conversation] wake_chime_mode."""
@@ -3383,6 +3532,7 @@ class AIChatBot:
             self.recording_source = None
             self.audio_buffer = []
             self.silero_vad = None
+            self._vad_remainder = b""
             self.wake_detected_time = None
             self.vad_trigger_count = 0
             self.last_speech_time = None
@@ -3391,7 +3541,6 @@ class AIChatBot:
             self.current_audio_file = None
             self._last_speech_mono = None
             self._listen_start_mono = None
-            self.wake_word_paused = False
         
         self.log(f"Recording cleanup: {reason}")
         self._metric_event("recording_discarded", reason=str(reason or "cleanup")[:120])
@@ -3477,9 +3626,9 @@ class AIChatBot:
                     audio_data = stream.read(1280 * DECIMATION_FACTOR, exception_on_overflow=False)
                     audio_array_48k = np.frombuffer(audio_data, dtype=np.int16)
                     
-                    # Filtered decimation 48kHz -> 16kHz (anti-alias) for VAD/stop/wake
+                    # Filtered decimation 48kHz -> 16kHz (anti-alias, clipped to int16) for VAD/stop/wake
                     try:
-                        audio_16k_raw = decimate(audio_array_48k, DECIMATION_FACTOR).astype(np.int16)
+                        audio_16k_raw = self._decimate_to_int16(audio_array_48k, DECIMATION_FACTOR)
                     except Exception:
                         audio_16k_raw = audio_array_48k[::DECIMATION_FACTOR]
                     audio_16k = audio_16k_raw
@@ -3496,26 +3645,39 @@ class AIChatBot:
                     if self.process_stop_controls(audio_16k):
                         continue
 
-                    # If NOT recording, add to ring buffer (for pre-speech audio capture)
-                    if not self.is_recording:
-                        self.ring_buffer.append(audio_data)
+                    # Snapshot recording fields under recording_lock so concurrent cleanup/K1
+                    # cannot race with audio_buffer/ring_buffer/recording_start_time reads.
+                    with self.recording_lock:
+                        is_rec = self.is_recording
+                        rec_start = self.recording_start_time
+                        rec_dur = self.recording_duration
+                        rec_source = self.recording_source
+                        wake_time = self.wake_detected_time
+                        speech_started = self.speech_started
+                        vad_obj = self.silero_vad
+                        if is_rec:
+                            self.audio_buffer.append(audio_data)
+
+                    if not is_rec:
+                        with self._ring_lock:
+                            self.ring_buffer.append(audio_data)
                     else:
-                        # Recording active - buffer audio and check for end of speech
-                        self.audio_buffer.append(audio_data)
-                        elapsed = time.time() - self.recording_start_time
+                        if rec_start is None:
+                            continue
+                        elapsed = time.time() - rec_start
                         
                         # Check wake/follow-up timeout when no speech has started yet
-                        if not self.speech_started and self.wake_detected_time:
-                            time_since_wake = time.time() - self.wake_detected_time
+                        if not speech_started and wake_time:
+                            time_since_wake = time.time() - wake_time
                             command_timeout = (
                                 self.follow_up_timeout
-                                if self.recording_source == 'follow_up'
+                                if rec_source == 'follow_up'
                                 else self.wake_command_timeout
                             )
                             if time_since_wake >= command_timeout:
                                 reason = (
                                     "No follow-up speech detected"
-                                    if self.recording_source == 'follow_up'
+                                    if rec_source == 'follow_up'
                                     else "No command detected"
                                 )
                                 self.log(f"No speech {command_timeout:.1f}s after wake/follow-up - timeout")
@@ -3524,7 +3686,7 @@ class AIChatBot:
 
                         # Hard wall-clock max enforced before VAD so a VAD error or
                         # stall can never leave the robot stuck in LISTENING forever.
-                        if elapsed >= self.recording_duration:
+                        if elapsed >= rec_dur:
                             self.log(f"Max recording time reached ({elapsed:.1f}s)")
                             silence_duration = time.time() - (self.last_speech_time or time.time())
                             if self._last_speech_mono is not None:
@@ -3537,24 +3699,23 @@ class AIChatBot:
                             self._stop_recording_safe()
                             continue
                         
-                        # Silero VAD-based end-of-speech detection
-                        if self.silero_vad:
+                        # Silero VAD-based end-of-speech detection (with remainder carry-over
+                        # so 256/1280 samples per 80ms frame are never dropped).
+                        if vad_obj is not None:
                             try:
-                                # Silero VAD expects bytes: 512 samples of 16kHz 16-bit mono PCM
-                                # Process in 512-sample chunks
-                                SILERO_CHUNK = 512  # samples
-                                audio_16k_bytes = audio_16k.tobytes()
+                                SILERO_CHUNK_BYTES = 512 * 2  # 512 int16 samples
+                                vad_buf = self._vad_remainder + audio_16k.tobytes()
                                 vad_threshold = 0.5  # probability threshold
                                 
                                 is_speech = False
-                                # Process each 512-sample chunk
-                                for i in range(0, len(audio_16k) - SILERO_CHUNK, SILERO_CHUNK):
-                                    chunk = audio_16k_bytes[i*2:(i+SILERO_CHUNK)*2]  # 2 bytes per sample
-                                    if len(chunk) == SILERO_CHUNK * 2:
-                                        prob = self.silero_vad(chunk)
-                                        if prob > vad_threshold:
-                                            is_speech = True
-                                            break
+                                offset = 0
+                                while offset + SILERO_CHUNK_BYTES <= len(vad_buf):
+                                    chunk = vad_buf[offset:offset + SILERO_CHUNK_BYTES]
+                                    offset += SILERO_CHUNK_BYTES
+                                    prob = vad_obj(chunk)
+                                    if prob > vad_threshold:
+                                        is_speech = True
+                                self._vad_remainder = vad_buf[offset:]
                                 
                                 if is_speech:
                                     self.vad_trigger_count += 1
@@ -3656,8 +3817,21 @@ class AIChatBot:
                     return
                 text = self._announce_queue.popleft()
             try:
-                with self._processing_lock:
-                    self.speak_answer(text, allow_follow_up=False)
+                # Never abort an active voice recording/listening capture
+                wait_until = time.monotonic() + 5.0
+                while (
+                    not self.shutdown_event.is_set()
+                    and time.monotonic() < wait_until
+                    and (self.is_recording or self.state in (State.LISTENING, State.WAKE_DETECTED, State.FOLLOW_UP))
+                ):
+                    time.sleep(0.05)
+                if self.shutdown_event.is_set():
+                    return
+                if self.is_recording or self.state in (State.LISTENING, State.WAKE_DETECTED, State.FOLLOW_UP):
+                    self.speak_notification(text)
+                else:
+                    with self._processing_lock:
+                        self.speak_answer(text, allow_follow_up=False)
             except Exception as e:
                 self.log(f"System announcement failed: {type(e).__name__}", "WARN")
 
@@ -3705,6 +3879,7 @@ class AIChatBot:
         if self.state not in (State.IDLE, State.WAKE_LISTENING):
             return f"BUSY: {self.state.value}"
         self._cancel_follow_up_timer()
+        turn_id = self._begin_turn("text_query")
         self.set_state(State.TRANSCRIBING)
         self.update_display("transcribing", text[:120])
         self.log(f"TEXT_QUERY accepted (chars={len(text)})")
@@ -3712,11 +3887,17 @@ class AIChatBot:
         def _worker():
             with self._processing_lock:
                 try:
-                    self.answer_question(text)
+                    if not self._turn_is_current(turn_id):
+                        return
+                    try:
+                        self.answer_question(text, turn_id=turn_id)
+                    except TypeError:
+                        self.answer_question(text)
                 except Exception as e:
                     self.log(f"Text query worker error: {e}", "ERROR")
-                    self.trigger_display_event("confused")
-                    self._return_to_idle_state()
+                    if self._turn_is_current(turn_id):
+                        self.trigger_display_event("confused")
+                        self._safe_return_to_idle(turn_id=turn_id)
 
         worker = threading.Thread(target=_worker, daemon=True, name="TextQueryWorker")
         self._processing_thread = worker
@@ -3751,7 +3932,8 @@ class AIChatBot:
             if self.state in (State.TRANSCRIBING, State.ANSWERING, State.SPEAKING):
                 self.log(f"K1 interrupting active state {self.state.value}")
                 self._cancel_current_turn("k1_interrupt")
-                self.ring_buffer.clear()
+                with self._ring_lock:
+                    self.ring_buffer.clear()
                 self.update_qa_display(clear=True)
                 self.wake_word_paused = False
             # Manual trigger from K1 button (bypass wake word), or take over follow-up/wake recording.
@@ -3776,7 +3958,11 @@ class AIChatBot:
         
         elif command == "CAMERA_CAPTURE":
             if self.state == State.IDLE or self.state == State.WAKE_LISTENING:
-                self.capture_camera()
+                threading.Thread(
+                    target=self.capture_camera, daemon=True, name="CameraCaptureWorker"
+                ).start()
+                return "QUEUED"
+            return f"BUSY: {self.state.value}"
         
         elif command == "STATUS":
             return json.dumps({
@@ -3787,6 +3973,8 @@ class AIChatBot:
         
         elif command == "RESET":
             self._clear_pending_shutdown()
+            self._cancel_follow_up_timer()
+            self._cancel_current_turn("reset")
             self.cancel_vision_navigation(wait=False)
             self.conversation_history = []
             self._last_web_sources = []
@@ -3842,9 +4030,9 @@ class AIChatBot:
         BASE_STUCK_THRESHOLD = 15.0  # max(15s, max_recording + 5s)
         INCONSISTENT_STATE_GRACE = 5.0
         
-        # Wait for wake word loop to start (it sets wake_word_running = True)
-        for _ in range(10):  # Max 5 seconds wait
-            if self.wake_word_running:
+        # Wait up to 30s for wake word loop to finish cold boot model loading
+        for _ in range(60):
+            if self.wake_word_running or self.shutdown_event.is_set():
                 break
             time.sleep(0.5)
         
@@ -3919,7 +4107,11 @@ class AIChatBot:
         self.log("Recording watchdog stopped")
     
     def cleanup(self):
-        """Cleanup resources"""
+        """Cleanup resources (idempotent; safe across signal + finally)."""
+        with self._cleanup_lock:
+            if self._cleaned_up:
+                return
+            self._cleaned_up = True
         self.log("Shutting down...")
         self.shutdown_event.set()
         self._cancel_follow_up_timer()
@@ -4034,9 +4226,19 @@ class AIChatBot:
             else:
                 self.log("Wake word detection disabled (enable in config.ini)")
         
-        # Setup signal handlers
-        signal.signal(signal.SIGTERM, lambda s, f: self.cleanup() or sys.exit(0))
-        signal.signal(signal.SIGINT, lambda s, f: self.cleanup() or sys.exit(0))
+        # Setup signal handlers (avoid taking locks or running full cleanup inside signal context)
+        def _signal_stop(signum, frame):
+            self.shutdown_event.set()
+            self.wake_word_running = False
+            sock = self.socket_server
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+        signal.signal(signal.SIGTERM, _signal_stop)
+        signal.signal(signal.SIGINT, _signal_stop)
         
         try:
             self.start_socket_server()
