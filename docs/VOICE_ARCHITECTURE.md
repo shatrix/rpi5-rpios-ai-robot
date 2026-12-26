@@ -90,7 +90,7 @@ Key processes:
 
 | Process / file | Owns | Notes |
 |---|---|---|
-| `ai-chatbot.py` | Audio stream, wake loop, recording, ASR, router, turn state, cancellation, follow-up | Single audio thread reads 48 kHz chunks; post-recording worker runs transcribe/route/LLM/TTS under `_processing_lock`; direct `SYSTEM_DIAGNOSTICS`/`WEB_SEARCH`/`REPEAT_COMMAND` handlers bypass LLM |
+| `ai-chatbot.py` | Audio stream (with USB hot-plug PortAudio recovery), wake loop, recording, ASR, router, turn state, cancellation, follow-up | Single audio thread reads 48 kHz chunks and automatically reopens PortAudio + restores USB mic capture gain after hot-unplug/replug; post-recording worker runs transcribe/route/LLM/TTS under `_processing_lock`; direct `SYSTEM_DIAGNOSTICS`/`WEB_SEARCH`/`REPEAT_COMMAND` handlers bypass LLM |
 | `system_diagnostics.py` | Pulse deterministic parser, read-only collectors, formatter, full diagnostic | Normalizes transcripts, compiled regex/keyword rules with general-knowledge/negative guards, fixed subprocess timeouts/no shell, warning-first <=2-sentence output, safe miss-hint telemetry |
 | `web_search.py` | Brave Search API client, secret loader, trigger parser, sanitizer, prompt/fallback helpers | Query text/count only leaves Pi; raw/prefixed key file formats; bounded timeout/results/size; in-memory TTL cache; snippets treated as untrusted data; no robot tools exposed; optional default-location weather rewrite and Celsius/Fahrenheit conversion |
 | `repeat_command.py` | Deterministic repeat-after-me parser, payload cleaner, config/CLI helper | Earliest-priority `REPEAT_COMMAND`; anchored triggers after wake/politeness prefixes, negation/ambiguous-again guards, exact payload preservation with bound; no LLM/tools/network |

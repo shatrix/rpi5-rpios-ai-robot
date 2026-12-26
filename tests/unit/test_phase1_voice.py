@@ -697,3 +697,131 @@ def test_streaming_turn_cancelled_preserves_spoken_history(
         m.get("role") == "assistant" and "First spoken sentence." in m.get("content", "")
         for m in bot.conversation_history
     )
+
+
+def test_find_input_device_prefers_usb_capture_device(chatbot_module):
+    class FakeAudio:
+        def __init__(self, devices):
+            self._devices = devices
+
+        def get_device_count(self):
+            return len(self._devices)
+
+        def get_device_info_by_index(self, idx):
+            return self._devices[idx]
+
+    audio = FakeAudio([
+        {"name": "vc4-hdmi-0", "maxInputChannels": 0},
+        {"name": "default", "maxInputChannels": 1},
+        {"name": "USB Audio Device: - (hw:1,0)", "maxInputChannels": 1},
+    ])
+    idx, info = chatbot_module.AIChatBot._find_input_device(audio)
+    assert idx == 2
+    assert "USB" in info["name"]
+
+    empty_audio = FakeAudio([{"name": "vc4-hdmi-0", "maxInputChannels": 0}])
+    assert chatbot_module.AIChatBot._find_input_device(empty_audio) == (None, None)
+
+
+def test_wake_word_loop_recovers_after_usb_stream_closed(chatbot_module, monkeypatch, tmp_path):
+    model_file = tmp_path / "hey_jarvis_v0.1.onnx"
+    model_file.write_bytes(b"fake-onnx")
+    bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
+    bot.config["wake_word"]["model_path"] = str(model_file)
+    bot.config["wake_word"]["threshold"] = "0.5"
+    bot._audio_reopen_min_backoff = 0.01
+    bot._audio_reopen_max_backoff = 0.02
+
+    events = []
+    mixer_restored = []
+    predictions_seen = []
+
+    class FakeWakeModel:
+        def __init__(self, **kwargs):
+            self.models = {"hey_jarvis_v0.1": object()}
+
+        def predict(self, audio_16k):
+            predictions_seen.append(len(audio_16k))
+            if len(predictions_seen) >= 2:
+                bot.wake_word_running = False
+            return {"hey_jarvis_v0.1": 0.01}
+
+    frame_bytes = b"\x00\x00" * 3840
+
+    class FakeStream:
+        def __init__(self, gen):
+            self.gen = gen
+            self.reads = 0
+            self.closed = False
+
+        def read(self, n, exception_on_overflow=False):
+            self.reads += 1
+            if self.gen == 1 and self.reads == 1:
+                return frame_bytes
+            if self.gen == 1 and self.reads == 2:
+                # Simulate mid-recording USB unplug
+                bot.is_recording = True
+                bot.recording_source = "wake_word"
+                raise OSError("[Errno -9988] Stream closed")
+            return frame_bytes
+
+        def stop_stream(self):
+            events.append(("stop_stream", self.gen))
+
+        def close(self):
+            self.closed = True
+            events.append(("close_stream", self.gen))
+
+    pyaudio_gen = [0]
+
+    class FakePyAudioInstance:
+        def __init__(self):
+            pyaudio_gen[0] += 1
+            self.gen = pyaudio_gen[0]
+            events.append(("init_pyaudio", self.gen))
+
+        def get_device_count(self):
+            # Generation 2 simulates USB dongle still unplugged during retry
+            return 0 if self.gen == 2 else 1
+
+        def get_device_info_by_index(self, idx):
+            return {"name": "USB Audio Device: - (hw:0,0)", "maxInputChannels": 1}
+
+        def open(self, **kwargs):
+            events.append(("open_stream", self.gen))
+            return FakeStream(self.gen)
+
+        def terminate(self):
+            events.append(("terminate_pyaudio", self.gen))
+
+    fake_pyaudio_mod = type("FakePyAudioMod", (), {"PyAudio": FakePyAudioInstance, "paInt16": 8})
+    monkeypatch.setattr(chatbot_module, "WAKE_WORD_AVAILABLE", True)
+    monkeypatch.setattr(chatbot_module, "WakeWordModel", FakeWakeModel, raising=False)
+    monkeypatch.setattr(chatbot_module, "pyaudio", fake_pyaudio_mod, raising=False)
+    if not hasattr(chatbot_module, "np"):
+        fake_np = type("FakeNp", (), {
+            "int16": "int16",
+            "frombuffer": staticmethod(lambda b, dtype=None: [0] * (len(b) // 2)),
+        })
+        monkeypatch.setattr(chatbot_module, "np", fake_np, raising=False)
+    monkeypatch.setattr(
+        bot,
+        "_restore_usb_mic_mixer",
+        lambda name="": mixer_restored.append(name),
+    )
+    bot.tts_cooldown_until = 0.0
+
+    bot.wake_word_loop()
+
+    # Gen 1 opened -> failed on Stream closed -> terminated; Gen 2 found 0 devices -> terminated;
+    # Gen 3 recovered -> restored mixer -> ran predict -> exited cleanly.
+    assert ("init_pyaudio", 1) in events
+    assert ("terminate_pyaudio", 1) in events
+    assert ("init_pyaudio", 2) in events
+    assert ("terminate_pyaudio", 2) in events
+    assert ("init_pyaudio", 3) in events
+    assert ("open_stream", 3) in events
+    assert ("terminate_pyaudio", 3) in events
+    assert mixer_restored == ["USB Audio Device: - (hw:0,0)"]
+    assert bot.is_recording is False
+    assert len(predictions_seen) >= 2

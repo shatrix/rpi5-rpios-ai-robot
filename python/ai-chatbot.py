@@ -3573,25 +3573,127 @@ class AIChatBot:
             self.log(f"Error in stop_recording: {e}", "ERROR")
             self._cleanup_recording(f"Error: {e}")
     
+    @staticmethod
+    def _close_wake_audio_stream(audio, stream):
+        """Safely stop/close PyAudio stream and terminate PortAudio context."""
+        if stream is not None:
+            try:
+                stream.stop_stream()
+            except Exception:
+                pass
+            try:
+                stream.close()
+            except Exception:
+                pass
+        if audio is not None:
+            try:
+                audio.terminate()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _find_input_device(audio):
+        """Find best capture device: prefer USB input, then index 0, then first input."""
+        try:
+            count = int(audio.get_device_count())
+        except Exception:
+            count = 0
+        fallback_zero = None
+        fallback_any = None
+        for idx in range(count):
+            try:
+                info = audio.get_device_info_by_index(idx)
+            except Exception:
+                continue
+            if int(info.get("maxInputChannels", 0)) <= 0:
+                continue
+            name = str(info.get("name", ""))
+            if "usb" in name.lower():
+                return idx, info
+            if idx == 0 and fallback_zero is None:
+                fallback_zero = (idx, info)
+            if fallback_any is None:
+                fallback_any = (idx, info)
+        if fallback_zero is not None:
+            return fallback_zero
+        if fallback_any is not None:
+            return fallback_any
+        return None, None
+
+    def _restore_usb_mic_mixer(self, device_name=""):
+        """Best-effort restore of USB mic capture gain after hot-replug."""
+        match = re.search(r"hw:(\d+),", str(device_name or ""))
+        card = match.group(1) if match else "0"
+        try:
+            subprocess.run(
+                ["amixer", "-c", card, "sset", "Mic", "30", "cap"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            )
+        except Exception:
+            pass
+
+    def _open_wake_audio_stream(self, native_rate=48000, frames_per_buffer=3840, restore_mixer=False):
+        """Open a fresh PyAudio context and input stream for wake-word/recording."""
+        audio = pyaudio.PyAudio()
+        try:
+            dev_idx, info = self._find_input_device(audio)
+            if dev_idx is None:
+                raise OSError("No audio capture device available")
+            if restore_mixer:
+                self._restore_usb_mic_mixer(info.get("name", ""))
+            stream = audio.open(
+                format=pyaudio.paInt16,
+                channels=1,
+                rate=native_rate,
+                input=True,
+                input_device_index=dev_idx,
+                frames_per_buffer=frames_per_buffer,
+            )
+            return audio, stream, dev_idx, info
+        except Exception:
+            self._close_wake_audio_stream(audio, None)
+            raise
+
+    @staticmethod
+    def _is_fatal_stream_error(err):
+        msg = str(err or "").lower()
+        return any(
+            marker in msg
+            for marker in (
+                "stream closed",
+                "-9988",
+                "unanticipated host error",
+                "-9999",
+                "device unavailable",
+                "-9985",
+                "invalid device",
+                "-9996",
+                "no such device",
+                "input/output error",
+            )
+        )
+
     def wake_word_loop(self):
-        """Wake word detection thread - runs continuously"""
+        """Wake word detection thread - runs continuously with USB hot-plug recovery."""
         if not WAKE_WORD_AVAILABLE:
             self.log("Wake word detection not available (OpenWakeWord not installed)", "ERROR")
             return
-        
+
         self.log("Starting wake word detection thread...")
-        
+        audio = None
+        stream = None
+
         try:
             # Load wake word model
             model_path = self.config['wake_word']['model_path']
             if not os.path.exists(model_path):
                 self.log(f"Wake word model not found: {model_path}", "ERROR")
                 return
-            
-            # Extract model name from path (e.g., hey_jarvis_v0.1.tflite -> hey_jarvis_v0.1)
-            model_name = os.path.basename(model_path).replace('.tflite', '')
+
             threshold = float(self.config['wake_word'].get('threshold', 0.5))
-            
+
             self.log(f"Loading wake word model from {model_path}")
             inference_fw = "onnx" if model_path.endswith(".onnx") else "tflite"
             try:
@@ -3600,37 +3702,99 @@ class AIChatBot:
                 oww_model = WakeWordModel(wakeword_model_paths=[model_path])
             model_name = list(oww_model.models.keys())[0]
             self.log(f"Loaded wake word model: {model_name} (threshold: {threshold})")
-            
-            # Initialize PyAudio
-            audio = pyaudio.PyAudio()
-            
-            # Find USB microphone (device 0: hw:0,0)
-            usb_device_index = 0
-            info = audio.get_device_info_by_index(usb_device_index)
-            self.log(f"Using audio device {usb_device_index}: {info['name']}")
-            
-            # Record at 48kHz (mic's native rate) and we'll decimate to 16kHz
+
+            # Record at 48kHz (mic's native rate) and decimate to 16kHz
             NATIVE_RATE = 48000
             TARGET_RATE = 16000
             DECIMATION_FACTOR = NATIVE_RATE // TARGET_RATE  # = 3
-            
-            stream = audio.open(
-                format=pyaudio.paInt16,
-                channels=1,
-                rate=NATIVE_RATE,  # Use mic's native 48kHz
-                input=True,
-                input_device_index=usb_device_index,
-                frames_per_buffer=1280 * DECIMATION_FACTOR  # Read 3x more samples (3840)
-            )
-            
+            FRAMES_PER_BUFFER = 1280 * DECIMATION_FACTOR  # 3840 samples (80ms)
+            REOPEN_MIN_BACKOFF = getattr(self, "_audio_reopen_min_backoff", 1.0)
+            REOPEN_MAX_BACKOFF = getattr(self, "_audio_reopen_max_backoff", 5.0)
+
+            self.wake_word_running = True
+
+            def _reopen_stream(is_recovery=False):
+                nonlocal audio, stream
+                self._close_wake_audio_stream(audio, stream)
+                audio = None
+                stream = None
+                if is_recovery:
+                    with self._ring_lock:
+                        self.ring_buffer.clear()
+                    if self.is_recording:
+                        self._cleanup_recording("USB audio input disconnected")
+                backoff = REOPEN_MIN_BACKOFF
+                attempts = 0
+                last_log = 0.0
+                while self.wake_word_running and not self.shutdown_event.is_set():
+                    attempts += 1
+                    try:
+                        audio, stream, dev_idx, info = self._open_wake_audio_stream(
+                            native_rate=NATIVE_RATE,
+                            frames_per_buffer=FRAMES_PER_BUFFER,
+                            restore_mixer=is_recovery,
+                        )
+                        if is_recovery:
+                            self.log(
+                                f"Recovered audio input stream on device {dev_idx}: {info['name']} "
+                                f"(after {attempts} attempt(s))"
+                            )
+                            self._metric_event(
+                                "audio_stream_recovered",
+                                device_index=dev_idx,
+                                attempts=attempts,
+                            )
+                        else:
+                            self.log(f"Using audio device {dev_idx}: {info['name']}")
+                        return True
+                    except Exception as open_err:
+                        now_mono = time.monotonic()
+                        if attempts == 1 or (now_mono - last_log) >= 30.0:
+                            self.log(
+                                f"Waiting for USB audio input device ({open_err}); "
+                                f"retrying in {backoff:.1f}s...",
+                                "WARN",
+                            )
+                            last_log = now_mono
+                        if self.shutdown_event.wait(backoff):
+                            return False
+                        backoff = min(REOPEN_MAX_BACKOFF, backoff * 2.0)
+                return False
+
+            if not _reopen_stream(is_recovery=False):
+                return
+
             self.log("Wake word detection active - say wake phrase to activate")
             self.set_state(State.WAKE_LISTENING)
-            self.wake_word_running = True
-            
-            while self.wake_word_running:
+            consecutive_read_errors = 0
+
+            while self.wake_word_running and not self.shutdown_event.is_set():
                 # Always read audio from stream (never pause - needed for buffering)
                 try:
-                    audio_data = stream.read(1280 * DECIMATION_FACTOR, exception_on_overflow=False)
+                    audio_data = stream.read(FRAMES_PER_BUFFER, exception_on_overflow=False)
+                    consecutive_read_errors = 0
+                except Exception as read_err:
+                    if not self.wake_word_running or self.shutdown_event.is_set():
+                        break
+                    consecutive_read_errors += 1
+                    if consecutive_read_errors >= 3 or self._is_fatal_stream_error(read_err):
+                        self.log(
+                            f"Audio input stream lost ({read_err}) - reopening PortAudio stream",
+                            "WARN",
+                        )
+                        self._metric_event(
+                            "audio_stream_lost",
+                            consecutive_errors=consecutive_read_errors,
+                        )
+                        consecutive_read_errors = 0
+                        if not _reopen_stream(is_recovery=True):
+                            break
+                    else:
+                        self.log(f"Wake word audio read error: {read_err}", "ERROR")
+                        time.sleep(0.1)
+                    continue
+
+                try:
                     audio_array_48k = np.frombuffer(audio_data, dtype=np.int16)
                     
                     # Filtered decimation 48kHz -> 16kHz (anti-alias, clipped to int16) for VAD/stop/wake
@@ -3762,14 +3926,6 @@ class AIChatBot:
                             # Still in cooldown, discard predictions to clear model buffers
                             continue
                         
-                        # Debug: Log predictions periodically (DISABLED - too verbose)
-                        # if not hasattr(self, '_wake_debug_counter'):
-                        #     self._wake_debug_counter = 0
-                        # self._wake_debug_counter += 1
-                        # if self._wake_debug_counter % 50 == 0:  # Every ~4 seconds
-                        #     pred_str = ", ".join([f"{k}: {v:.3f}" for k, v in prediction.items()])
-                        #     self.log(f"Wake word predictions: {pred_str}", "DEBUG")
-                        
                         # Check if wake word detected (check all predictions for threshold)
                         max_score = max(prediction.values()) if prediction else 0
                         if max_score > threshold:
@@ -3783,17 +3939,14 @@ class AIChatBot:
                 except Exception as e:
                     self.log(f"Wake word detection error: {e}", "ERROR")
                     time.sleep(0.1)
-            
-            # Cleanup
-            stream.stop_stream()
-            stream.close()
-            audio.terminate()
-            self.log("Wake word detection thread stopped")
-            
+
         except Exception as e:
             self.log(f"Wake word thread failed: {e}", "ERROR")
             import traceback
             self.log(traceback.format_exc(), "ERROR")
+        finally:
+            self._close_wake_audio_stream(audio, stream)
+            self.log("Wake word detection thread stopped")
     
     def _queue_announcement(self, text):
         """Queue a short system announcement through the standard TTS path."""
