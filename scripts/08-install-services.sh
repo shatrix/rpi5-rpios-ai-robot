@@ -178,7 +178,7 @@ echo "✓ Configuration checked"
 echo "→ Preparing remote API token..."
 API_TOKEN_FILE="/etc/ai-chatbot/api.token"
 if [ ! -s "$API_TOKEN_FILE" ]; then
-    python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$API_TOKEN_FILE"
+    (umask 077 && python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$API_TOKEN_FILE")
     echo "  ✓ Generated API token at $API_TOKEN_FILE"
 else
     echo "  ⊘ Existing API token preserved"
@@ -221,6 +221,7 @@ if [ "$LLM_BACKEND" = "llamacpp" ]; then
     printf '[Unit]\nWants=llama-server.service\n' > /etc/systemd/system/ai-chatbot.service.d/backend.conf
     chmod 644 /etc/systemd/system/ai-chatbot.service.d/backend.conf
     systemctl daemon-reload
+    systemctl disable ollama.service 2>/dev/null || true
     systemctl enable llama-server.service
 elif [ "$OLLAMA_HOST" = "local" ]; then
     printf '[Unit]\nWants=ollama.service\n' > /etc/systemd/system/ai-chatbot.service.d/backend.conf

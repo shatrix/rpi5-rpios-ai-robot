@@ -55,12 +55,30 @@ else
         OLLAMA_HOST="${OLLAMA_IP}:${OLLAMA_PORT}"
     fi
 
-    echo "-> Writing configuration file: $CONFIG_FILE"
-    cp "$DEFAULT_CONFIG" "$CONFIG_FILE"
-    sed -i "s|^backend = .*|backend = ${BACKEND}|" "$CONFIG_FILE"
-    sed -i "s|^ollama_host = .*|ollama_host = ${OLLAMA_HOST}|" "$CONFIG_FILE"
-    sed -i "s|^network_vision_model = .*|network_vision_model = ${NETWORK_MODEL}|" "$CONFIG_FILE"
-    sed -i "s|^network_text_model = .*|network_text_model = ${NETWORK_TEXT_MODEL}|" "$CONFIG_FILE"
+    echo "-> Updating configuration file: $CONFIG_FILE"
+    if [ ! -f "$CONFIG_FILE" ]; then
+        cp "$DEFAULT_CONFIG" "$CONFIG_FILE"
+    fi
+    python3 - "$DEFAULT_CONFIG" "$CONFIG_FILE" "$BACKEND" "$OLLAMA_HOST" "$NETWORK_MODEL" "$NETWORK_TEXT_MODEL" << 'PYEOF'
+import configparser, sys
+default_path, target_path, backend, ollama_host, net_vision, net_text = sys.argv[1:7]
+default_cfg = configparser.ConfigParser()
+default_cfg.read(default_path)
+cfg = configparser.ConfigParser()
+cfg.read(target_path)
+for sec in default_cfg.sections():
+    if not cfg.has_section(sec):
+        cfg.add_section(sec)
+    for k, v in default_cfg.items(sec):
+        if not cfg.has_option(sec, k):
+            cfg.set(sec, k, v)
+cfg.set("llm", "backend", backend)
+cfg.set("ollama", "ollama_host", ollama_host)
+cfg.set("ollama", "network_vision_model", net_vision)
+cfg.set("ollama", "network_text_model", net_text)
+with open(target_path, "w", encoding="utf-8") as f:
+    cfg.write(f)
+PYEOF
     chmod 644 "$CONFIG_FILE"
     echo "Configuration saved to $CONFIG_FILE (backend=${BACKEND})"
 fi

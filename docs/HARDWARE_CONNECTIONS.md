@@ -51,7 +51,7 @@ Complete hardware wiring reference for the RPi5 AI Robot project.
 > [!NOTE]
 > The display uses the `piscreen` overlay configured in `/boot/firmware/config.txt`:
 > ```
-> dtoverlay=piscreen,speed=18000000,drm,rotate=0
+> dtoverlay=piscreen,speed=18000000,drm,rotate=0,penirq_recheck_delay_usecs=100
 > dtparam=spi=on
 > ```
 
@@ -260,7 +260,7 @@ The robot uses **two ultrasonic sensors** for improved obstacle avoidance: one m
 │     GND (9) ●──[Motor HAT GND]                 ●(10)                        │
 │  GPIO17(11) ●──[Touch IRQ]                     ●(12) GPIO18 ──[Display LED] │
 │  GPIO27(13) ●                                  ●(14) GND ──[Sensor GND]     │
-│  GPIO22(15) ●──[Sensor TRIGGER]                ●(16) GPIO23 ──[Sensor ECHO] │
+│  GPIO22(15) ●──[Left Sensor TRIG]              ●(16) GPIO23 ──[Left Sensor ECHO] │
 │    3.3V(17) ●                                  ●(18) GPIO24 ──[Display DC]  │
 │  GPIO10(19) ●──[SPI MOSI]                      ●(20) GND                    │
 │   GPIO9(21) ●──[SPI MISO]                      ●(22) GPIO25 ──[Display RST] │
@@ -268,9 +268,9 @@ The robot uses **two ultrasonic sensors** for improved obstacle avoidance: one m
 │     GND(25) ●                                  ●(26) GPIO7 ──[Touch CS]     │
 │   GPIO0(27) ●                                  ●(28)                        │
 │   GPIO5(29) ●──[Button K1]                     ●(30) GND                    │
-│   GPIO6(31) ●──[Button K2]                     ●(32)                        │
+│   GPIO6(31) ●──[Button K2]                     ●(32) GPIO12 ──[Right ECHO]  │
 │  GPIO13(33) ●──[Button K3]                     ●(34) GND                    │
-│  GPIO19(35) ●──[Button K4]                     ●(36)                        │
+│  GPIO19(35) ●──[Button K4]                     ●(36) GPIO16 ──[Right TRIG]  │
 │  GPIO26(37) ●──[Button K8]                     ●(38)                        │
 │     GND(39) ●                                  ●(40)                        │
 │                                                                             │
@@ -303,11 +303,11 @@ The robot uses **two ultrasonic sensors** for improved obstacle avoidance: one m
 │           │                      │                      │                   │
 │           ▼                      ▼                      ▼                   │
 │  ┌─────────────────┐   ┌─────────────────┐   ┌─────────────────┐            │
-│  │  MOTOR HAT      │   │ BUTTONS (5x)    │   │ HC-SR04-P       │            │
+│  │  MOTOR HAT      │   │ BUTTONS (5x)    │   │ 2x HC-SR04-P    │            │
 │  │  (I2C 0x40)     │   │ K1:GPIO5        │   │ ULTRASONIC      │            │
-│  │                 │   │ K2:GPIO6        │   │                 │            │
-│  │ ┌────┐ ┌────┐   │   │ K3:GPIO13       │   │ TRIG: GPIO22    │            │
-│  │ │ MA │ │ MB │   │   │ K4:GPIO19       │   │ ECHO: GPIO23    │            │
+│  │                 │   │ K2:GPIO6        │   │ L: GPIO22/23    │            │
+│  │ ┌────┐ ┌────┐   │   │ K3:GPIO13       │   │ R: GPIO16/12    │            │
+│  │ │ MA │ │ MB │   │   │ K4:GPIO19       │   │ (3.3V ONLY)     │            │
 │  │ └──┬─┘ └─┬──┘   │   │ K8:GPIO26       │   │                 │            │
 │  └────┼─────┼──────┘   └─────────────────┘   └─────────────────┘            │
 │       │     │                                                               │
@@ -400,6 +400,6 @@ gpioinfo gpiochip4
 
 ### Ultrasonic Sensor Issues
 ```bash
-# Test sensor reading
-sudo python3 -c "from motor_controller import MotorController; mc=MotorController(); print(f'Distance: {mc.read_distance():.1f}cm')"
+# Query live dual-sensor readings from the running motor service (no GPIO conflict)
+sudo python3 -c "import json, socket; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect('/run/ai-robot/shatrox-motor-control.sock'); s.sendall(b'{\"action\":\"get_status\"}'); print(json.loads(s.recv(4096).decode())); s.close()"
 ```

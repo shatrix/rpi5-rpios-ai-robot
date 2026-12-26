@@ -1,6 +1,6 @@
 # Voice Pipeline Phase 1 Results
 
-Status: **implementation complete and deployed; all Phase 1 gates passed (including 60-min noisy-household soak, live floor motor gate, true human-speech corpus, and phone acoustic calibration); ready for commit** (see gate table).
+Status: **implementation complete, committed, and deployed; all Phase 1 gates passed (including 60-min noisy-household soak, live floor motor gate, true human-speech corpus, and phone acoustic calibration)** (see gate table).
 Date: 2026-12-24.
 
 Architecture/flow diagrams: [VOICE_ARCHITECTURE.md](../VOICE_ARCHITECTURE.md)
@@ -208,7 +208,7 @@ Notes on 1E: the first two runs exposed emojis and appended closing questions fr
 | 1E Natural responses/fillers | **Passed controlled gate**: 34/35 (97.1%) style rubric, 0 raw tool/markdown, fillers 10/10 at 1501-1506 ms and cleanly stopped. |
 | 1F Pre-roll, filtered decimation, chime modes | **Passed controlled gate**: 20/20 immediate speech, 10/10 pre-roll, chime modes 10/10 each with 0 extra detections, decimation CPU +1.872%. |
 | 60-minute soak / noisy household false wake gate | **Passed** on fourth run (living-room TV/people noise, threshold 0.5, `vm.swappiness=10`, `--cache-ram 0`): 25/25 actions, 20/20 exits, 0 false wakes, 0 OOM/restarts/throttle, swap growth 0 MiB, `MemAvailable` min 2147 MiB, `llama-server` RSS growth after 15 min **+0.1 MiB (0.0%)**. Earlier failed/invalid runs documented above. |
-| Commit | **Ready** - all Phase 1 gates passed; not committed yet (explicit approval required). |
+| Commit | **Committed** - all Phase 1 gates passed and deployed. |
 
 ## 4. Rollback Flags
 

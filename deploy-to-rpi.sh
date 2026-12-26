@@ -130,7 +130,8 @@ ssh "$RPI_USER@$RPI_IP" "cd '$DEPLOY_DIR' && \
     chmod +x setup.sh && \
     chmod +x scripts/*.sh && \
     chmod +x scripts/lib/*.sh 2>/dev/null || true && \
-    chmod +x scripts-helpers/* 2>/dev/null || true && \
+    chmod +x scripts-helpers/*.sh scripts-helpers/speak scripts-helpers/explore scripts-helpers/voice-bench scripts-helpers/record-human-corpus 2>/dev/null || true && \
+    chmod 644 scripts-helpers/voice-bench-corpus.json 2>/dev/null || true && \
     chmod +x qml/shatrox-display-start 2>/dev/null || true && \
     chmod +x qml/shatrox-touch-monitor 2>/dev/null || true && \
     chmod +x qml/shatrox-volume-monitor 2>/dev/null || true && \

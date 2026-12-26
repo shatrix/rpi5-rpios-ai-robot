@@ -41,7 +41,7 @@ flowchart LR
 
     APP -->|"NsdManager discovery"| MDNS
     APP <-->|"pinned HTTPS REST/SSE/MJPEG"| API
-    MDNS --> API
+    API -->|"advertises"| MDNS
     API --> PAIR
     API --> CAM
     API --> SPEECH
@@ -98,14 +98,14 @@ The robot screen and speech guide the user:
 1. The app discovers robots via mDNS `_shatrox._tcp.local` or the user enters
    the robot IP/hostname and port manually (default `8081`).
 2. Tapping **Pair** probes the robot certificate (pinned by its SHA-256
-   fingerprint), shows the certificate safety fingerprint, sends
-   `POST /api/v1/pair/request`, and the robot enters a 120-second pairing
+   fingerprint), shows the 64-bit certificate safety code (`XXXX-XXXX-XXXX-XXXX`),
+   sends `POST /api/v1/pair/request`, and the robot enters a 120-second pairing
    window.
 3. The robot screen switches to the pairing overlay and the robot speaks:
    `Pairing mode. Scan the QR code on my screen or enter the six digit code in the app.`
 4. The user scans the QR code (auto-pins the certificate and fills the code)
-   or enters the 6-digit code and confirms the safety fingerprint matches the
-   robot screen.
+   or enters the 6-digit code and confirms the 64-bit safety fingerprint matches
+   the robot screen.
 5. The app submits `POST /api/v1/pair` over pinned HTTPS. On success the robot
    speaks `Your phone is now paired.`, shows a success state briefly, stores
    only the SHA-256 hash of a new 256-bit per-device token, and returns the
@@ -113,12 +113,14 @@ The robot screen and speech guide the user:
 6. Failures: wrong codes decrement attempts with a clear message; five wrong
    attempts lock the window and the robot speaks `Pairing failed.`; expiry
    returns `pairing_expired` and the robot speaks `Pairing timed out.`; rate
-   limits return HTTP 429; a busy robot returns HTTP 409 and does not enter
-   pairing mode.
+   limits return HTTP 429; a busy robot or already-active pairing window
+   returns HTTP 409 (`robot_busy` or `pairing_already_active`) without
+   overwriting the active pairing session.
 7. **Unpair:** Settings has **Unpair this phone**, which calls
-   `POST /api/v1/pair/self`, revokes that device token on the robot, and
-   clears the local profile. **Forget robot locally** clears only phone data
-   for offline recovery. An admin recovery command
+   `POST /api/v1/pair/self`, revokes that device token on the robot (closing
+   any active SSE or MJPEG stream using that token), and clears the local
+   profile. **Forget robot locally** clears only phone data for offline
+   recovery. An admin recovery command
    `python3 /usr/local/bin/robot_api.py --revoke-all` revokes all device
    tokens if the phone is lost.
 
@@ -181,8 +183,9 @@ request bodies.
   over `multipart/x-mixed-replace; boundary=shatroxframe`.
 - `camera_lease.py` uses lock files under `/run/ai-robot`; when a still capture
   requests the camera, the stream process stops, releases the lease, and the
-  app reconnects automatically after the capture. Control commands and
-  Emergency Stop use separate HTTPS requests and never wait for the stream.
+  app reconnects automatically after the capture. Control commands use separate
+  HTTPS requests, Emergency Stop uses a dedicated short-timeout client, and
+  backgrounding the app pauses live SSE and MJPEG streams automatically.
 
 ### Power sequence
 

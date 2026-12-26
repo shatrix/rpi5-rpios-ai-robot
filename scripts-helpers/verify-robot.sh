@@ -179,25 +179,44 @@ else
     fail "API TLS files/token/token store missing or permissions invalid"
 fi
 
-if python3 - "$API_TOKEN" << 'PYEOF'
-import json, ssl, sys, urllib.request
+API_ENABLED=$(awk -F'=' '/^\[api\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*enabled[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}' "$CONFIG_FILE" 2>/dev/null || true)
+API_ENABLED=${API_ENABLED:-true}
+if python3 - "$API_TOKEN" "$API_ENABLED" << 'PYEOF'
+import json, ssl, sys, urllib.error, urllib.request
 token = open(sys.argv[1], encoding="utf-8").read().strip()
+api_enabled = sys.argv[2].strip().lower() not in ("false", "0", "no", "off")
 ctx = ssl._create_unverified_context()
 with urllib.request.urlopen("https://127.0.0.1:8081/api/v1/health", timeout=3, context=ctx) as resp:
     health = json.loads(resp.read().decode("utf-8"))
 assert health.get("status") == "ok" and health.get("service") == "shatrox-api"
+assert bool(health.get("enabled")) is api_enabled, f"health enabled={health.get('enabled')} expected {api_enabled}"
 request = urllib.request.Request(
     "https://127.0.0.1:8081/api/v1/info",
     headers={"Authorization": f"Bearer {token}"},
 )
-with urllib.request.urlopen(request, timeout=3, context=ctx) as resp:
-    info = json.loads(resp.read().decode("utf-8"))
-assert info.get("api_version") == 1
-assert len(info.get("certificate_fingerprint", "")) == 64
-assert info.get("capabilities", {}).get("camera_stream") is True
+if api_enabled:
+    with urllib.request.urlopen(request, timeout=3, context=ctx) as resp:
+        info = json.loads(resp.read().decode("utf-8"))
+    assert info.get("api_version") == 1
+    assert len(info.get("certificate_fingerprint", "")) == 64
+    sc = info.get("certificate_safety_code", "")
+    assert len(sc) == 19 and sc.count("-") == 3, f"bad safety code: {sc}"
+    assert info.get("capabilities", {}).get("camera_stream") is True
+else:
+    try:
+        urllib.request.urlopen(request, timeout=3, context=ctx)
+        raise AssertionError("Expected 503 when [api] enabled=false")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 503, f"Expected 503, got {exc.code}"
+        body = json.loads(exc.read().decode("utf-8"))
+        assert body.get("error") == "api_disabled"
 PYEOF
 then
-    pass "Remote API HTTPS health and authenticated /info valid"
+    if [ "$API_ENABLED" = "false" ] || [ "$API_ENABLED" = "0" ]; then
+        pass "Remote API HTTPS health (enabled=false) and 503 rollback guard valid"
+    else
+        pass "Remote API HTTPS health, 64-bit safety code, and authenticated /info valid"
+    fi
 else
     fail "Remote API HTTPS health or authenticated /info failed"
 fi
@@ -218,24 +237,45 @@ if command -v gpioinfo >/dev/null 2>&1; then
     fi
 fi
 
-# 7. Camera capture check (upside-down 180 rotation, valid JPEG, cleaned up)
+# 7. Camera capture check (upside-down 180 rotation, camera_lease-aware, valid JPEG, cleaned up)
 CAM_CMD=$(command -v rpicam-still || command -v libcamera-still || true)
+CAM_OK=false
 if [ -n "$CAM_CMD" ]; then
     TMP_CAM=$(mktemp /tmp/verify-robot-cam-XXXXXX.jpg)
-    if timeout 12 "$CAM_CMD" -o "$TMP_CAM" -t 350 --width 336 --height 252 --rotation 180 --nopreview >/dev/null 2>&1; then
-        if python3 - "$TMP_CAM" << 'PYEOF'
-import os, sys
-p = sys.argv[1]
-data = open(p, "rb").read()
+    if python3 - "$CAM_CMD" "$TMP_CAM" "$RUNTIME_DIR" << 'PYEOF'
+import contextlib, os, subprocess, sys
+cam_cmd, tmp_cam, runtime_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+for candidate in ("/usr/local/bin", os.path.join(os.path.dirname(os.path.abspath(".")), "python"), os.path.abspath("python")):
+    if os.path.isdir(candidate) and candidate not in sys.path:
+        sys.path.insert(0, candidate)
+try:
+    import camera_lease
+    slot_ctx = camera_lease.camera_capture_slot(
+        runtime_dir=runtime_dir,
+        timeout=8.0,
+        wait_for_stream=6.0,
+    )
+except Exception:
+    slot_ctx = contextlib.nullcontext()
+with slot_ctx:
+    proc = subprocess.run(
+        [cam_cmd, "-o", tmp_cam, "-t", "350", "--width", "336", "--height", "252", "--rotation", "180", "--nopreview"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=12,
+    )
+    if proc.returncode != 0:
+        sys.exit(proc.returncode)
+data = open(tmp_cam, "rb").read()
 assert len(data) > 2000 and data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9")
 PYEOF
-        then
-            pass "Camera capture valid 336x252 JPEG ($CAM_CMD)"
-        else
-            fail "Camera output is not a valid JPEG"
-        fi
+    then
+        CAM_OK=true
+        pass "Camera capture valid 336x252 JPEG ($CAM_CMD)"
     else
-        fail "Camera capture command failed ($CAM_CMD)"
+        rm -f "$TMP_CAM"
+        TMP_CAM=""
+        fail "Camera capture command failed or invalid JPEG ($CAM_CMD)"
     fi
 else
     warn "No rpicam-still or libcamera-still binary found"
@@ -297,9 +337,9 @@ if isinstance(args, str):
     args = json.loads(args)
 assert int(args.get("percent", -1)) == 50 and dt_tool < 9.0, f"Tool args/SLA failed: {args} dt={dt_tool:.2f}s"
 
-# Live Vision SLA (< 12s)
+# Live Vision SLA (< 12s) - only when a valid non-empty JPEG was captured above
 dt_vis = 0.0
-if cam_path and os.path.isfile(cam_path):
+if cam_path and os.path.isfile(cam_path) and os.path.getsize(cam_path) > 2000:
     b64 = base64.b64encode(open(cam_path, "rb").read()).decode("ascii")
     t0 = time.time()
     r = requests.post(

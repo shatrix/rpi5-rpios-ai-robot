@@ -58,7 +58,7 @@ flowchart LR
     ROUTER -->|"WEB_SEARCH direct"| WEB
     ROUTER -->|"REPEAT_COMMAND direct"| REPEAT
     WEB -->|"sanitized snippets / summary prompt"| LLM
-    WEB -->|"query + count only"| BRAVE
+    WEB -->|"query + count (+ weather units/country)"| BRAVE
     ROUTER -->|"chat / tools"| LLM
     LLM -->|"SSE deltas"| CHUNK
     CHUNK --> TTS
@@ -121,9 +121,10 @@ stateDiagram-v2
     WAKE_LISTENING --> FOLLOW_UP: timer after reply + 0.4 s
 
     TRANSCRIBING --> ANSWERING: transcription text
-    TRANSCRIBING --> WAKE_LISTENING: empty ASR -> cooldown
+    TRANSCRIBING --> WAKE_LISTENING: empty ASR / cancelled / discard
+    TRANSCRIBING --> LISTENING: K1 interrupt
 
-    LISTENING --> WAKE_LISTENING: no-command timeout / max time / watchdog cleanup
+    LISTENING --> WAKE_LISTENING: no-command timeout / watchdog cleanup
     WAKE_DETECTED --> WAKE_LISTENING: watchdog cleanup
 
     ANSWERING --> SPEAKING: TTSStreamer started
@@ -140,7 +141,6 @@ stateDiagram-v2
     CAMERA --> WAKE_LISTENING: camera error
 
     ANSWERING --> LISTENING: K1 interrupt
-    TRANSCRIBING --> WAKE_LISTENING: follow-up timeout / discard
 ```
 
 State notes:
@@ -425,7 +425,7 @@ flowchart LR
     R -->|"web query"| C{"Cache hit?"}
     C -->|yes| SUM
     C -->|no| K["Secret loader<br/>/etc/ai-chatbot/secrets.env<br/>raw key or BRAVE_API_KEY=..."]
-    K --> B["Brave API request<br/>q + count only; timeout/byte/result limits"]
+    K --> B["Brave API request<br/>q + count (+ weather units/country);<br/>HTTPS only, no redirects, timeout/byte/result limits"]
     B --> P["Parse + sanitize untrusted snippets<br/>strip HTML/URLs/control chars; bound size"]
     P --> CACHE["Bounded in-memory TTL cache<br/>300 s / max 32 entries / no disk"]
     CACHE --> SUM["Local LLM summary (no tools)<br/>untrusted-data framing, <=2 sentences"]
@@ -463,7 +463,8 @@ flowchart LR
   `/etc/ai-chatbot/secrets.env`, `0600 root:root`; raw key or
   `BRAVE_API_KEY=...`, optional `export`/quotes); key is sent only in the
   `X-Subscription-Token` header to Brave and never logged/returned in errors or
-  telemetry. Only sanitized query text + result count leave the Pi to Brave;
+  telemetry. Only sanitized query text, result count, and optional weather
+  units/country leave the Pi to Brave (HTTPS only, redirects disabled);
   sanitized snippets stay local to `llama-server`.
 - **Bounds/config:** `timeout=5.0 s`, `max_results=3` (1-10),
   `max_query_chars=240`, `max_title_chars=100`, `max_snippet_chars=220`,
@@ -561,9 +562,11 @@ flowchart TD
     VLM -->|"2 failures"| LLMERR["Stop motors<br/>'Vision model is unavailable right now.'"]
     VLM --> DECIDE["Parse token and decide next action"]
     DECIDE -->|"search found"| FOUND["Show overlay; return found result"]
-    DECIDE -->|"search miss"| TURN["_run_vision_motion turn_right 45<br/>(restore heading after final miss)"]
+    DECIDE -->|"search miss (steps 1-7)"| TURN["_run_vision_motion turn_right 45"]
+    DECIDE -->|"search miss (step 8)"| NOTFOUND["_run_vision_motion turn_right 45<br/>restore heading; return not found"]
     DECIDE -->|"come-here person visible"| APPROACH["_run_vision_motion turn (optional)<br/>+ move_forward 1.0-1.5 s"]
-    DECIDE -->|"come-here no person"| SCAN["_run_vision_motion turn toward<br/>last-seen side or right 45"]
+    DECIDE -->|"come-here no person (<15)"| SCAN["_run_vision_motion turn toward<br/>last-seen side or right 45"]
+    DECIDE -->|"come-here 15 attempts"| MAXATT["Stop motors; return could not reach"]
     DECIDE -->|"come-here close"| CLOSE["Stop motors; return 'I'm here!'"]
     TURN --> WAIT["_wait_for_motion_stopped<br/>poll motion.json; cancel-aware"]
     APPROACH --> WAIT
@@ -572,6 +575,8 @@ flowchart TD
     WAIT -->|"cancel"| STOP["Stop motors; return cancelled; suppress stale TTS"]
     WAIT -->|"timeout/error/blocked"| SAFE["Stop motors; return obstacle/motor error"]
     FOUND --> MET["Telemetry: vision_navigation_started/completed/cancelled"]
+    NOTFOUND --> MET
+    MAXATT --> MET
     CAMERR --> MET
     LLMERR --> MET
     CLOSE --> MET
@@ -614,23 +619,26 @@ section 13 for rollback). Button and socket commands (`START_RECORDING`,
 flowchart TD
     T["Completed VOSK transcript"] --> R["Stage 1 router<br/>fixed priority order"]
     R -->|"1 REPEAT_COMMAND (enabled + match)"| REP["Direct echo handler<br/>payload / empty prompt / refusal<br/>no LLM, tools, or network"]
-    R -->|"2 VOLUME_COMMAND"| VP{"Absolute percent parsed?"}
+    R -->|"2 MOTOR_STOP"| STOP["Direct motor stop / emergency stop"]
+    R -->|"3 Negation guard (don't / never + action)"| CHAT["Regular local LLM chat<br/>no robot tools"]
+    R -->|"4 Explicit WEB_SEARCH / source follow-up (enabled)"| WEB["Direct web search handler<br/>source follow-up or Brave + local summary/fallback"]
+    R -->|"5 VOLUME_COMMAND"| VP{"Absolute percent parsed?"}
     VP -->|yes| VOL["Direct set_volume()<br/>no LLM"]
     VP -->|no| S2["Stage 2 LLM<br/>scoped tool schema only"]
-    R -->|"3-5 TIME / DATE / CAMERA"| D1["Direct zero-parameter handlers<br/>time / date / camera capture + VLM"]
-    R -->|"6 MOTOR_STOP"| STOP["Direct motor stop / emergency stop"]
-    R -->|"7 SHUTDOWN_COMMAND"| S2
-    R -->|"8-11 MOTOR_FORWARD/BACKWARD/LEFT/RIGHT"| S2
-    R -->|"12 MOTOR_EXPLORE"| EXPL["Direct explore mode"]
-    R -->|"13 DISTANCE_QUERY"| DIST["Direct ultrasonic distance"]
-    R -->|"14 WEB_SEARCH (enabled)"| WEB["Direct web search handler<br/>source follow-up or Brave + local summary/fallback"]
-    R -->|"15-16 VISION_SEARCH / VISION_COME_HERE"| VIS["Direct background vision worker<br/>interruptible with stop or K1"]
-    R -->|"17 SYSTEM_DIAGNOSTICS (enabled)"| PULSE["Direct read-only Pulse diagnostics"]
-    R -->|"no category"| CHAT["Regular local LLM chat<br/>no robot tools"]
+    R -->|"6-8 TIME / DATE / CAMERA"| D1["Direct zero-parameter handlers<br/>time / date / camera capture + VLM"]
+    R -->|"9 SHUTDOWN_COMMAND"| SHUT["Two-turn spoken confirmation<br/>ask yes/no -> yes executes shutdown"]
+    R -->|"10-13 MOTOR_FORWARD/BACKWARD/LEFT/RIGHT"| S2
+    R -->|"14 MOTOR_EXPLORE"| EXPL["Direct explore mode"]
+    R -->|"15 DISTANCE_QUERY"| DIST["Direct ultrasonic distance"]
+    R -->|"16 Auto WEB_SEARCH hints (enabled + auto_search)"| WEB
+    R -->|"17-18 VISION_SEARCH / VISION_COME_HERE"| VIS["Direct background vision worker<br/>interruptible with stop or K1"]
+    R -->|"19 SYSTEM_DIAGNOSTICS (enabled)"| PULSE["Direct read-only Pulse diagnostics"]
+    R -->|"no category"| CHAT
     REP --> OUT["TTS / Q&A display / telemetry / follow-up"]
     VOL --> OUT
     D1 --> OUT
     STOP --> OUT
+    SHUT --> OUT
     EXPL --> OUT
     DIST --> OUT
     WEB --> OUT
@@ -643,32 +651,36 @@ flowchart TD
 | Priority | Category | Example triggers | Execution path | LLM? |
 |---|---|---|---|---|
 | 1 | `REPEAT_COMMAND` | "repeat after me anything", "say after me hello", "echo hello", "copy me good night" | Direct `_handle_repeat_command`; payload echo/empty prompt/too-long refusal; no tools/network/actions | No |
-| 2 | `VOLUME_COMMAND` | "set volume to 50%", "volume to forty percent", "sit volume to forty percent", "turn volume up" | Absolute percent parsed -> direct `set_volume()`; relative -> Stage 2 scoped `set_volume` tool | Only relative |
-| 3 | `TIME_COMMAND` | "what time is it", "tell me the time" | Direct `get_current_time()` | No |
-| 4 | `DATE_COMMAND` | "what's the date today", "what day is it" | Direct `get_current_date()` | No |
-| 5 | `CAMERA_COMMAND` | "take a picture", "use camera", "what do you see" | Direct `capture_camera()` + VLM description | No command parser (VLM describes) |
-| 6 | `MOTOR_STOP` | "stop", "halt", "stop moving", "cancel search" | Direct `motor_stop()` / emergency stop | No |
-| 7 | `SHUTDOWN_COMMAND` | "shutdown system", "shut down", "power off", "turn off the robot" | Stage 2 scoped `shutdown_system` tool | Yes |
-| 8 | `MOTOR_FORWARD` | "go forward", "move forward 2 seconds", "move ahead" | Stage 2 scoped `motor_forward` (speed/duration) | Yes |
-| 9 | `MOTOR_BACKWARD` | "go back", "move backward", "reverse", "back up" | Stage 2 scoped `motor_backward` (speed/duration) | Yes |
-| 10 | `MOTOR_LEFT` | "turn left", "rotate left 90 degrees", "left turn" | Stage 2 scoped `motor_left` (speed/angle) | Yes |
-| 11 | `MOTOR_RIGHT` | "turn right", "spin right", "right turn" | Stage 2 scoped `motor_right` (speed/angle) | Yes |
-| 12 | `MOTOR_EXPLORE` | "explore", "start exploring", "roam around", "wander around" | Direct `motor_explore()` | No |
-| 13 | `DISTANCE_QUERY` | "how far is the obstacle", "what's the distance", "check distance" | Direct `get_distance()` | No |
-| 14 | `WEB_SEARCH` | explicit search, current-info/weather hints, "where did you find that" | Direct `_handle_web_search`: source follow-up from memory, or Brave query + sanitized local summary/fallback; no robot tools exposed | Summary only |
-| 15 | `VISION_SEARCH` | "find my phone", "look for the red ball", "scan for my keys" | Direct background vision worker: settled 45-degree scan, exact-token VLM, cancel-safe stop, heading restore; interruptible with `stop`/K1 | No command parser |
-| 16 | `VISION_COME_HERE` | "come here", "come to me", "follow me" | Direct background vision worker: settled approach steps, last-seen-side search, obstacle/cancel safety; interruptible with `stop`/K1 | No command parser |
-| 17 | `SYSTEM_DIAGNOSTICS` | "check your vitals", "check your devices", "what is your local IP", "run full diagnostic" | Direct read-only Pulse collectors/formatter | No |
+| 2 | `MOTOR_STOP` | "stop", "halt", "stop moving", "cancel search" | Direct `motor_stop()` / emergency stop | No |
+| 3 | Negation guard | "don't shut down", "do not move forward", "never turn left" | Prevents negated actions from triggering commands; falls through to regular chat | Yes (chat) |
+| 4 | `WEB_SEARCH` (explicit / source) | "search the web for ...", "look up ...", "google ...", "where did you find that" | Direct `_handle_web_search`: source follow-up from memory, or Brave query + sanitized local summary/fallback; no robot tools exposed | Summary only |
+| 5 | `VOLUME_COMMAND` | "set volume to 50%", "volume to forty percent", "sit volume to forty percent", "turn volume up" | Absolute percent parsed -> direct `set_volume()`; relative -> Stage 2 scoped `set_volume` tool | Only relative |
+| 6 | `TIME_COMMAND` | "what time is it", "tell me the time" | Direct `get_current_time()` | No |
+| 7 | `DATE_COMMAND` | "what's the date today", "what day is it" | Direct `get_current_date()` | No |
+| 8 | `CAMERA_COMMAND` | "take a picture", "use camera", "what do you see" | Direct `capture_camera()` + VLM description | No command parser (VLM describes) |
+| 9 | `SHUTDOWN_COMMAND` | "shutdown system", "shut down", "power off", "turn off the robot" | Two-turn spoken confirmation (`"Are you sure you want to shut down?"` -> `"yes"` calls `shutdown_system()`, `"no"`/timeout cancels) | No |
+| 10 | `MOTOR_FORWARD` | "go forward", "move forward 2 seconds", "move ahead" | Stage 2 scoped `motor_forward` (speed/duration) | Yes |
+| 11 | `MOTOR_BACKWARD` | "go back", "move backward", "reverse", "back up" | Stage 2 scoped `motor_backward` (speed/duration) | Yes |
+| 12 | `MOTOR_LEFT` | "turn left", "rotate left 90 degrees", "left turn" | Stage 2 scoped `motor_left` (speed/angle) | Yes |
+| 13 | `MOTOR_RIGHT` | "turn right", "spin right", "right turn" | Stage 2 scoped `motor_right` (speed/angle) | Yes |
+| 14 | `MOTOR_EXPLORE` | "explore", "start exploring", "roam around", "wander around" | Direct `motor_explore()` | No |
+| 15 | `DISTANCE_QUERY` | "how far is the obstacle", "what's the distance", "check distance" | Direct `get_distance()` | No |
+| 16 | `WEB_SEARCH` (auto hints) | current/today weather/forecast, latest news, prices, scores | Direct `_handle_web_search` when `[web_search] auto_search = true` | Summary only |
+| 17 | `VISION_SEARCH` | "find my phone", "look for the red ball", "scan for my keys" | Direct background vision worker: settled 45-degree scan, exact-token VLM, cancel-safe stop, heading restore; interruptible with `stop`/K1 | No command parser |
+| 18 | `VISION_COME_HERE` | "come here", "come to me", "follow me" | Direct background vision worker: settled approach steps, last-seen-side search, obstacle/cancel safety; interruptible with `stop`/K1 | No command parser |
+| 19 | `SYSTEM_DIAGNOSTICS` | "check your vitals", "check your devices", "what is your local IP", "run full diagnostic" | Direct read-only Pulse collectors/formatter | No |
 | none | `CHAT` | "tell me a joke", "how does memory work", general questions | Local LLM chat with recent history and no robot tools | Yes |
 
 **Precedence guarantees:** repeat echo is first so payload words (`stop
 moving`, `take a picture`, `shut down`, etc.) can never trigger actions;
-`MOTOR_STOP` is before `SHUTDOWN_COMMAND` so "stop" is never mistaken for
-shutdown; `WEB_SEARCH` is before `VISION_SEARCH` so "look up the latest news"
-is not a physical object search; `SYSTEM_DIAGNOSTICS` is last so explicit
-action commands keep precedence. Stage 2 receives only the matching tool
-schema (`CATEGORY_TOOL_MAP`); if the LLM returns no tool call, the chatbot asks
-for clarification. Regular chat never exposes tools.
+`MOTOR_STOP` is next so "stop" always wins; negated action phrases fall through
+to chat instead of triggering motors or shutdown; explicit `WEB_SEARCH` phrases
+run before action regexes so `"search the web for how to shut down"` is
+searched rather than executed; `SHUTDOWN_COMMAND` requires explicit two-turn
+spoken confirmation before powering off; and `SYSTEM_DIAGNOSTICS` is last so
+explicit action commands keep precedence. Stage 2 receives only the matching
+tool schema (`CATEGORY_TOOL_MAP`); if the LLM returns no tool call, the chatbot
+asks for clarification. Regular chat never exposes tools.
 
 **Android remote API entry points:** the Android app does not add voice
 categories. Its paired HTTPS `POST /api/v1/control/assistant` sends
@@ -844,7 +856,7 @@ sequenceDiagram
     U->>A: Tap Pair
     A->>R: TLS probe + POST /api/v1/pair/request (pinned cert)
     R->>C: STATUS check idle/wake_listening
-    R->>S: pairing.json active + QR PNG + 6-digit code + safety fingerprint + 120 s countdown
+    R->>S: pairing.json active + QR PNG + 6-digit code + 64-bit safety code + 120 s countdown
     R->>C: ANNOUNCE "Pairing mode. Scan the QR code on my screen or enter the six digit code in the app."
     U->>A: Scan QR (pins cert + fills code) or enter 6-digit code + confirm fingerprint
     A->>R: POST /api/v1/pair {code, device_name, device_id}
@@ -862,23 +874,26 @@ flowchart LR
     A -->|"GET /camera/latest"| R
     A -->|"GET /camera/stream (MJPEG, live while driving)"| R
     A -->|"POST /system/power (confirm + hold)"| R
-    R -->|"chatbot socket: STATUS / TEXT_QUERY / ANNOUNCE / POWER_PREP / STOP_MOTION"| C["ai-chatbot"]
+    R -->|"chatbot socket: STATUS / TEXT_QUERY / ANNOUNCE / POWER_PREP / STOP_MOTION / START_RECORDING / STOP_RECORDING / CAMERA_CAPTURE / RESET"| C["ai-chatbot"]
     R -->|"motor socket: get_status / move / stop / explore / behavior"| M["motor_controller"]
     R -->|"read-only Pulse collectors"| D["system_diagnostics"]
     R -->|"camera lease + rpicam-vid frames"| CAM["Camera Module 3"]
     C -->|"camera_capture_slot"| CAM
     D -->|"camera_capture_slot (full diagnostic)"| CAM
     V["vision navigation captures"] -->|"camera_capture_slot"| CAM
-    ST["Android stream client"] -->|"newest-frame decode + backoff reconnect"| A
+    R -->|"MJPEG frames"| ST["Android stream client"]
+    ST -->|"conflated newest-frame decode + backoff reconnect"| A
     R -->|"202 accepted: POWER_PREP + motor stop + 3 s spoken warning"| PWR["shutdown -h now / systemctl reboot"]
 ```
 
 - **Token auth:** per-device tokens are returned once at pairing and stored
   hashed (`api_tokens.json`, `0600`); the bootstrap token remains for CLI
-  checks. `POST /api/v1/pair/self` revokes the calling device's token; the app
-  Unpair button clears its local profile. Pairing fails cleanly on bad codes
-  (5-attempt limit), expiry (`pairing_expired` spoken timeout), rate limit
-  (429), and busy robot (409, no screen change). No raw tokens/codes are logged.
+  checks. `POST /api/v1/pair/self` revokes the calling device's token and
+  re-checks drop any active SSE or MJPEG stream for that token. Pairing uses a
+  64-bit safety code (`XXXX-XXXX-XXXX-XXXX`) and fails cleanly on bad codes
+  (5-attempt limit), expiry (`pairing_expired` spoken timeout), active pairing
+  collision (`409 pairing_already_active`), rate limit (429), and busy robot
+  (409, no screen change). No raw tokens/codes are logged.
 - **Live camera:** `rpicam-vid --codec mjpeg` per selected Low/Medium/High
   profile; `camera_lease.py` makes the live stream yield when a still capture,
   vision navigation, or full diagnostic needs the camera. App rendering keeps

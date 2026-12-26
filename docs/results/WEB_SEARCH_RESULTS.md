@@ -117,7 +117,7 @@ Files changed:
 - `scripts/08-install-services.sh`: installs `/usr/local/bin/web_search.py`
   (0644); existing idempotent migration adds missing `[web_search]` keys and
   preserves explicit `enabled=false`.
-- `scripts-helpers/voice-bench-corpus.json`: 23 positive web-search fixtures
+- `scripts-helpers/voice-bench-corpus.json`: 26 positive web-search fixtures
   and 25 negative fixtures.
 - Tests/docs: `tests/unit/test_web_search.py`,
   `tests/e2e/test_chatbot_e2e.py`, `tests/unit/test_contracts.py`, README,

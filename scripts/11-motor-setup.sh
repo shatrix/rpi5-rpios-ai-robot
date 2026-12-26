@@ -117,7 +117,8 @@ mkdir -p /etc/motor-control
 mkdir -p /var/log
 
 # Optional runtime overrides (pins and calibrated motor constants remain in python/motor_controller.py)
-cat > /etc/motor-control/config.ini << 'EOF'
+if [ ! -f /etc/motor-control/config.ini ]; then
+    cat > /etc/motor-control/config.ini << 'EOF'
 [motors]
 # Default drive speed (0-100%); calibrated constants remain fallback
 default_speed = 70
@@ -130,10 +131,11 @@ obstacle_distance_cm = 20
 # Obstacle behavior: stop_only | backup | backup_and_turn
 behavior = backup_and_turn
 EOF
-
-chmod 644 /etc/motor-control/config.ini
-
-echo "✓ Configuration created: /etc/motor-control/config.ini"
+    chmod 644 /etc/motor-control/config.ini
+    echo "✓ Configuration created: /etc/motor-control/config.ini"
+else
+    echo "⊘ Existing configuration preserved: /etc/motor-control/config.ini"
+fi
 
 # ============================================================================
 # Summary

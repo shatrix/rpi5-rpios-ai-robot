@@ -24,10 +24,10 @@ jobs:
           python -m pip install -r requirements-dev.txt
 
       - name: Python compile check
-        run: python -m py_compile python/*.py
+        run: python -m py_compile python/*.py tools/vision-nav-bench.py scripts-helpers/voice-bench scripts-helpers/record-human-corpus
 
       - name: Ruff lint
-        run: ruff check python/ tests/
+        run: ruff check python/ tests/ tools/vision-nav-bench.py scripts-helpers/voice-bench scripts-helpers/record-human-corpus
 
       - name: Shell syntax (bash -n)
         run: |

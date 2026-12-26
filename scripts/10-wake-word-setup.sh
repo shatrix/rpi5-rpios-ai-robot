@@ -64,8 +64,8 @@ log "Downloading pre-trained wake word models..."
 
 cd /usr/share/openwakeword-models
 
-# Download Hey Jarvis model from GitHub releases v0.5.1 (temporary, will be replaced with custom "Hey Ruby")
-info "Downloading 'Hey Jarvis' model (temporary wake word)..."
+# Download Hey Jarvis ONNX model from GitHub releases v0.5.1
+info "Downloading 'Hey Jarvis' wake word model..."
 if ! wget -q --show-progress -O hey_jarvis_v0.1.onnx \
     "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/hey_jarvis_v0.1.onnx" 2>&1 | tee -a /var/log/rpi5-ai-robot-setup.log; then
     error "Failed to download Hey Jarvis model"
@@ -109,19 +109,18 @@ log "Wake Word Detection Setup Complete!"
 echo "========================================="
 echo ""
 echo "Installed models:"
-echo "  - Hey Jarvis (temporary wake word)"
-echo "  - Alexa (backup option)"
+echo "  - Hey Jarvis (default wake word, ONNX)"
+echo "  - Alexa (backup option, ONNX)"
 echo ""
 echo "Model directory: /usr/share/openwakeword-models"
 echo ""
 echo "NEXT STEPS:"
-echo "  1. The system will initially use 'Hey Jarvis' as the wake word"
-echo "  2. To train a custom 'Hey Ruby' model:"
+echo "  1. The system uses 'Hey Jarvis' (hey_jarvis_v0.1.onnx) by default"
+echo "  2. To train a custom OpenWakeWord ONNX model:"
 echo "     - Open: https://github.com/dscripka/openWakeWord#custom-models"
-echo "     - Use Google Colab to train 'hey ruby' model (~1 hour)"
-echo "     - Download hey_ruby_v1.tflite"
-echo "     - Copy to /usr/share/openwakeword-models/"
-echo "     - Update /etc/ai-chatbot/config.ini to use 'hey_ruby_v1'"
+echo "     - Export the trained model as .onnx (required on Python 3.13/aarch64)"
+echo "     - Copy the .onnx file to /usr/share/openwakeword-models/"
+echo "     - Update model_path in /etc/ai-chatbot/config.ini [wake_word]"
 echo ""
 echo "Configuration:"
 echo "  /etc/ai-chatbot/config.ini [wake_word] section"

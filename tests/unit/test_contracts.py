@@ -594,8 +594,11 @@ def test_no_rfc1918_private_ips_in_tracked_files():
     oct_172 = r"\b" + "172" + r"\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b"
     pattern = re.compile(f"({oct_192}|{oct_10}|{oct_172})")
 
-    text_exts = {".py", ".sh", ".md", ".qml", ".ini", ".txt", ".yml", ".yaml", ".service", ".conf", ""}
-    skip_dirs = {".git", "__pycache__", ".pytest_cache", ".ruff_cache"}
+    text_exts = {
+        ".py", ".sh", ".md", ".qml", ".ini", ".txt", ".yml", ".yaml",
+        ".service", ".conf", ".kt", ".kts", ".json", ".xml", ".svg", "",
+    }
+    skip_dirs = {".git", "__pycache__", ".pytest_cache", ".ruff_cache", ".gradle", ".kotlin", "build", ".idea"}
     self_path = Path(__file__).resolve()
 
     hits = []
@@ -716,13 +719,16 @@ def test_docs_command_inventory_and_mermaid_fences_have_no_gaps():
     # Every chatbot socket command in handle_command must be in README and AGENTS.
     chatbot_src = (REPO_ROOT / "python" / "ai-chatbot.py").read_text(encoding="utf-8")
     handler = chatbot_src[chatbot_src.index("def handle_command"):chatbot_src.index("def socket_handler")]
-    socket_commands = sorted(set(re.findall(r'command == "([A-Z_]+)"', handler)))
-    assert len(socket_commands) >= 7
+    socket_commands = sorted(
+        set(re.findall(r'command == "([A-Z_]+)"', handler))
+        | set(re.findall(r'command\.startswith\("([A-Z_]+):', handler))
+    )
+    assert len(socket_commands) >= 10
     readme_ipc = readme[readme.index("`/run/ai-robot/ai-chatbot.sock` accepts"):]
     readme_ipc = readme_ipc[:readme_ipc.index("Motor socket JSON actions")]
     for command in socket_commands:
-        assert f"`{command}`" in readme_ipc, f"README IPC table missing {command}"
-        assert f"`{command}`" in agents, f"AGENTS.md IPC contract missing {command}"
+        assert (f"`{command}`" in readme_ipc or f"`{command}:" in readme_ipc), f"README IPC table missing {command}"
+        assert (f"`{command}`" in agents or f"`{command}:" in agents), f"AGENTS.md IPC contract missing {command}"
 
     # Every motor socket JSON action in code must be documented in README.
     motor_src = (REPO_ROOT / "python" / "motor_controller.py").read_text(encoding="utf-8")

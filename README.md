@@ -201,7 +201,7 @@ flowchart LR
     ANDROID["Android app<br/>Shatrox companion<br/>TLS pinning + live MJPEG"]
     API["shatrox-api.service<br/>HTTPS REST/SSE/pairing/MJPEG"]
 
-    FACE <-->|"state.json / motion.json"| BOT
+    BOT -->|"state.json"| FACE
     BTN -->|"ai-chatbot.sock"| BOT
     ANDROID <-->|"pinned HTTPS LAN"| API
     API -->|"chatbot socket + text/announce/power"| BOT
@@ -234,8 +234,9 @@ stateDiagram-v2
     ANSWERING --> CAMERA: camera command
     CAMERA --> ANSWERING: VLM analysis starts
     CAMERA --> WAKE_LISTENING: camera error
-    SPEAKING --> FOLLOW_UP: reply + 0.4 s (new turn, no wake word)
-    FOLLOW_UP --> ANSWERING: follow-up speech
+    SPEAKING --> WAKE_LISTENING: playback complete
+    WAKE_LISTENING --> FOLLOW_UP: +0.4 s (new turn, no wake word)
+    FOLLOW_UP --> TRANSCRIBING: follow-up speech
     FOLLOW_UP --> WAKE_LISTENING: 5 s timeout / exit phrase / watchdog cleanup
     SPEAKING --> LISTENING: K1 barge-in cancels turn
 ```
@@ -244,23 +245,26 @@ stateDiagram-v2
 flowchart TD
     T["Completed VOSK transcript"] --> R["Stage 1 router<br/>fixed priority order"]
     R -->|"1 REPEAT_COMMAND (enabled + match)"| REP["Direct echo handler<br/>payload / empty prompt / refusal<br/>no LLM, tools, or network"]
-    R -->|"2 VOLUME_COMMAND"| VP{"Absolute percent parsed?"}
+    R -->|"2 MOTOR_STOP"| STOP["Direct motor stop / emergency stop"]
+    R -->|"3 Negation guard (don't / never + action)"| CHAT["Regular local LLM chat<br/>no robot tools"]
+    R -->|"4 Explicit WEB_SEARCH / source follow-up (enabled)"| WEB["Direct web search handler<br/>source follow-up or Brave + local summary/fallback"]
+    R -->|"5 VOLUME_COMMAND"| VP{"Absolute percent parsed?"}
     VP -->|yes| VOL["Direct set_volume()<br/>no LLM"]
     VP -->|no| S2["Stage 2 LLM<br/>scoped tool schema only"]
-    R -->|"3-5 TIME / DATE / CAMERA"| D1["Direct zero-parameter handlers<br/>time / date / camera capture + VLM"]
-    R -->|"6 MOTOR_STOP"| STOP["Direct motor stop / emergency stop"]
-    R -->|"7 SHUTDOWN_COMMAND"| S2
-    R -->|"8-11 MOTOR_FORWARD/BACKWARD/LEFT/RIGHT"| S2
-    R -->|"12 MOTOR_EXPLORE"| EXPL["Direct explore mode"]
-    R -->|"13 DISTANCE_QUERY"| DIST["Direct ultrasonic distance"]
-    R -->|"14 WEB_SEARCH (enabled)"| WEB["Direct web search handler<br/>source follow-up or Brave + local summary/fallback"]
-    R -->|"15-16 VISION_SEARCH / VISION_COME_HERE"| VIS["Direct background vision worker<br/>settled motion, cancel-safe<br/>interruptible with stop or K1"]
-    R -->|"17 SYSTEM_DIAGNOSTICS (enabled)"| PULSE["Direct read-only Pulse diagnostics"]
-    R -->|"no category"| CHAT["Regular local LLM chat<br/>no robot tools"]
+    R -->|"6-8 TIME / DATE / CAMERA"| D1["Direct zero-parameter handlers<br/>time / date / camera capture + VLM"]
+    R -->|"9 SHUTDOWN_COMMAND"| SHUT["Two-turn spoken confirmation<br/>ask yes/no -> yes executes shutdown"]
+    R -->|"10-13 MOTOR_FORWARD/BACKWARD/LEFT/RIGHT"| S2
+    R -->|"14 MOTOR_EXPLORE"| EXPL["Direct explore mode"]
+    R -->|"15 DISTANCE_QUERY"| DIST["Direct ultrasonic distance"]
+    R -->|"16 Auto WEB_SEARCH hints (enabled + auto_search)"| WEB
+    R -->|"17-18 VISION_SEARCH / VISION_COME_HERE"| VIS["Direct background vision worker<br/>settled motion, cancel-safe<br/>interruptible with stop or K1"]
+    R -->|"19 SYSTEM_DIAGNOSTICS (enabled)"| PULSE["Direct read-only Pulse diagnostics"]
+    R -->|"no category"| CHAT
     REP --> OUT["TTS / Q&A display / telemetry / follow-up"]
     VOL --> OUT
     D1 --> OUT
     STOP --> OUT
+    SHUT --> OUT
     EXPL --> OUT
     DIST --> OUT
     WEB --> OUT
@@ -381,7 +385,7 @@ Logs use `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/run/ai-robot/d
 | Web source follow-up | `WEB_SEARCH` | Stage 1 direct local memory, no API call | "where did you find that", "what was your source", "where is that from" |
 | Vision search | `VISION_SEARCH` | Stage 1 direct background worker: settled 45-degree scan, exact-token VLM, cancel-safe stop, heading restore | "find my phone", "look for the red ball", "scan for my keys", "where is the cat in this room" |
 | Come here / follow | `VISION_COME_HERE` | Stage 1 direct background worker: settled approach steps, last-seen-side search, obstacle/cancel safety | "come here", "come to me", "follow me" |
-| System shutdown | `SHUTDOWN_COMMAND` | Stage 2 scoped `shutdown_system` tool | "shutdown system", "shut down", "power off", "turn off the robot" |
+| System shutdown | `SHUTDOWN_COMMAND` | Two-turn spoken confirmation ("Are you sure you want to shut down?" -> "yes" runs `shutdown_system()`; "no"/timeout cancels) | "shutdown system", "shut down", "power off", "turn off the robot" |
 | Regular chat | `CHAT` (no category) | Local LLM chat without robot tools | "tell me a joke", "how does memory work?", "what is the capital of Egypt?" |
 
 Motion/vision commands are interruptible with `"stop"`, K1, double-clap (while moving), or `STOP_MOTION` on the chatbot socket. See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on tests and expected logs.
@@ -405,8 +409,8 @@ are in [docs/ANDROID_APP.md](docs/ANDROID_APP.md); the approved design is in
 
 - **Discovery and pairing:** app discovers `_shatrox._tcp.local` via mDNS or
   accepts manual address entry. The app starts a 120-second pairing window;
-  the robot screen shows a QR code, large 6-digit code, and safety
-  fingerprint, and the robot speaks:
+  the robot screen shows a QR code, large 6-digit code, and 64-bit safety
+  fingerprint (`XXXX-XXXX-XXXX-XXXX`), and the robot speaks:
   `Pairing mode. Scan the QR code on my screen or enter the six digit code in the app.`
   QR scanning pins the self-signed TLS certificate automatically; manual code
   entry requires matching the safety fingerprint. On success the robot speaks

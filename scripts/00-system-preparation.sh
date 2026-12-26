@@ -83,7 +83,7 @@ DEBIAN_VERSION=$(cat /etc/debian_version | cut -d. -f1)
 echo "   Debian version: $DEBIAN_VERSION"
 
 if [ "$DEBIAN_VERSION" -lt 12 ]; then
-    echo "⚠️  WARNING: Debian $DEBIAN_VERSION detected. Recommended: Debian 13 (Bookworm)"
+    echo "⚠️  WARNING: Debian $DEBIAN_VERSION detected. Recommended: Debian 13 (Trixie)"
 fi
 
 echo ""
@@ -96,4 +96,5 @@ echo "  Architecture: $ARCH"
 echo "  Debian: $DEBIAN_VERSION"
 echo ""
 
-# Note: Filesystem expansion requires reboot, but we'll do that at the very end exit 0
+# Note: Filesystem expansion requires reboot if enabled separately
+exit 0

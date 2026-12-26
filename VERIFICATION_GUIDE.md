@@ -157,7 +157,7 @@ State transition: transcribing -> wake_listening
 | Motor moves/turns | "move forward 2 seconds" / "turn left 90 degrees" | Stage 2 scoped motor tool; ACK immediate, stops after duration |
 | Explore / distance | "explore" / "how far is the obstacle?" | Direct explore mode / direct ultrasonic distance |
 | Vision search / come here | "find my phone" / "come here" / "follow me" | Settled-motion background vision worker; exact-token VLM; "stop" or K1 always stops motors |
-| System shutdown | "shutdown system" / "power off" | Explicit Stage 2 scoped shutdown (test only when intended) |
+| System shutdown | "shutdown system" / "power off" | Two-turn spoken confirmation ("Are you sure you want to shut down?" -> "yes" shuts down; "no"/timeout cancels) |
 | Pulse vitals | "check your vitals" | Instant direct reply (<=2 sentences, no LLM) |
 | Pulse devices | "check your connected devices" | Quick read-only services/devices summary |
 | Pulse full diagnostic | "run full diagnostic" | Read-only full pass incl. temporary camera capture (no motor motion) |
@@ -348,7 +348,7 @@ See [docs/plans/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md](docs/plans/PULSE_SYSTEM_DIAGNO
 
 ## Phase 3 Brave Web Search Verification
 
-Automated coverage lives in `tests/unit/test_web_search.py` (secret formats/errors, config clamps, 23 trigger fixtures + 25 negatives, mocked Brave success/timeout/HTTP/429/malformed/empty/size/injection cases, cache TTL/eviction, prompt/sanitizer/fallback, bot integration/privacy/rollback) and the HTTP-stub E2E test `test_chatbot_e2e_web_search_uses_real_http_summary_and_no_secret_leak`. Config/install contracts are in `tests/unit/test_contracts.py`.
+Automated coverage lives in `tests/unit/test_web_search.py` (secret formats/errors, config clamps, 26 trigger fixtures + 25 negatives, mocked Brave success/timeout/HTTP/429/malformed/empty/size/injection cases, cache TTL/eviction, prompt/sanitizer/fallback, bot integration/privacy/rollback) and the HTTP-stub E2E test `test_chatbot_e2e_web_search_uses_real_http_summary_and_no_secret_leak`. Config/install contracts are in `tests/unit/test_contracts.py`.
 
 Local checks:
 
@@ -518,7 +518,7 @@ curl -sk https://127.0.0.1:8081/api/v1/health
 # expect {"status":"ok","service":"shatrox-api","api_version":1,"enabled":true,...}
 sudo grep -A16 '^\[api\]' /etc/ai-chatbot/config.ini
 sudo journalctl -u shatrox-api -n 100 --no-pager
-bash scripts-helpers/verify-robot.sh   # includes API service/TLS/health/info checks
+sudo bash scripts-helpers/verify-robot.sh   # includes API service/TLS/health/info checks
 ```
 
 Expected logs for the API:
@@ -550,7 +550,8 @@ Hands-on pairing/control checks on a physical Android 17 phone:
    pairing completes, robot speaks `Your phone is now paired.`, screen briefly
    shows `PHONE PAIRED`, and the app opens Monitor showing the robot name.
 4. **Manual code pairing (second device or camera denied):** confirm the app
-   shows the same `XXXX-XXXX` safety fingerprint as the robot screen, enter the
+   shows the same 64-bit `XXXX-XXXX-XXXX-XXXX` safety fingerprint as the robot
+   screen, enter the
    6-digit code, check the fingerprint confirmation box, and pair. Verify wrong
    codes report remaining attempts (max 5) and lock out with robot speech
    `Pairing failed.`; let a window expire to verify HTTP 410/`pairing_expired`
