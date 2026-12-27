@@ -324,4 +324,36 @@ class RobotRepositoryTest {
         val request = server.takeRequest()
         assertTrue(request.path!!.startsWith("/api/v1/camera/stream?profile=low"))
     }
+
+    @Test
+    fun motionHoldRequestSerializesHoldAndTtl() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"ok":true,"message":"Moving forward."}""")
+        )
+        val result = repository.motion(
+            profile,
+            MotionRequest(action = "move_forward", speed = 80, hold = true, ttl = 0.55),
+        )
+        assertTrue(result is ApiResult.Success)
+        val request = server.takeRequest()
+        assertEquals("/api/v1/control/motion", request.path)
+        val body = request.body.readUtf8()
+        assertTrue(body.contains("\"action\":\"move_forward\""))
+        assertTrue(body.contains("\"speed\":80"))
+        assertTrue(body.contains("\"hold\":true"))
+        assertTrue(body.contains("\"ttl\":0.55"))
+
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"ok":true,"message":"Motors stopped."}""")
+        )
+        val stopRes = repository.silentStop(profile)
+        assertTrue(stopRes is ApiResult.Success)
+        val stopReq = server.takeRequest()
+        assertEquals("/api/v1/control/motion", stopReq.path)
+        assertTrue(stopReq.body.readUtf8().contains("\"action\":\"stop\""))
+    }
 }

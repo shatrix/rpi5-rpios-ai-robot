@@ -45,6 +45,7 @@ class SettingsStore(
     private val liveViewKey = booleanPreferencesKey("pref_live_view_enabled")
     private val streamProfileKey = stringPreferencesKey("pref_stream_profile")
     private val hapticsKey = booleanPreferencesKey("pref_haptics_enabled")
+    private val driveModeKey = stringPreferencesKey("pref_drive_mode")
 
     override val settings: Flow<AppSettings> = dataStore.data
         .catch { error ->
@@ -75,6 +76,7 @@ class SettingsStore(
                     liveViewEnabled = prefs[liveViewKey] ?: false,
                     streamProfile = prefs[streamProfileKey] ?: "medium",
                     hapticsEnabled = prefs[hapticsKey] ?: true,
+                    driveMode = DriveMode.fromStorage(prefs[driveModeKey]),
                 ),
             )
         }
@@ -114,6 +116,7 @@ class SettingsStore(
             prefs[liveViewKey] = preferences.liveViewEnabled
             prefs[streamProfileKey] = preferences.streamProfile
             prefs[hapticsKey] = preferences.hapticsEnabled
+            prefs[driveModeKey] = preferences.driveMode.storageValue
         }
     }
 }

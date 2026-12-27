@@ -287,7 +287,7 @@ def build_portrait(doc: Doc) -> None:
     doc.text(frame, 80, 196, 920, "Your robot,\nin your pocket.", 116, WARM_MIST,
              style="ExtraBold", lh="112%", name="headline")
     doc.text(frame, 82, 488, 920,
-             "Monitor, drive, and diagnose your robot —\npaired securely on your local network.",
+             "Monitor, drive, and diagnose your robot.\nPaired securely on your local network.",
              38, SUBTLE_TEXT, style="Regular", lh="145%", name="subline")
 
     chips = [

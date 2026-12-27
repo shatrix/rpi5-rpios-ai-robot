@@ -1,7 +1,16 @@
 package dev.shatrox.robot.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,38 +18,64 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.shatrox.robot.BuildConfig
+import dev.shatrox.robot.R
+import dev.shatrox.robot.data.DriveMode
 import dev.shatrox.robot.data.RobotPreferences
 import dev.shatrox.robot.data.ThemeMode
+import dev.shatrox.robot.data.safetyCodeForFingerprint
 import dev.shatrox.robot.ui.RobotUiState
-import dev.shatrox.robot.ui.components.EmptyHint
 import dev.shatrox.robot.ui.components.HoldToConfirmButton
 import dev.shatrox.robot.ui.components.InfoRow
-import dev.shatrox.robot.ui.components.SectionCard
-import dev.shatrox.robot.ui.components.SelectionButton
+import dev.shatrox.robot.ui.components.Pill
+import dev.shatrox.robot.ui.components.SegmentedControl
+import dev.shatrox.robot.ui.components.TactileCard
+import dev.shatrox.robot.ui.theme.MonoFamily
+import dev.shatrox.robot.ui.theme.ShatroxTheme
+
+private enum class PendingPowerAction(
+    val title: String,
+    val description: String,
+    val holdLabel: String,
+) {
+    SHUTDOWN(
+        title = "Shut down robot?",
+        description = "Shatrox will stop the motors, speak a 3 second warning, and power off the Raspberry Pi.",
+        holdLabel = "Hold to shut down",
+    ),
+    REBOOT(
+        title = "Reboot robot?",
+        description = "Shatrox will stop the motors, speak a 3 second warning, and restart the Raspberry Pi.",
+        holdLabel = "Hold to reboot",
+    ),
+}
 
 @Composable
 fun SettingsScreen(
@@ -52,280 +87,407 @@ fun SettingsScreen(
     onShutdown: () -> Unit,
     onReboot: () -> Unit,
 ) {
+    val c = ShatroxTheme.colors
+    val context = LocalContext.current
     val profile = state.profile
-    val preferences = state.preferences
-    var showUnpairDialog by remember { mutableStateOf(false) }
-    var showForgetDialog by remember { mutableStateOf(false) }
-    var pendingPowerAction by remember { mutableStateOf<String?>(null) }
+    val prefs = state.preferences
+    val online = state.live != null && state.liveError == null
+    val safetyCode = profile.certificateSafetyCode.ifBlank {
+        safetyCodeForFingerprint(profile.certificateFingerprint)
+    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp)
-            .testTag("settingsScreen"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    var showProtocolDetails by rememberSaveable { mutableStateOf(false) }
+    var copiedNotice by remember { mutableStateOf(false) }
+    var showUnpairConfirm by remember { mutableStateOf(false) }
+    var showForgetConfirm by remember { mutableStateOf(false) }
+    var pendingPower by remember { mutableStateOf<PendingPowerAction?>(null) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        SectionCard(title = "Robot connection") {
-            InfoRow("Robot", profile.robotName.ifBlank { "Shatrox" })
-            InfoRow("Address", "${profile.host}:${profile.port}", monospace = true)
-            InfoRow("Server ID", profile.serverId.ifBlank { "n/a" }, monospace = true)
-            InfoRow(
-                "Safety fingerprint",
-                profile.certificateSafetyCode.ifBlank { "n/a" },
-                monospace = true,
-            )
-            InfoRow("API version", profile.apiVersion.toString())
-            Spacer(Modifier.height(8.dp))
-            state.info?.let { info ->
-                InfoRow("Backend", info.backend.ifBlank { "n/a" })
-                if (info.model.isNotBlank()) {
-                    InfoRow("Model", info.model)
-                }
-                if (info.capabilities.cameraStreamProfiles.isNotEmpty()) {
-                    InfoRow(
-                        "Stream profiles",
-                        info.capabilities.cameraStreamProfiles.joinToString(", "),
+        // 1. Robot Connection & 64-bit Safety Fingerprint Card
+        item {
+            TactileCard(radius = 18.dp, contentPadding = 16.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.shatrox_app_icon),
+                        contentDescription = "Shatrox",
+                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = profile.robotName.ifBlank { "Shatrox" },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = c.text,
+                        )
+                        Text(
+                            text = "${profile.host}:${profile.port} · TLS Pinned",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.textMuted,
+                        )
+                    }
+                    Pill(
+                        text = if (online) "ONLINE" else "OFFLINE",
+                        color = if (online) c.green else c.orange,
+                        background = if (online) c.greenDim else c.orangeDim,
                     )
                 }
-            }
-            Spacer(Modifier.height(8.dp))
-            Button(
-                onClick = onTestConnection,
-                enabled = !state.testingConnection,
-                modifier = Modifier.fillMaxWidth().testTag("testConnectionButton"),
-            ) {
-                if (state.testingConnection) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                } else {
-                    Text("Test connection")
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = { showUnpairDialog = true },
-                modifier = Modifier.fillMaxWidth().testTag("unpairButton"),
-            ) {
-                Text("Unpair this phone", maxLines = 1)
-            }
-            state.connectionTest?.let { test ->
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = test.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (test.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                    modifier = Modifier.testTag("connectionTestResult"),
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            TextButton(onClick = { showForgetDialog = true }) {
-                Text("Forget robot locally")
-            }
-        }
 
-        SectionCard(title = "Appearance") {
-            Text(
-                text = "Theme",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf(
-                    ThemeMode.SYSTEM to "System",
-                    ThemeMode.LIGHT to "Light",
-                    ThemeMode.DARK to "Dark",
-                ).forEach { (mode, label) ->
-                    SelectionButton(
-                        text = label,
-                        selected = preferences.themeMode == mode,
-                        onClick = { onUpdatePreferences(preferences.copy(themeMode = mode)) },
-                        modifier = Modifier.weight(1f).testTag("theme_${mode.storageValue}"),
-                    )
-                }
-            }
-            EmptyHint("Both themes use the Shatrox Tactile Amber brand palette.")
-        }
+                Spacer(Modifier.height(14.dp))
 
-        SectionCard(title = "Live camera and feedback") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Live view on Control screen", style = MaterialTheme.typography.bodyMedium)
+                // Recessed 64-bit Safety Fingerprint box
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = c.cardElevated,
+                    border = BorderStroke(1.dp, c.hairline),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("64-BIT SAFETY FINGERPRINT", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = safetyCode.ifBlank { "Not pinned" },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = MonoFamily,
+                                color = c.primary,
+                            )
+                        }
+                        Text(
+                            text = if (copiedNotice) "Copied" else "Copy",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (copiedNotice) c.green else c.textMuted,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = safetyCode.isNotBlank()) {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Shatrox Fingerprint", safetyCode))
+                                    copiedNotice = true
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = onTestConnection,
+                        enabled = !state.testingConnection,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
+                        modifier = Modifier.weight(1f).height(42.dp).testTag("testConnectionButton"),
+                    ) {
+                        Text(
+                            text = if (state.testingConnection) "Testing..." else "Test connection",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showUnpairConfirm = true },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, c.hairline),
+                        modifier = Modifier.weight(1f).height(42.dp).testTag("unpairButton"),
+                    ) {
+                        Text("Unpair phone", style = MaterialTheme.typography.labelLarge, color = c.text)
+                    }
+                }
+
+                state.connectionTest?.let { test ->
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (test.ok) c.greenDim else c.orangeDim,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = test.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (test.ok) c.green else c.orange,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        "Start MJPEG streaming when Control is open.",
+                        text = if (showProtocolDetails) "Protocol & server details ▾" else "Protocol & server details ▸",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = c.textMuted,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { showProtocolDetails = !showProtocolDetails }
+                            .padding(vertical = 4.dp),
+                    )
+                    Text(
+                        text = "Forget locally",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.orange,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { showForgetConfirm = true }
+                            .padding(vertical = 4.dp)
+                            .testTag("forgetLocallyButton"),
                     )
                 }
-                Switch(
-                    checked = preferences.liveViewEnabled,
-                    onCheckedChange = { onUpdatePreferences(preferences.copy(liveViewEnabled = it)) },
-                    modifier = Modifier.semantics { contentDescription = "Live view on Control screen" },
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Text("Default stream quality", style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf("low" to "Low", "medium" to "Medium", "high" to "High").forEach { (value, label) ->
-                    SelectionButton(
-                        text = label,
-                        selected = preferences.streamProfile == value,
-                        onClick = { onUpdatePreferences(preferences.copy(streamProfile = value)) },
-                        modifier = Modifier.weight(1f),
-                    )
+
+                if (showProtocolDetails) {
+                    Spacer(Modifier.height(8.dp))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(c.hairline))
+                    Spacer(Modifier.height(8.dp))
+                    InfoRow("API version", "v${profile.apiVersion}", monospace = true)
+                    InfoRow("Server ID", profile.serverId.ifBlank { "n/a" }, monospace = true)
+                    InfoRow("Backend", state.info?.backend?.ifBlank { "n/a" } ?: "n/a", monospace = true)
+                    InfoRow("Model", state.info?.model?.ifBlank { "n/a" } ?: "n/a")
+                    InfoRow("Hold-to-drive API", if (state.info?.capabilities?.holdDrive == true) "Supported" else "Fallback")
                 }
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Haptic feedback", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Switch(
-                    checked = preferences.hapticsEnabled,
-                    onCheckedChange = { onUpdatePreferences(preferences.copy(hapticsEnabled = it)) },
-                    modifier = Modifier.semantics { contentDescription = "Haptic feedback" },
-                )
             }
         }
 
-        SectionCard(title = "Robot power") {
-            Text(
-                text = "Stops motors, cancels active work and asks the robot to speak a 3-second warning before powering off or rebooting.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = { pendingPowerAction = "reboot" },
-                    enabled = !state.actionBusy,
-                    modifier = Modifier.weight(1f).testTag("rebootRobotButton"),
-                ) {
-                    Text("Reboot robot")
-                }
-                Button(
-                    onClick = { pendingPowerAction = "shutdown" },
-                    enabled = !state.actionBusy,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
+        // 2. Appearance & Controls Card
+        item {
+            TactileCard(radius = 18.dp, contentPadding = 16.dp) {
+                Text("APPEARANCE & CONTROLS", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                Spacer(Modifier.height(12.dp))
+
+                Text("Theme", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.text)
+                Spacer(Modifier.height(6.dp))
+                SegmentedControl(
+                    options = listOf(
+                        ThemeMode.SYSTEM to "System",
+                        ThemeMode.LIGHT to "Light",
+                        ThemeMode.DARK to "Dark",
                     ),
-                    modifier = Modifier.weight(1f).testTag("shutdownRobotButton"),
+                    selected = prefs.themeMode,
+                    onSelect = { onUpdatePreferences(prefs.copy(themeMode = it)) },
+                    tagPrefix = "theme",
+                )
+
+                Spacer(Modifier.height(14.dp))
+                Text("Default live camera quality", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.text)
+                Spacer(Modifier.height(6.dp))
+                SegmentedControl(
+                    options = listOf("low" to "Low", "medium" to "Medium", "high" to "High"),
+                    selected = prefs.streamProfile,
+                    onSelect = { onUpdatePreferences(prefs.copy(streamProfile = it)) },
+                    tagPrefix = "quality",
+                )
+
+                Spacer(Modifier.height(14.dp))
+                Text("Default drive control", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.text)
+                Spacer(Modifier.height(6.dp))
+                SegmentedControl(
+                    options = listOf(DriveMode.HOLD to "Hold", DriveMode.STEP to "Step"),
+                    selected = prefs.driveMode,
+                    onSelect = { onUpdatePreferences(prefs.copy(driveMode = it)) },
+                    tagPrefix = "pref_drive",
+                )
+
+                Spacer(Modifier.height(14.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(c.hairline))
+                Spacer(Modifier.height(10.dp))
+
+                ToggleSettingRow(
+                    title = "Start live view in Drive",
+                    subtitle = "Auto-connect MJPEG stream when opening Drive",
+                    checked = prefs.liveViewEnabled,
+                    onCheckedChange = { onUpdatePreferences(prefs.copy(liveViewEnabled = it)) },
+                )
+                Spacer(Modifier.height(8.dp))
+                ToggleSettingRow(
+                    title = "Tactile haptic feedback",
+                    subtitle = "Distinct pulses for drive controls and E-Stop",
+                    checked = prefs.hapticsEnabled,
+                    onCheckedChange = { onUpdatePreferences(prefs.copy(hapticsEnabled = it)) },
+                )
+            }
+        }
+
+        // 3. Robot Power Danger Zone Card
+        item {
+            TactileCard(
+                radius = 18.dp,
+                containerColor = c.orangeDim,
+                borderColor = c.orange.copy(alpha = 0.65f),
+                contentPadding = 16.dp,
+            ) {
+                Text("ROBOT POWER  ·  HOLD TO CONFIRM", style = MaterialTheme.typography.labelSmall, color = c.orange)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Stops motors, cancels active work, and speaks a 3-second warning before powering off.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textMuted,
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Shut down robot")
+                    OutlinedButton(
+                        onClick = { pendingPower = PendingPowerAction.REBOOT },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.2.dp, c.orange),
+                        modifier = Modifier.weight(1f).height(44.dp).testTag("rebootRobotButton"),
+                    ) {
+                        Text("Reboot robot", style = MaterialTheme.typography.labelLarge, color = c.orange)
+                    }
+                    Button(
+                        onClick = { pendingPower = PendingPowerAction.SHUTDOWN },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = c.orange, contentColor = c.onOrange),
+                        modifier = Modifier.weight(1f).height(44.dp).testTag("shutdownRobotButton"),
+                    ) {
+                        Text("Shut down", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
 
-        SectionCard(title = "Help and about") {
+        // Footer version info
+        item {
             Text(
-                text = "Pairing: open this app, choose the robot, then check the robot screen for the QR code and 6-digit code.",
-                style = MaterialTheme.typography.bodySmall,
+                text = "Shatrox Companion v${BuildConfig.VERSION_NAME} · Local-first HTTPS + TLS Pinning",
+                style = MaterialTheme.typography.labelSmall,
+                color = c.textDim,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
             )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Troubleshooting: keep the phone and robot on the same Wi-Fi network. If discovery is blocked, enter the robot address manually. If the certificate fingerprint no longer matches, unpair and pair again.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Spacer(Modifier.height(8.dp))
-            InfoRow("App version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", monospace = true)
-            InfoRow("Brand", "Shatrox - Rox the Rover Kid")
-            InfoRow("Fonts", "Sora + IBM Plex Mono (OFL 1.1)")
-            InfoRow("Transport", "HTTPS + certificate pinning")
         }
     }
 
-    if (showUnpairDialog) {
+    if (showUnpairConfirm) {
         AlertDialog(
-            onDismissRequest = { showUnpairDialog = false },
-            title = { Text("Unpair this phone?") },
+            onDismissRequest = { showUnpairConfirm = false },
+            containerColor = c.card,
+            title = { Text("Unpair this phone?", color = c.text) },
             text = {
                 Text(
-                    "This revokes this phone's token on the robot and removes the pairing from the app. You will need to pair again from the robot screen."
+                    "This revokes the phone's device token on Shatrox and clears the pinned certificate here.",
+                    color = c.textMuted,
                 )
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
-                        showUnpairDialog = false
+                        showUnpairConfirm = false
                         onUnpair()
                     },
-                    modifier = Modifier.testTag("confirmUnpairButton"),
+                    colors = ButtonDefaults.buttonColors(containerColor = c.orange, contentColor = c.onOrange),
                 ) {
-                    Text("Unpair", color = MaterialTheme.colorScheme.error)
+                    Text("Unpair")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showUnpairDialog = false }) {
-                    Text("Cancel")
-                }
+                TextButton(onClick = { showUnpairConfirm = false }) { Text("Cancel") }
             },
         )
     }
 
-    if (showForgetDialog) {
+    if (showForgetConfirm) {
         AlertDialog(
-            onDismissRequest = { showForgetDialog = false },
-            title = { Text("Forget robot locally?") },
+            onDismissRequest = { showForgetConfirm = false },
+            containerColor = c.card,
+            title = { Text("Forget robot locally?", color = c.text) },
             text = {
                 Text(
-                    "This removes the robot pairing from this phone only. Use this if the robot is offline and you still want to clear local pairing data."
+                    "Clears saved host, token, and certificate pin on this phone without contacting the robot.",
+                    color = c.textMuted,
                 )
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
-                        showForgetDialog = false
+                        showForgetConfirm = false
                         onForgetLocally()
                     },
-                    modifier = Modifier.testTag("confirmForgetButton"),
+                    colors = ButtonDefaults.buttonColors(containerColor = c.orange, contentColor = c.onOrange),
                 ) {
-                    Text("Forget locally", color = MaterialTheme.colorScheme.error)
+                    Text("Forget")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showForgetDialog = false }) {
-                    Text("Cancel")
-                }
+                TextButton(onClick = { showForgetConfirm = false }) { Text("Cancel") }
             },
         )
     }
 
-    pendingPowerAction?.let { action ->
-        val isShutdown = action == "shutdown"
-        val title = if (isShutdown) "Shut down robot?" else "Reboot robot?"
-        val description = if (isShutdown) {
-            "Shatrox will stop its motors, speak 'Shutting down in 3 seconds.' and power off. You will need to power it on again to reconnect."
-        } else {
-            "Shatrox will stop its motors, speak 'Rebooting in 3 seconds.' and restart. The app will reconnect when the robot is back."
-        }
+    pendingPower?.let { action ->
         AlertDialog(
-            onDismissRequest = { pendingPowerAction = null },
-            title = { Text(title) },
+            onDismissRequest = { pendingPower = null },
+            containerColor = c.card,
+            title = { Text(action.title, color = c.text) },
             text = {
-                Column {
-                    Text(description, style = MaterialTheme.typography.bodyMedium)
-                    Spacer(Modifier.height(14.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text(action.description, style = MaterialTheme.typography.bodyMedium, color = c.textMuted)
                     HoldToConfirmButton(
-                        text = if (isShutdown) "Hold to shut down" else "Hold to reboot",
-                        enabled = !state.actionBusy,
-                        modifier = Modifier.testTag("confirmPowerButton"),
+                        text = action.holdLabel,
                         onConfirmed = {
-                            pendingPowerAction = null
-                            if (isShutdown) onShutdown() else onReboot()
+                            pendingPower = null
+                            when (action) {
+                                PendingPowerAction.SHUTDOWN -> onShutdown()
+                                PendingPowerAction.REBOOT -> onReboot()
+                            }
                         },
                     )
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { pendingPowerAction = null }) {
-                    Text("Cancel")
-                }
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { pendingPower = null }) { Text("Cancel") }
             },
+        )
+    }
+}
+
+@Composable
+private fun ToggleSettingRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val c = ShatroxTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.text)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.textMuted)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = c.onPrimary,
+                checkedTrackColor = c.primary,
+                uncheckedThumbColor = c.textMuted,
+                uncheckedTrackColor = c.cardElevated,
+                uncheckedBorderColor = c.hairline,
+            ),
         )
     }
 }

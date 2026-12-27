@@ -48,3 +48,6 @@ android/.idea/
 *.keystore
 keystore.properties
 signing.properties
+
+# Regenerable FigCraft preview renders
+design/android-ui-v2/previews/

@@ -224,7 +224,7 @@
  {
   "command": "text.create",
   "params": {
-   "text": "Monitor, drive, and diagnose your robot —\npaired securely on your local network.",
+   "text": "Monitor, drive, and diagnose your robot.\nPaired securely on your local network.",
    "x": 82,
    "y": 488,
    "parent": 2,

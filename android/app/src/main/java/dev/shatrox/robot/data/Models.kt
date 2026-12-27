@@ -35,11 +35,27 @@ data class RobotProfile(
             deviceToken.isNotBlank()
 }
 
+enum class DriveMode(val storageValue: String) {
+    HOLD("hold"),
+    STEP("step");
+
+    companion object {
+        fun fromStorage(value: String?): DriveMode =
+            entries.firstOrNull { it.storageValue == value } ?: HOLD
+    }
+}
+
+enum class DriveInputStyle {
+    DPAD,
+    STICK,
+}
+
 data class RobotPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val liveViewEnabled: Boolean = false,
     val streamProfile: String = "medium",
     val hapticsEnabled: Boolean = true,
+    val driveMode: DriveMode = DriveMode.HOLD,
 )
 
 data class AppSettings(
@@ -99,6 +115,7 @@ data class RobotCapabilities(
     @SerialName("camera_stream") val cameraStream: Boolean = false,
     @SerialName("camera_stream_profiles") val cameraStreamProfiles: List<String> = emptyList(),
     @SerialName("sse_events") val sseEvents: Boolean = false,
+    @SerialName("hold_drive") val holdDrive: Boolean = false,
 )
 
 @Serializable
@@ -252,6 +269,8 @@ data class MotionRequest(
     val speed: Int? = null,
     val duration: Double? = null,
     val angle: Double? = null,
+    val hold: Boolean? = null,
+    val ttl: Double? = null,
 )
 
 @Serializable

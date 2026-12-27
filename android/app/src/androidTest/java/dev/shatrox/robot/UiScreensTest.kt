@@ -9,15 +9,24 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.shatrox.robot.data.DevicesData
+import dev.shatrox.robot.data.DiagnosticsData
+import dev.shatrox.robot.data.DiagnosticsResponse
+import dev.shatrox.robot.data.DriveMode
 import dev.shatrox.robot.data.LiveResponse
 import dev.shatrox.robot.data.RobotCandidate
 import dev.shatrox.robot.data.RobotPreferences
 import dev.shatrox.robot.data.RobotProfile
 import dev.shatrox.robot.data.ThemeMode
+import dev.shatrox.robot.data.VitalsData
+import dev.shatrox.robot.ui.AssistantMessage
 import dev.shatrox.robot.ui.PairingPhase
 import dev.shatrox.robot.ui.PairingUiState
 import dev.shatrox.robot.ui.RobotUiState
-import dev.shatrox.robot.ui.screens.ControlScreen
+import dev.shatrox.robot.ui.screens.AssistantScreen
+import dev.shatrox.robot.ui.screens.DriveScreen
+import dev.shatrox.robot.ui.screens.HealthScreen
+import dev.shatrox.robot.ui.screens.HomeScreen
 import dev.shatrox.robot.ui.screens.OnboardingScreen
 import dev.shatrox.robot.ui.screens.SettingsScreen
 import dev.shatrox.robot.ui.theme.ShatroxTheme
@@ -122,34 +131,64 @@ class UiScreensTest {
         composeRule.onNodeWithTag("pairingSafetyCode").assertIsDisplayed()
         composeRule.onNodeWithTag("pairingCodeInput").assertIsDisplayed()
         composeRule.onNodeWithText("90 s", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("submitPairingCodeButton").performClick()
+        composeRule.onNodeWithTag("submitPairingCodeButton").performScrollTo().performClick()
         composeRule.runOnIdle { assertTrue(submitted) }
     }
 
     @Test
-    fun controlScreenStopsAndTogglesLiveView() {
+    fun homeScreenDisplaysSonarAndTriggersQuickCapture() {
+        var captured = false
+        composeRule.setContent {
+            ShatroxTheme(ThemeMode.DARK) {
+                HomeScreen(
+                    state = RobotUiState(
+                        settingsLoaded = true,
+                        profile = configuredProfile,
+                        live = LiveResponse(),
+                    ),
+                    onRefresh = {},
+                    onCapture = { captured = true },
+                    onExplore = {},
+                    onComeHere = {},
+                    onStartListening = {},
+                    onOpenAssistant = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("FRONT SONAR").assertIsDisplayed()
+        composeRule.onNodeWithTag("homeCaptureAction").performClick()
+        composeRule.runOnIdle { assertTrue(captured) }
+    }
+
+    @Test
+    fun driveScreenStopsAndTogglesLiveViewAndMode() {
         var stopped = false
         var updatedPreferences: RobotPreferences? = null
         composeRule.setContent {
             ShatroxTheme(ThemeMode.DARK) {
-                ControlScreen(
+                DriveScreen(
                     state = RobotUiState(
                         settingsLoaded = true,
                         profile = configuredProfile,
-                        preferences = RobotPreferences(liveViewEnabled = false),
+                        preferences = RobotPreferences(liveViewEnabled = false, driveMode = DriveMode.HOLD),
                         live = LiveResponse(),
                     ),
+                    landscapeFpv = false,
+                    onSetLandscapeFpv = {},
                     onMove = { _, _, _, _ -> },
+                    onStartHoldDrive = { _, _ -> },
+                    onUpdateHoldDrive = { _, _ -> },
+                    onStopHoldDrive = {},
                     onStop = { stopped = true },
                     onExplore = {},
                     onObstacleBehavior = {},
                     onSetVolume = {},
                     onCapture = {},
-                    onSendAssistant = {},
                     onStartListening = {},
                     onStopListening = {},
-                    onResetConversation = {},
                     onUpdatePreferences = { updatedPreferences = it },
+                    onSetStreamProfile = {},
                     onStartLiveStream = {},
                     onStopLiveStream = {},
                     onOpenSettings = {},
@@ -162,7 +201,72 @@ class UiScreensTest {
         composeRule.runOnIdle {
             assertEquals(true, updatedPreferences?.liveViewEnabled)
         }
-        composeRule.onNodeWithText("LIVE CAMERA").assertExists()
+        composeRule.onNodeWithTag("drive_mode_step").performClick()
+        composeRule.runOnIdle {
+            assertEquals(DriveMode.STEP, updatedPreferences?.driveMode)
+        }
+    }
+
+    @Test
+    fun assistantScreenSendsPrompt() {
+        var sentText = ""
+        composeRule.setContent {
+            ShatroxTheme(ThemeMode.DARK) {
+                AssistantScreen(
+                    state = RobotUiState(
+                        settingsLoaded = true,
+                        profile = configuredProfile,
+                        live = LiveResponse(),
+                        assistantMessages = listOf(
+                            AssistantMessage(id = "1", isUser = false, text = "Hello!", badge = "SHATROX"),
+                        ),
+                    ),
+                    onSendAssistant = { sentText = it },
+                    onStartListening = {},
+                    onStopListening = {},
+                    onResetConversation = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Hello!").assertIsDisplayed()
+        composeRule.onNodeWithTag("assistantInput").performTextInput("check vitals")
+        composeRule.onNodeWithTag("assistantSendButton").performClick()
+        composeRule.runOnIdle { assertEquals("check vitals", sentText) }
+    }
+
+    @Test
+    fun healthScreenDisplaysMetricsAndTriggersFullCheck() {
+        var fullRan = false
+        val diag = DiagnosticsResponse(
+            ok = true,
+            warningsCount = 0,
+            data = DiagnosticsData(
+                vitals = VitalsData(tempC = 46.2, memTotalMb = 4096, memAvailableMb = 2048, pmicExt5v = 4.98),
+                devices = DevicesData(
+                    services = mapOf("llama-server" to true, "ai-chatbot" to true),
+                    servicesActive = 2,
+                    servicesTotal = 2,
+                ),
+            ),
+        )
+        composeRule.setContent {
+            ShatroxTheme(ThemeMode.DARK) {
+                HealthScreen(
+                    state = RobotUiState(
+                        settingsLoaded = true,
+                        profile = configuredProfile,
+                        diagnostics = diag,
+                    ),
+                    onRefresh = {},
+                    onFullDiagnostic = { fullRan = true },
+                    onOpenSettings = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("All Systems Nominal").assertIsDisplayed()
+        composeRule.onNodeWithTag("fullDiagnosticButton").performClick()
+        composeRule.runOnIdle { assertTrue(fullRan) }
     }
 
     @Test
@@ -185,7 +289,7 @@ class UiScreensTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("theme_light").performScrollTo().performClick()
+        composeRule.onNodeWithTag("theme_light").performClick()
         composeRule.runOnIdle {
             assertEquals(ThemeMode.LIGHT, updatedPreferences?.themeMode)
         }

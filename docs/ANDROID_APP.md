@@ -153,7 +153,7 @@ request bodies.
 | POST | `/diagnostics/full` | yes | Full read-only diagnostic including temporary camera capture |
 | GET | `/camera/latest` | yes | Latest JPEG snapshot |
 | GET | `/camera/stream?profile=low\|medium\|high` | yes | MJPEG teleop stream with camera lease/preemption |
-| POST | `/control/motion` | yes | `{action, speed?, duration?, angle?}` move/turn command |
+| POST | `/control/motion` | yes | `{action, speed?, duration?, angle?, hold?, ttl?}` timed move/turn or dead-man hold drive (`hold: true`, `ttl: 0.2..1.0` s) |
 | POST | `/control/stop` | yes | Emergency stop (`STOP_MOTION` + motor stop fallback) |
 | POST | `/control/explore` | yes | `{enabled: bool}` explore start/stop |
 | POST | `/control/obstacle-behavior` | yes | `{behavior: stop_only\|backup\|backup_and_turn}` |
@@ -201,25 +201,44 @@ controls while waiting.
 
 ## 5. App UI
 
-- **Onboarding:** brand hero, nearby robot discovery, manual address entry,
-  pairing QR/manual-code screen, fingerprint confirmation, error and retry
-  states.
-- **Monitor:** live state pill, question/answer, motion/obstacle, service
-  health, sensors and drive, then camera snapshot with Capture &
-  describe/Refresh photo, and a clean warning list.
-- **Control:** persistent Emergency Stop, live MJPEG panel with on/off switch
-  and Low/Medium/High quality, drive pad with speed/duration/angle, explore
-  and obstacle behavior, volume, typed assistant commands, listen start/stop,
-  reset conversation, camera snapshot.
-- **Diagnostics:** warning-first summary, Refresh/Full diagnostic, vitals,
-  storage, network/IP, services, devices, system info.
-- **Settings:** connection/identity details, Test connection, Unpair this
-  phone, Forget locally, Theme System/Light/Dark, live view defaults and
-  quality, haptic toggle, robot power with hold-to-confirm dialogs, help/about.
-- **Branding:** dark and light themes use the Shatrox Tactile Amber palette
-  from `brand/README.md`; bundled Sora and IBM Plex Mono fonts with OFL
-  licenses; adaptive icon/splash from canonical Rox assets. Dynamic Material
-  You colors are disabled to preserve the brand.
+- **Navigation:** 4 bottom tabs (`Home`, `Drive`, `Assistant`, `Health`) with
+  custom 24 dp Shatrox vector icons, plus TopAppBar persistent Signal-Orange
+  `STOP` pill and `Settings` gear icon.
+- **Onboarding:** 3-step indicator (`1 Discover`, `2 Verify`, `3 Paired`),
+  nearby mDNS discovery, manual address entry, 2-line 64-bit safety fingerprint
+  card, prominent QR scan CTA with corner-bracket viewfinder, and 6-box
+  monospace OTP code input.
+- **Home:** pull-to-refresh live animated robot face mirroring QML state/gaze,
+  dual-arc front sonar radar card, 4 quick actions (`Capture`, `Explore`,
+  `Come here`, `Listen`), latest snapshot card with pinch-to-zoom fullscreen
+  viewer, and last exchange preview linking into Assistant.
+- **Drive:** zero-scroll FPV cockpit with pinned MJPEG viewport (`Off`/`Low`/
+  `Medium`/`High` quality selector), floating L/R sonar proximity HUD, compact
+  `60`/`80`/`100%` speed + `Hold`/`Step` mode + `Tune` modal bottom sheet
+  (step duration, turn angle, obstacle avoidance), D-Pad and Virtual Analog
+  Thumbstick switch with dead-man press-and-hold driving (`~550 ms` Pi
+  auto-stop watchdog) and center `STOP` puck, bottom quick dock (`Explore`,
+  press-and-hold `Mic PTT`, `Volume` bottom sheet), plus auto/toggled
+  full-bleed **Landscape FPV** controller.
+- **Assistant:** conversation bubble feed (with `PULSE`/`VISION`/`SHATROX`
+  tags and inline zoomable vision snapshots), quick command chips, and
+  IME-pinned composer bar with dedicated press-and-hold Robot Mic PTT.
+- **Health (Pulse):** pull-to-refresh status banner + `Full Check`, 2x2 visual
+  telemetry gauges (CPU Thermal, Memory, Storage, 5V Power & Uptime), 8-service
+  2-column matrix, and collapsible Network/Hardware/System accordion cards.
+- **Settings:** connection card with 64-bit safety fingerprint copy, Test
+  connection, Unpair this phone, Forget locally, Theme (`System`/`Light`/
+  `Dark` WCAG AA brand themes), default stream quality, default drive mode
+  (`Hold`/`Step`), live view and haptic toggles, and hold-to-confirm Robot
+  power danger zone.
+- **Design kit:** editable FigCraft v2 UI/UX spec lives in
+  `design/android-ui-v2/shatrox-android-v2.figcraft` (generated reproducibly
+  by `design/android-ui-v2/build_ui_kit.py`).
+- **Branding:** dark (`#000000` / `#171511` / `#F5B82E`) and WCAG AA light
+  (`#F4EFE6` / `#FDFBF7` / `#9A6B12`) Tactile Instrument themes use the
+  Shatrox brand palette from `brand/README.md`, bundled Sora and IBM Plex Mono
+  fonts (tabular numerals) with OFL licenses, and canonical Rox assets. Dynamic
+  Material You colors are disabled to preserve the brand.
 
 ### Screenshots
 
@@ -241,42 +260,53 @@ requires `figcraft-cli` and the bundled Sora / IBM Plex Mono fonts installed for
 <tr>
 <td width="50%">
 
-![Monitor dark](../images/android/shatrox-android-monitor-dark.png)
-*Monitor: robot status, sensors, and camera snapshot*
+![Home dark](../images/android/shatrox-android-monitor-dark.png)
+*Home: live animated robot face, dual-arc sonar radar, quick actions, and snapshot*
 
 </td>
 <td width="50%">
 
-![Control dark](../images/android/shatrox-android-control-dark.png)
-*Control: emergency stop, live camera, drive, and assistant*
+![Drive Cockpit dark](../images/android/shatrox-android-control-dark.png)
+*Drive Cockpit: live MJPEG viewport, sonar HUD, hold-to-drive D-Pad/Stick, and quick dock*
 
 </td>
 </tr>
 <tr>
 <td width="50%">
 
-![Diagnostics dark](../images/android/shatrox-android-diagnostics-dark.png)
-*Diagnostics: Pulse summary, vitals, storage, and devices*
+![Assistant dark](../images/android/shatrox-android-assistant-dark.png)
+*Assistant: conversation bubbles, inline vision snapshot, quick chips, and Mic PTT*
 
 </td>
+<td width="50%">
+
+![Health dark](../images/android/shatrox-android-diagnostics-dark.png)
+*Health (Pulse): nominal banner, 2x2 telemetry gauges, 8-service grid, and accordions*
+
+</td>
+</tr>
+<tr>
 <td width="50%">
 
 ![Settings dark](../images/android/shatrox-android-settings-dark.png)
-*Settings: connection, themes, live camera, and robot power*
+*Settings: 64-bit safety fingerprint, WCAG AA themes, drive defaults, and robot power*
+
+</td>
+<td width="50%">
+
+![Home light](../images/android/shatrox-android-monitor-light.png)
+*Light theme (WCAG AA): Home*
 
 </td>
 </tr>
 <tr>
 <td width="50%">
 
-![Monitor light](../images/android/shatrox-android-monitor-light.png)
-*Light theme: Monitor*
+![Drive Cockpit light](../images/android/shatrox-android-control-light.png)
+*Light theme (WCAG AA): Drive Cockpit*
 
 </td>
 <td width="50%">
-
-![Control light](../images/android/shatrox-android-control-light.png)
-*Light theme: Control*
 
 </td>
 </tr>

@@ -570,6 +570,16 @@ class RobotRepository(private val settingsStore: RobotSettingsStore) {
         }
     }
 
+    suspend fun silentStop(profile: RobotProfile): ApiResult<ActionResponse> {
+        return try {
+            ApiResult.Success(stopApiFor(profile).motion(MotionRequest(action = "stop", hold = true)))
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            mapFailure(error)
+        }
+    }
+
     suspend fun explore(profile: RobotProfile, enabled: Boolean): ApiResult<ActionResponse> =
         safeProfileCall(profile) { it.explore(ExploreRequest(enabled)) }
 

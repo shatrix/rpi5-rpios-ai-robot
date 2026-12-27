@@ -80,6 +80,15 @@ data class LiveStreamUi(
     val quality: String = "medium",
 )
 
+data class AssistantMessage(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val badge: String = "",
+    val photo: ImageBitmap? = null,
+    val timestampMs: Long = System.currentTimeMillis(),
+)
+
 data class RobotUiState(
     val settingsLoaded: Boolean = false,
     val profile: RobotProfile = RobotProfile(),
@@ -103,6 +112,8 @@ data class RobotUiState(
     val connectionTest: ConnectionTestResult? = null,
     val testingConnection: Boolean = false,
     val liveStream: LiveStreamUi = LiveStreamUi(),
+    val assistantMessages: List<AssistantMessage> = emptyList(),
+    val activeHoldDirection: String? = null,
 )
 
 sealed interface UiEvent {
@@ -128,6 +139,13 @@ class RobotViewModel(
     private var pairingJob: Job? = null
     private var pairingCountdownJob: Job? = null
     private var liveStreamJob: Job? = null
+    private var holdDriveJob: Job? = null
+    @Volatile
+    private var holdDriveAction: String? = null
+    @Volatile
+    private var holdDriveSpeed: Int = 80
+    private var lastSyncedQuestion: String = ""
+    private var lastSyncedAnswer: String = ""
     private var appForeground: Boolean = true
     private val activeActionCount = AtomicInteger(0)
     private var lastPhotoKey: Pair<String, Long?>? = null
@@ -174,7 +192,10 @@ class RobotViewModel(
         liveJob?.cancel()
         liveJob = null
         stopLiveStream(resetFrame = true)
+        cancelHoldDrive(sendStop = false)
         lastPhotoKey = null
+        lastSyncedQuestion = ""
+        lastSyncedAnswer = ""
         _uiState.update {
             it.copy(
                 live = null,
@@ -189,6 +210,8 @@ class RobotViewModel(
                 photoError = null,
                 photoBusy = false,
                 connectionTest = null,
+                assistantMessages = emptyList(),
+                activeHoldDirection = null,
             )
         }
         if (!profile.configured) return
@@ -231,6 +254,7 @@ class RobotViewModel(
         if (!foreground) {
             liveJob?.cancel()
             liveJob = null
+            cancelHoldDrive(sendStop = true)
             stopLiveStream(resetFrame = false)
             return
         }
@@ -254,12 +278,46 @@ class RobotViewModel(
     }
 
     private fun applyLive(profile: RobotProfile, live: LiveResponse) {
-        _uiState.update {
-            it.copy(
+        val q = live.state.question.trim()
+        val a = live.state.answer.trim()
+        val rawState = live.state.state.lowercase()
+        _uiState.update { current ->
+            var messages = current.assistantMessages
+            if (q.isNotBlank() && q != lastSyncedQuestion) {
+                lastSyncedQuestion = q
+                val lastUser = messages.lastOrNull { it.isUser }
+                if (lastUser == null || !lastUser.text.equals(q, ignoreCase = true)) {
+                    messages = (messages + AssistantMessage(
+                        id = "u-${System.nanoTime()}",
+                        isUser = true,
+                        text = q,
+                    )).takeLast(40)
+                }
+            }
+            if (a.isNotBlank() && a != lastSyncedAnswer) {
+                lastSyncedAnswer = a
+                val badge = when {
+                    rawState == "camera" || q.contains("see", ignoreCase = true) -> "VISION"
+                    q.contains("vital", ignoreCase = true) ||
+                        q.contains("status", ignoreCase = true) ||
+                        q.contains("diagnostic", ignoreCase = true) -> "PULSE"
+                    else -> "SHATROX"
+                }
+                val attachPhoto = if (badge == "VISION") current.photo else null
+                messages = (messages + AssistantMessage(
+                    id = "r-${System.nanoTime()}",
+                    isUser = false,
+                    text = a,
+                    badge = badge,
+                    photo = attachPhoto,
+                )).takeLast(40)
+            }
+            current.copy(
                 live = live,
                 liveError = null,
                 liveLoading = false,
                 lastUpdated = System.currentTimeMillis(),
+                assistantMessages = messages,
             )
         }
         if (live.camera.available) {
@@ -878,6 +936,7 @@ class RobotViewModel(
     }
 
     fun sendMotion(action: String, speed: Int, duration: Double, angle: Double) {
+        cancelHoldDrive(sendStop = false)
         val request = if (action == "move_forward" || action == "move_backward") {
             MotionRequest(action = action, speed = speed, duration = duration)
         } else {
@@ -886,7 +945,91 @@ class RobotViewModel(
         performAction { profile -> repository.motion(profile, request) }
     }
 
+    fun startHoldDrive(action: String, speed: Int) {
+        val profile = _uiState.value.profile
+        if (!profile.configured) {
+            emitMessage("Pair a robot first.")
+            return
+        }
+        val clampedSpeed = speed.coerceIn(40, 100)
+        holdDriveAction = action
+        holdDriveSpeed = clampedSpeed
+        _uiState.update { it.copy(activeHoldDirection = action) }
+        if (holdDriveJob?.isActive == true) return
+        holdDriveJob = viewModelScope.launch {
+            var lastErrorMs = 0L
+            while (isActive) {
+                val currentAction = holdDriveAction ?: break
+                val currentSpeed = holdDriveSpeed
+                val res = repository.motion(
+                    profile,
+                    MotionRequest(
+                        action = currentAction,
+                        speed = currentSpeed,
+                        hold = true,
+                        ttl = 0.55,
+                    ),
+                )
+                when (res) {
+                    is ApiResult.Success -> {
+                        if (!res.data.ok) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastErrorMs > 1200L) {
+                                lastErrorMs = now
+                                emitMessage(res.data.message.ifBlank { "Blocked by obstacle." })
+                            }
+                        }
+                    }
+                    is ApiResult.Failure -> {
+                        val now = System.currentTimeMillis()
+                        if (now - lastErrorMs > 1500L) {
+                            lastErrorMs = now
+                            emitMessage(res.message)
+                        }
+                    }
+                }
+                delay(220L)
+            }
+        }
+    }
+
+    fun updateHoldDrive(action: String, speed: Int) {
+        if (holdDriveJob?.isActive != true) {
+            startHoldDrive(action, speed)
+            return
+        }
+        holdDriveAction = action
+        holdDriveSpeed = speed.coerceIn(40, 100)
+        if (_uiState.value.activeHoldDirection != action) {
+            _uiState.update { it.copy(activeHoldDirection = action) }
+        }
+    }
+
+    fun stopHoldDrive() {
+        cancelHoldDrive(sendStop = true)
+    }
+
+    private fun cancelHoldDrive(sendStop: Boolean) {
+        val wasActive = holdDriveJob?.isActive == true || holdDriveAction != null
+        holdDriveAction = null
+        holdDriveJob?.cancel()
+        holdDriveJob = null
+        if (_uiState.value.activeHoldDirection != null) {
+            _uiState.update { it.copy(activeHoldDirection = null) }
+        }
+        if (sendStop && wasActive) {
+            val profile = _uiState.value.profile
+            if (profile.configured) {
+                viewModelScope.launch {
+                    repository.silentStop(profile)
+                    refreshLiveInternal(profile, silent = true)
+                }
+            }
+        }
+    }
+
     fun stopRobot() {
+        cancelHoldDrive(sendStop = false)
         val profile = _uiState.value.profile
         if (!profile.configured) {
             emitMessage("Pair a robot first.")
@@ -968,13 +1111,24 @@ class RobotViewModel(
             emitMessage("Pair a robot first.")
             return
         }
+        lastSyncedQuestion = trimmed
+        _uiState.update { current ->
+            current.copy(
+                assistantMessages = (current.assistantMessages + AssistantMessage(
+                    id = "u-${System.nanoTime()}",
+                    isUser = true,
+                    text = trimmed,
+                )).takeLast(40)
+            )
+        }
         viewModelScope.launch {
             withActionBusy {
                 when (val result = repository.assistant(profile, trimmed)) {
                     is ApiResult.Success -> {
                         val response = result.data
-                        emitMessage(response.message.ifBlank { if (response.ok) "Command accepted." else "Command rejected." })
-                        if (response.ok) {
+                        if (!response.ok) {
+                            emitMessage(response.message.ifBlank { "Command rejected." })
+                        } else {
                             delay(600L)
                             refreshLiveInternal(profile, silent = true)
                         }
@@ -994,7 +1148,23 @@ class RobotViewModel(
     }
 
     fun resetConversation() {
-        performAction { profile -> repository.reset(profile) }
+        performAction(
+            afterSuccess = {
+                lastSyncedQuestion = ""
+                lastSyncedAnswer = ""
+                _uiState.update { it.copy(assistantMessages = emptyList()) }
+            }
+        ) { profile -> repository.reset(profile) }
+    }
+
+    fun setStreamProfile(streamProfile: String) {
+        val next = _uiState.value.preferences.copy(streamProfile = streamProfile)
+        val wasStreaming = liveStreamJob?.isActive == true
+        updatePreferences(next)
+        if (wasStreaming) {
+            stopLiveStream(resetFrame = false)
+            startLiveStream()
+        }
     }
 
     // ------------------------------------------------------------------

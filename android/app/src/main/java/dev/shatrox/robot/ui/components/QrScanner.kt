@@ -12,6 +12,7 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -35,21 +37,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import dev.shatrox.robot.ui.theme.TactileAmber
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -176,7 +181,7 @@ private fun QrScannerView(
                     analysis,
                 )
             } catch (_: Exception) {
-                // Leave the preview surface blank; the user can still close and type the code.
+                // Leave preview blank; user can close and type the code.
             }
         }, mainExecutor)
     }
@@ -196,10 +201,36 @@ private fun QrScannerView(
                 }
             },
         )
+
+        // Centered Tactile Amber corner-bracket viewfinder overlay
+        Canvas(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(230.dp),
+        ) {
+            val len = 34.dp.toPx()
+            val stroke = 3.5.dp.toPx()
+            val w = size.width
+            val h = size.height
+            // Top-left
+            drawLine(TactileAmber, Offset(0f, len), Offset(0f, 0f), stroke, StrokeCap.Round)
+            drawLine(TactileAmber, Offset(0f, 0f), Offset(len, 0f), stroke, StrokeCap.Round)
+            // Top-right
+            drawLine(TactileAmber, Offset(w - len, 0f), Offset(w, 0f), stroke, StrokeCap.Round)
+            drawLine(TactileAmber, Offset(w, 0f), Offset(w, len), stroke, StrokeCap.Round)
+            // Bottom-left
+            drawLine(TactileAmber, Offset(0f, h - len), Offset(0f, h), stroke, StrokeCap.Round)
+            drawLine(TactileAmber, Offset(0f, h), Offset(len, h), stroke, StrokeCap.Round)
+            // Bottom-right
+            drawLine(TactileAmber, Offset(w - len, h), Offset(w, h), stroke, StrokeCap.Round)
+            drawLine(TactileAmber, Offset(w, h), Offset(w, h - len), stroke, StrokeCap.Round)
+        }
+
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.55f))
                 .padding(16.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -218,19 +249,19 @@ private fun QrScannerView(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.65f))
+                .background(Color.Black.copy(alpha = 0.72f))
                 .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                text = "Point the camera at the QR code on the robot screen.",
+                text = "Align the QR code shown on Shatrox's display inside the brackets.",
                 color = Color.White,
                 style = MaterialTheme.typography.bodyMedium,
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "The QR code pins the robot certificate automatically.",
-                color = Color.LightGray,
+                text = "Certificate fingerprint is verified and pinned automatically.",
+                color = Color(0xFFB5ADA0),
                 style = MaterialTheme.typography.bodySmall,
             )
         }

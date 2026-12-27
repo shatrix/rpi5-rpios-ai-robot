@@ -351,7 +351,7 @@ Remote API secrets live outside `/run/ai-robot`: `/etc/ai-chatbot/api-tls/` (`ce
 | `ANNOUNCE: <text>` | Queue a short system announcement through the existing Piper TTS path with wake word paused and no conversation history; used for pairing/power speech |
 | `POWER_PREP` | Quietly cancel active turn/TTS/vision/explore and stop motors before a confirmed shutdown/reboot; returns `OK` or `STOP_FAILED` |
 
-Motor socket JSON actions (`move_forward`, `move_backward`, `turn_left`, `turn_right`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`) are documented under [Socket API](#socket-api).
+Motor socket JSON actions (`move_forward`, `move_backward`, `turn_left`, `turn_right`, `hold_drive`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`) are documented under [Socket API](#socket-api).
 
 Logs use `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/run/ai-robot/display.log`, `/var/log/rpi5-ai-robot-setup.log`, and journald.
 
@@ -419,16 +419,7 @@ are in [docs/ANDROID_APP.md](docs/ANDROID_APP.md); the approved design is in
   attempt-limited, expiry speaks `Pairing timed out.`, lockout speaks
   `Pairing failed.`. Settings has **Unpair this phone** (revokes the device
   token) and **Forget robot locally**.
-- **Monitoring and control:** Monitor shows live state/Q&A, motion/obstacle,
-  service health, sensors, volume, warnings, and camera snapshots with
-  Capture & describe. Control provides persistent Emergency Stop, drive pad
-  with speed/duration/angle, explore and obstacle behavior, volume, typed
-  assistant commands (through `TEXT_QUERY`), listening start/stop, reset chat,
-  and an MJPEG live camera view while driving (`rpicam-vid` via camera lease
-  arbitration up to Low/Medium/High quality; preempts cleanly for still
-  captures/vision). Diagnostics runs read-only Pulse checks and full
-  diagnostic. Settings provides Test connection, appearance (System / Light /
-  Dark brand themes), live view defaults, haptics, and Robot power.
+- **Navigation and control:** Four bottom tabs (`Home`, `Drive`, `Assistant`, `Health`) plus TopAppBar persistent `STOP` pill and `Settings` gear. **Home** shows a live animated robot face, dual-arc front sonar radar, quick actions (`Capture`, `Explore`, `Come here`, `Listen`), latest snapshot with pinch-to-zoom viewer, and last Q&A card. **Drive** provides a zero-scroll FPV cockpit with pinned live MJPEG stream (`Low`/`Medium`/`High` quality with camera lease preemption), floating L/R sonar proximity HUD, speed presets (`60`/`80`/`100%`), press-and-hold dead-man driving (`hold_drive` ~550 ms auto-stop watchdog) or Step mode, D-Pad and Virtual Analog Thumbstick toggle, full-bleed **Landscape FPV** mode, Tune and Volume bottom sheets, and quick dock (`Explore`, `Mic PTT`, `Volume`). **Assistant** provides a conversation bubble thread (with inline vision snapshots), quick command chips, and an IME-pinned composer with Robot Mic PTT. **Health** shows Pulse status banner + `Full Check`, 2x2 visual telemetry gauges, 8-service status grid, and collapsible Network/Hardware/System accordions. **Settings** provides 64-bit safety fingerprint copy, Test connection, System/Light/Dark WCAG AA brand themes, live view and drive defaults, haptics, and hold-to-confirm Robot power.
 - **Power:** shutdown/reboot requires a hold-to-confirm dialog and
   `confirm: SHUTDOWN|REBOOT`; the robot stops motors, cancels active work,
   speaks `Shutting down in 3 seconds.` / `Rebooting in 3 seconds.`, then
@@ -762,9 +753,9 @@ print(send_motor_command({"action": "get_distance"}))
 send_motor_command({"action": "stop"})
 ```
 
-Supported actions: `move_forward`, `move_backward`, `turn_left`, `turn_right`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`.
+Supported actions: `move_forward`, `move_backward`, `turn_left`, `turn_right`, `hold_drive`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`.
 
-Timed move/turn responses return immediately with `"async": true`; the motor controller finishes motion after the requested duration using a generation-checked timer, and `stop` invalidates any pending timer. The 10 Hz ultrasonic monitor and obstacle avoidance remain active.
+Timed move/turn responses return immediately with `"async": true`; the motor controller finishes motion after the requested duration using a generation-checked timer, and `stop` invalidates any pending timer. `hold_drive` accepts `direction`, `speed`, and `ttl` (`0.2..1.0` s, default `0.55` s) for dead-man press-and-hold driving that stops automatically if heartbeats stop arriving. The 10 Hz ultrasonic monitor and obstacle avoidance remain active in both modes.
 
 ### Obstacle Avoidance
 
