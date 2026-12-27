@@ -1144,6 +1144,56 @@ def test_mdns_advertiser_properties_and_lifecycle(api_env, monkeypatch):
     assert calls["closed"] is True
 
 
+def test_mdns_advertiser_rebinds_when_primary_ip_changes(api_env, monkeypatch):
+    current_ip = ["192.0.2.10"]
+    monkeypatch.setattr(robot_api, "_primary_ipv4", lambda: current_ip[0])
+
+    instances = []
+
+    class FakeServiceInfo:
+        def __init__(self, type_, name, **kwargs):
+            self.type_ = type_
+            self.name = name
+            self.kwargs = kwargs
+
+    class FakeZeroconf:
+        def __init__(self):
+            self.registered = []
+            self.unregistered = []
+            self.closed = False
+            instances.append(self)
+
+        def register_service(self, info):
+            self.registered.append(info)
+
+        def unregister_service(self, info):
+            self.unregistered.append(info)
+
+        def close(self):
+            self.closed = True
+
+    fake_module = SimpleNamespace(ServiceInfo=FakeServiceInfo, Zeroconf=FakeZeroconf)
+    monkeypatch.setitem(sys.modules, "zeroconf", fake_module)
+
+    advertiser = robot_api.MdnsAdvertiser(api_env.ctx, poll_interval=0.05)
+    assert advertiser.start() is True
+    try:
+        assert len(instances) == 1
+        assert instances[0].registered[0].kwargs["addresses"] == [socket.inet_aton("192.0.2.10")]
+
+        # Simulate roaming from home Wi-Fi to phone hotspot
+        current_ip[0] = "192.0.2.55"
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline and len(instances) < 2:
+            time.sleep(0.02)
+        assert len(instances) == 2
+        assert instances[0].closed is True
+        assert instances[1].registered[0].kwargs["addresses"] == [socket.inet_aton("192.0.2.55")]
+    finally:
+        advertiser.stop()
+    assert instances[-1].closed is True
+
+
 def test_control_motion_hold_drive_forwards_deadman_ttl(api_env):
     status, _, info = api_env.request("GET", "/api/v1/info")
     assert status == 200

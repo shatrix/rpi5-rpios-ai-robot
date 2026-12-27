@@ -2030,19 +2030,28 @@ class RobotApiServer(ThreadingHTTPServer):
         finally:
             self._conn_sem.release()
 
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError, TimeoutError, ssl.SSLError)):
+            return
+        super().handle_error(request, client_address)
+
 
 class MdnsAdvertiser:
     """Advertises the robot API over mDNS/DNS-SD using the optional zeroconf package."""
 
     SERVICE_TYPE = "_shatrox._tcp.local."
 
-    def __init__(self, ctx):
+    def __init__(self, ctx, poll_interval=5.0):
         self.ctx = ctx
+        self._poll_interval = max(0.05, float(poll_interval))
         self._zeroconf = None
         self._info = None
+        self._current_ip = None
         self._started = False
+        self._lock = threading.Lock()
         self._stop_event = threading.Event()
-        self._retry_thread = None
+        self._watch_thread = None
 
     def service_name(self):
         safe = re.sub(r"[^A-Za-z0-9-]+", "-", self.ctx.robot_name or DEFAULT_ROBOT_NAME).strip("-")
@@ -2077,32 +2086,64 @@ class MdnsAdvertiser:
             server=f"shatrox-{self.ctx.server_id()[:8]}.local.",
         )
 
-    def _retry_lan_ip(self, ServiceInfo):
-        for _ in range(20):
-            if self._stop_event.wait(3.0):
+    def _rebind_ip(self, ServiceInfo, Zeroconf, new_ip):
+        """Re-create Zeroconf instance and re-register when the primary IPv4 changes."""
+        new_info = self._build_service_info(ServiceInfo, new_ip)
+        try:
+            new_zc = Zeroconf()
+            new_zc.register_service(new_info)
+        except Exception:
+            try:
+                new_zc.close()
+            except Exception:
+                pass
+            return False
+
+        old_zc = None
+        old_info = None
+        with self._lock:
+            if not self._started:
+                try:
+                    new_zc.unregister_service(new_info)
+                    new_zc.close()
+                except Exception:
+                    pass
+                return False
+            old_zc = self._zeroconf
+            old_info = self._info
+            self._zeroconf = new_zc
+            self._info = new_info
+            self._current_ip = new_ip
+
+        if old_zc is not None:
+            try:
+                if old_info is not None:
+                    old_zc.unregister_service(old_info)
+            except Exception:
+                pass
+            try:
+                old_zc.close()
+            except Exception:
+                pass
+        print(f"mDNS advertisement updated for {new_ip}:{self.ctx.port}", flush=True)
+        return True
+
+    def _watch_ip_changes(self, ServiceInfo, Zeroconf):
+        while not self._stop_event.wait(self._poll_interval):
+            if not self._started:
                 return
             primary = _primary_ipv4()
             if not primary or primary.startswith("127."):
                 continue
-            zc = self._zeroconf
-            if zc is None or not self._started:
-                return
-            new_info = self._build_service_info(ServiceInfo, primary)
-            try:
-                if hasattr(zc, "update_service"):
-                    zc.update_service(new_info)
-                else:
-                    if self._info is not None:
-                        zc.unregister_service(self._info)
-                    zc.register_service(new_info)
-                self._info = new_info
-            except Exception:
-                pass
-            return
+            with self._lock:
+                current = self._current_ip
+            if primary != current:
+                self._rebind_ip(ServiceInfo, Zeroconf, primary)
 
     def start(self):
-        if self._started:
-            return True
+        with self._lock:
+            if self._started:
+                return True
         try:
             from zeroconf import ServiceInfo, Zeroconf
         except ImportError:
@@ -2120,33 +2161,41 @@ class MdnsAdvertiser:
             except Exception:
                 pass
             raise
-        self._zeroconf = zeroconf
-        self._info = info
-        self._started = True
-        if primary.startswith("127."):
-            self._retry_thread = threading.Thread(
-                target=self._retry_lan_ip, args=(ServiceInfo,), daemon=True, name="MdnsLanRetry"
-            )
-            self._retry_thread.start()
+        with self._lock:
+            self._zeroconf = zeroconf
+            self._info = info
+            self._current_ip = primary
+            self._started = True
+        self._watch_thread = threading.Thread(
+            target=self._watch_ip_changes,
+            args=(ServiceInfo, Zeroconf),
+            daemon=True,
+            name="MdnsIpWatch",
+        )
+        self._watch_thread.start()
         return True
 
     def stop(self):
         self._stop_event.set()
-        if not self._started:
-            return
-        self._started = False
+        with self._lock:
+            if not self._started:
+                return
+            self._started = False
+            zc = self._zeroconf
+            info = self._info
+            self._zeroconf = None
+            self._info = None
+            self._current_ip = None
         try:
-            if self._zeroconf is not None and self._info is not None:
-                self._zeroconf.unregister_service(self._info)
+            if zc is not None and info is not None:
+                zc.unregister_service(info)
         except Exception:
             pass
         try:
-            if self._zeroconf is not None:
-                self._zeroconf.close()
+            if zc is not None:
+                zc.close()
         except Exception:
             pass
-        self._zeroconf = None
-        self._info = None
 
 
 def create_server(

@@ -97,6 +97,7 @@ smart_install 0755 "$SCRIPT_DIR/scripts-helpers/explore" /usr/local/bin/explore
 smart_install 0755 "$SCRIPT_DIR/scripts-helpers/voice-bench" /usr/local/bin/voice-bench
 smart_install 0644 "$SCRIPT_DIR/scripts-helpers/voice-bench-corpus.json" /usr/local/bin/voice-bench-corpus.json
 smart_install 0755 "$SCRIPT_DIR/scripts-helpers/record-human-corpus" /usr/local/bin/record-human-corpus
+smart_install 0755 "$SCRIPT_DIR/scripts-helpers/add-wifi.sh" /usr/local/bin/add-wifi.sh
 
 echo "✓ Helper scripts installed"
 

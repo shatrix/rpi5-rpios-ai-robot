@@ -178,7 +178,11 @@ fun HomeScreen(
                                 }
                             }
                             Text(
-                                text = if (online) heroHeadline else "Reconnecting...",
+                                text = when {
+                                    online -> heroHeadline
+                                    state.roaming -> "Finding on network..."
+                                    else -> "Reconnecting..."
+                                },
                                 style = MaterialTheme.typography.titleLarge,
                                 color = c.text,
                                 maxLines = 1,

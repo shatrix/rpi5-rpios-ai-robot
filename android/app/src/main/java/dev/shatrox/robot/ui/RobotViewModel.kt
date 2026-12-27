@@ -20,6 +20,7 @@ import dev.shatrox.robot.data.RobotInfo
 import dev.shatrox.robot.data.RobotPreferences
 import dev.shatrox.robot.data.RobotProfile
 import dev.shatrox.robot.data.RobotRepository
+import dev.shatrox.robot.data.isRoamingMatchFor
 import dev.shatrox.robot.data.safetyCodeForFingerprint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -114,6 +115,7 @@ data class RobotUiState(
     val liveStream: LiveStreamUi = LiveStreamUi(),
     val assistantMessages: List<AssistantMessage> = emptyList(),
     val activeHoldDirection: String? = null,
+    val roaming: Boolean = false,
 )
 
 sealed interface UiEvent {
@@ -136,6 +138,8 @@ class RobotViewModel(
     private val diagnosticsMutex = Mutex()
     private var liveJob: Job? = null
     private var discoveryJob: Job? = null
+    private var roamJob: Job? = null
+    private var lastRoamAttemptMs: Long = 0L
     private var pairingJob: Job? = null
     private var pairingCountdownJob: Job? = null
     private var liveStreamJob: Job? = null
@@ -191,6 +195,7 @@ class RobotViewModel(
     private fun onProfileChanged(profile: RobotProfile) {
         liveJob?.cancel()
         liveJob = null
+        stopAutoRoam()
         stopLiveStream(resetFrame = true)
         cancelHoldDrive(sendStop = false)
         lastPhotoKey = null
@@ -254,6 +259,7 @@ class RobotViewModel(
         if (!foreground) {
             liveJob?.cancel()
             liveJob = null
+            stopAutoRoam()
             cancelHoldDrive(sendStop = true)
             stopLiveStream(resetFrame = false)
             return
@@ -278,6 +284,7 @@ class RobotViewModel(
     }
 
     private fun applyLive(profile: RobotProfile, live: LiveResponse) {
+        stopAutoRoam()
         val q = live.state.question.trim()
         val a = live.state.answer.trim()
         val rawState = live.state.state.lowercase()
@@ -777,6 +784,9 @@ class RobotViewModel(
                     _uiState.update {
                         it.copy(liveError = result.message, liveLoading = false)
                     }
+                    if (!result.authError) {
+                        maybeStartAutoRoam(profile)
+                    }
                 }
             }
         }
@@ -1269,8 +1279,101 @@ class RobotViewModel(
     }
 
     // ------------------------------------------------------------------
-    // Settings, power, unpair
+    // Settings, roaming, power, unpair
     // ------------------------------------------------------------------
+    private fun stopAutoRoam() {
+        roamJob?.cancel()
+        roamJob = null
+        if (_uiState.value.roaming) {
+            _uiState.update { it.copy(roaming = false) }
+        }
+    }
+
+    private fun maybeStartAutoRoam(profile: RobotProfile, force: Boolean = false) {
+        if (!profile.configured || !appForeground) return
+        if (roamJob?.isActive == true) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastRoamAttemptMs < 12_000L) return
+        lastRoamAttemptMs = now
+        _uiState.update { it.copy(roaming = true) }
+        roamJob = viewModelScope.launch {
+            try {
+                kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                    discovery.discover().collect { robots ->
+                        val match = robots.firstOrNull { isRoamingMatchFor(profile, it) }
+                        if (match != null) {
+                            val candidate = profile.copy(
+                                host = match.host.trim(),
+                                port = match.port,
+                                robotName = match.robotName.ifBlank { profile.robotName },
+                                serverId = match.serverId.ifBlank { profile.serverId },
+                            )
+                            val check = repository.testConnection(candidate)
+                            if (check.ok) {
+                                repository.saveProfile(candidate)
+                                emitMessage("Reconnected to ${candidate.robotName} at ${candidate.host}.")
+                                throw CancellationException("Roamed successfully")
+                            }
+                        }
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Ignore transient mDNS errors during background roaming.
+            } finally {
+                _uiState.update { it.copy(roaming = false) }
+            }
+        }
+    }
+
+    fun roamNow() {
+        val profile = _uiState.value.profile
+        if (!profile.configured) {
+            emitMessage("Pair a robot first.")
+            return
+        }
+        if (roamJob?.isActive == true) return
+        emitMessage("Searching local network for ${profile.robotName.ifBlank { "Shatrox" }}...")
+        maybeStartAutoRoam(profile, force = true)
+    }
+
+    fun switchRobotAddress(hostInput: String, portInput: String) {
+        val profile = _uiState.value.profile
+        if (!profile.configured) {
+            emitMessage("Pair a robot first.")
+            return
+        }
+        val host = hostInput.trim().trim('[', ']')
+        val port = portInput.trim().toIntOrNull()
+        if (host.isBlank() || !dev.shatrox.robot.data.CertificatePinning.isValidHost(host)) {
+            emitMessage("Enter a valid robot IP or hostname.")
+            return
+        }
+        if (port == null || port !in 1..65535) {
+            emitMessage("Enter a valid port (default 8081).")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(testingConnection = true, connectionTest = null) }
+            val candidate = profile.copy(host = host, port = port)
+            val result = repository.testConnection(candidate)
+            _uiState.update {
+                it.copy(
+                    testingConnection = false,
+                    connectionTest = result,
+                    info = result.robotInfo ?: it.info,
+                )
+            }
+            if (result.ok) {
+                repository.saveProfile(candidate)
+                emitMessage("Switched robot address to $host:$port.")
+            } else {
+                emitMessage(result.message)
+            }
+        }
+    }
+
     fun updatePreferences(preferences: RobotPreferences) {
         _uiState.update { it.copy(preferences = preferences) }
         viewModelScope.launch { repository.savePreferences(preferences) }

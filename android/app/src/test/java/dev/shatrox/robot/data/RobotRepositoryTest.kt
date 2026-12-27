@@ -356,4 +356,40 @@ class RobotRepositoryTest {
         assertEquals("/api/v1/control/motion", stopReq.path)
         assertTrue(stopReq.body.readUtf8().contains("\"action\":\"stop\""))
     }
+
+    @Test
+    fun roamingMatchVerifiesPinnedFingerprintAndServerId() {
+        val sameRobotNewIp = DiscoveredRobot(
+            host = "192.0.2.55",
+            port = 8081,
+            robotName = "Shatrox Test",
+            serverId = "server-1",
+            fingerprint = fingerprint,
+        )
+        assertTrue(isRoamingMatchFor(profile, sameRobotNewIp))
+
+        // Identical endpoint does not trigger roaming
+        assertFalse(
+            isRoamingMatchFor(
+                profile,
+                sameRobotNewIp.copy(host = profile.host, port = profile.port),
+            )
+        )
+
+        // Different certificate fingerprint must be rejected
+        assertFalse(
+            isRoamingMatchFor(
+                profile,
+                sameRobotNewIp.copy(fingerprint = "f".repeat(64)),
+            )
+        )
+
+        // Different serverId must be rejected
+        assertFalse(
+            isRoamingMatchFor(
+                profile,
+                sameRobotNewIp.copy(serverId = "other-robot"),
+            )
+        )
+    }
 }

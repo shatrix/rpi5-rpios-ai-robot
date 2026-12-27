@@ -407,18 +407,25 @@ are in [docs/ANDROID_APP.md](docs/ANDROID_APP.md); the approved design is in
 
 <p align="center"><em>Shatrox Android companion app (demo-data campaign visual; more screenshots in <a href="docs/ANDROID_APP.md#screenshots">docs/ANDROID_APP.md</a>).</em></p>
 
-- **Discovery and pairing:** app discovers `_shatrox._tcp.local` via mDNS or
-  accepts manual address entry. The app starts a 120-second pairing window;
-  the robot screen shows a QR code, large 6-digit code, and 64-bit safety
-  fingerprint (`XXXX-XXXX-XXXX-XXXX`), and the robot speaks:
+- **Discovery, pairing, and roaming:** app discovers `_shatrox._tcp.local` via
+  mDNS or accepts manual address entry. The app starts a 120-second pairing
+  window; the robot screen shows a QR code, large 6-digit code, and 64-bit
+  safety fingerprint (`XXXX-XXXX-XXXX-XXXX`), and the robot speaks:
   `Pairing mode. Scan the QR code on my screen or enter the six digit code in the app.`
   QR scanning pins the self-signed TLS certificate automatically; manual code
   entry requires matching the safety fingerprint. On success the robot speaks
   `Your phone is now paired.` and the app stores a Keystore-encrypted
   per-device token (the Pi stores only its SHA-256 hash). Wrong codes are
   attempt-limited, expiry speaks `Pairing timed out.`, lockout speaks
-  `Pairing failed.`. Settings has **Unpair this phone** (revokes the device
-  token) and **Forget robot locally**.
+  `Pairing failed.`. When moving between home Wi-Fi and a phone hotspot for
+  demos (2.4/5 GHz, WPA2/WPA3), `shatrox-api` automatically rebinds its mDNS
+  advertisement on IP change and the app auto-roams via mDNS plus a fast `/24`
+  local-subnet probe (covering Android hotspot interfaces where `NsdManager`
+  does not query) after verifying the already-pinned certificate fingerprint
+  and `serverId` (no re-pairing). Use `sudo add-wifi.sh "<HotspotSSID>"` on the
+  Pi to add a lower-priority hotspot profile. Settings has **Find on network**,
+  **Switch address**, **Unpair this phone** (revokes the device token), and
+  **Forget robot locally**.
 - **Navigation and control:** Four bottom tabs (`Home`, `Drive`, `Assistant`, `Health`) plus TopAppBar persistent `STOP` pill and `Settings` gear. **Home** shows a live animated robot face, dual-arc front sonar radar, quick actions (`Capture`, `Explore`, `Come here`, `Listen`), latest snapshot with pinch-to-zoom viewer, and last Q&A card. **Drive** provides a zero-scroll FPV cockpit with pinned live MJPEG stream (`Low`/`Medium`/`High` quality with camera lease preemption), floating L/R sonar proximity HUD, speed presets (`60`/`80`/`100%`), press-and-hold dead-man driving (`hold_drive` ~550 ms auto-stop watchdog) or Step mode, D-Pad and Virtual Analog Thumbstick toggle, full-bleed **Landscape FPV** mode, Tune and Volume bottom sheets, and quick dock (`Explore`, `Mic PTT`, `Volume`). **Assistant** provides a conversation bubble thread (with inline vision snapshots), quick command chips, and an IME-pinned composer with Robot Mic PTT. **Health** shows Pulse status banner + `Full Check`, 2x2 visual telemetry gauges, 8-service status grid, and collapsible Network/Hardware/System accordions. **Settings** provides 64-bit safety fingerprint copy, Test connection, System/Light/Dark WCAG AA brand themes, live view and drive defaults, haptics, and hold-to-confirm Robot power.
 - **Power:** shutdown/reboot requires a hold-to-confirm dialog and
   `confirm: SHUTDOWN|REBOOT`; the robot stops motors, cancels active work,
@@ -931,7 +938,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 | `qml/` | Tactile Amber robot face (including pairing overlay) and display/touch/volume helpers |
 | `services/` | systemd units (`llama-server`, `ai-chatbot`, `shatrox-api`, display/buttons/motor/monitors/sound), Ollama override drop-in |
 | `scripts/` | Setup steps `00`-`11` and state helper library |
-| `scripts-helpers/` | `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, `voice-bench`, `voice-bench-corpus.json`, `record-human-corpus`, deprecated `import-ollama-models.sh` |
+| `scripts-helpers/` | `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, `add-wifi.sh`, `voice-bench`, `voice-bench-corpus.json`, `record-human-corpus`, deprecated `import-ollama-models.sh` |
 | `config/`, `configs/` | Default `ai-chatbot.ini`, logrotate config, tmpfiles config, `sysctl-ai-robot.conf` (`vm.swappiness = 10`) |
 | `tools/phase1-gates/` | Curated Phase 1 gate/soak/acoustic regression harnesses; not installed at runtime (see its `README.md`) |
 | `tools/vision-nav-bench.py` | Reproducible nav capture/VLM latency and answer benchmark harness |

@@ -129,6 +129,32 @@ app trusts only the paired robot certificate fingerprint. A certificate or
 identity mismatch shows an explicit error and requires unpair/re-pair; the app
 never silently trusts a changed certificate.
 
+### Away-from-home showcase (Phone Hotspot + Auto-Roaming)
+
+To showcase Shatrox outside your home Wi-Fi with full live MJPEG FPV, low-latency
+hold-to-drive, and internet access for Brave web search:
+
+1. Configure your phone hotspot to use **2.4 GHz & 5 GHz** (not 6 GHz-only, as
+   Raspberry Pi 5 is Wi-Fi 5) and **WPA2/WPA3-Personal** (or WPA2-Personal).
+2. Add your phone hotspot as a lower-priority secondary Wi-Fi profile on the Pi
+   (home Wi-Fi defaults to priority `0`; hotspot defaults to `-10` so home Wi-Fi
+   always wins at home):
+   ```bash
+   sudo add-wifi.sh "<YourHotspotSSID>"
+   ```
+3. Away from home, enable your phone hotspot. The Pi connects automatically in
+   ~5-10 seconds and `MdnsAdvertiser` rebinds `_shatrox._tcp.local` to the new
+   IPv4 address.
+4. When the app detects the saved home IP is unreachable, it runs both mDNS
+   (`_shatrox._tcp.local`) and a bounded parallel `/24` local-subnet probe
+   (covering phone hotspot interfaces `ap0`/`wlan1`/`swlan0` where Android
+   `NsdManager` does not query), matches the already-pinned 256-bit certificate
+   fingerprint and `server_id`, verifies `/health` + `/info` over pinned TLS,
+   and updates the saved host address with no re-pairing. Settings also provides
+   **Find on network** and **Switch address** for manual switching.
+5. Returning home: turn off your phone hotspot and NetworkManager automatically
+   rejoins your higher-priority home Wi-Fi (~10 s), and the app roams back.
+
 ## 4. API Reference
 
 Base URL: `https://<robot-ip>:8081/api/v1`

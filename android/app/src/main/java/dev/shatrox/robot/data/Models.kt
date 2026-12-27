@@ -91,6 +91,25 @@ fun safetyCodeForFingerprint(fingerprint: String): String {
     return hex.chunked(4).joinToString("-")
 }
 
+/**
+ * True when [discovered] is the exact same paired robot (matching pinned TLS fingerprint and
+ * server ID) reachable at a different host or port (e.g. after switching to a phone hotspot).
+ */
+fun isRoamingMatchFor(profile: RobotProfile, discovered: DiscoveredRobot): Boolean {
+    if (!profile.configured) return false
+    val pinnedFp = CertificatePinning.normalizeFingerprint(profile.certificateFingerprint)
+    val foundFp = CertificatePinning.normalizeFingerprint(discovered.fingerprint)
+    if (pinnedFp.length != 64 || pinnedFp != foundFp) return false
+    if (profile.serverId.isNotBlank() && discovered.serverId.isNotBlank() &&
+        profile.serverId != discovered.serverId
+    ) {
+        return false
+    }
+    val sameEndpoint = discovered.host.trim().equals(profile.host.trim(), ignoreCase = true) &&
+        discovered.port == profile.port
+    return !sameEndpoint
+}
+
 @Serializable
 data class ErrorResponse(
     val ok: Boolean = false,

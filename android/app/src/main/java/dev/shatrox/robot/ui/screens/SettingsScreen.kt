@@ -82,6 +82,8 @@ fun SettingsScreen(
     state: RobotUiState,
     onUpdatePreferences: (RobotPreferences) -> Unit,
     onTestConnection: () -> Unit,
+    onFindOnNetwork: () -> Unit = {},
+    onSwitchAddress: (host: String, port: String) -> Unit = { _, _ -> },
     onUnpair: () -> Unit,
     onForgetLocally: () -> Unit,
     onShutdown: () -> Unit,
@@ -98,6 +100,7 @@ fun SettingsScreen(
 
     var showProtocolDetails by rememberSaveable { mutableStateOf(false) }
     var copiedNotice by remember { mutableStateOf(false) }
+    var showSwitchAddress by remember { mutableStateOf(false) }
     var showUnpairConfirm by remember { mutableStateOf(false) }
     var showForgetConfirm by remember { mutableStateOf(false) }
     var pendingPower by remember { mutableStateOf<PendingPowerAction?>(null) }
@@ -206,6 +209,42 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f).height(42.dp).testTag("unpairButton"),
                     ) {
                         Text("Unpair phone", style = MaterialTheme.typography.labelLarge, color = c.text)
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onFindOnNetwork,
+                        enabled = !state.roaming,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, c.hairline),
+                        modifier = Modifier.weight(1f).height(40.dp).testTag("findOnNetworkButton"),
+                    ) {
+                        Text(
+                            text = if (state.roaming) "Scanning..." else "Find on network",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.primary,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showSwitchAddress = true },
+                        enabled = !state.testingConnection,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, c.hairline),
+                        modifier = Modifier.weight(1f).height(40.dp).testTag("switchAddressButton"),
+                    ) {
+                        Text(
+                            text = "Switch address",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.text,
+                        )
                     }
                 }
 
@@ -375,6 +414,54 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
             )
         }
+    }
+
+    if (showSwitchAddress) {
+        var nextHost by remember(profile.host) { mutableStateOf(profile.host) }
+        var nextPort by remember(profile.port) { mutableStateOf(profile.port.toString()) }
+        AlertDialog(
+            onDismissRequest = { showSwitchAddress = false },
+            containerColor = c.card,
+            title = { Text("Switch robot address", color = c.text) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Update the IP or hostname for this paired robot (e.g. when on a phone hotspot). Your pinned certificate and token stay intact.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textMuted,
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = nextHost,
+                        onValueChange = { nextHost = it },
+                        label = { Text("Robot IP or hostname") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("switchHostInput"),
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = nextPort,
+                        onValueChange = { nextPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                        label = { Text("Port") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("switchPortInput"),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSwitchAddress = false
+                        onSwitchAddress(nextHost, nextPort)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
+                    modifier = Modifier.testTag("confirmSwitchAddressButton"),
+                ) {
+                    Text("Verify & save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSwitchAddress = false }) { Text("Cancel") }
+            },
+        )
     }
 
     if (showUnpairConfirm) {

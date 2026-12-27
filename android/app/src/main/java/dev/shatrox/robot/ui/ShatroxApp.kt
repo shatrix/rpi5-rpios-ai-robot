@@ -243,6 +243,8 @@ fun ShatroxApp(viewModel: RobotViewModel, state: RobotUiState) {
                     state = state,
                     onUpdatePreferences = viewModel::updatePreferences,
                     onTestConnection = viewModel::testConnection,
+                    onFindOnNetwork = viewModel::roamNow,
+                    onSwitchAddress = viewModel::switchRobotAddress,
                     onUnpair = viewModel::unpairRobot,
                     onForgetLocally = viewModel::forgetRobotLocally,
                     onShutdown = viewModel::shutdownRobot,
