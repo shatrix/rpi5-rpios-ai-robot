@@ -148,6 +148,7 @@ class MotorController:
         self._motion_lock = threading.Lock()
         self._motion_generation = 0
         self._motion_generation_lock = threading.Lock()
+        self._hold_timer = None
         self._active_avoidance_cancel = None
         self._motion_action = "stopped"
         self._motion_obstacle = "none"
@@ -677,6 +678,16 @@ class MotorController:
         with self._motion_generation_lock:
             self._motion_generation += 1
 
+    def _cancel_hold_timer_locked(self):
+        """Cancel any pending dead-man hold watchdog timer (caller holds _hw_lock)."""
+        timer = getattr(self, "_hold_timer", None)
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+            self._hold_timer = None
+
     def _schedule_timed_stop(self, generation, duration, label):
         """Stop motors after duration only if this action is still current."""
         if duration <= 0:
@@ -704,6 +715,7 @@ class MotorController:
         speed = self.current_speed if speed is None else speed
         speed = max(MIN_SPEED, min(MAX_SPEED, speed))
         with self._hw_lock:
+            self._cancel_hold_timer_locked()
             generation = self._next_motion_generation()
             if speed == 0:
                 self.is_moving_forward = False
@@ -725,6 +737,7 @@ class MotorController:
         speed = self.current_speed if speed is None else speed
         speed = max(MIN_SPEED, min(MAX_SPEED, speed))
         with self._hw_lock:
+            self._cancel_hold_timer_locked()
             generation = self._next_motion_generation()
             self.is_moving_forward = False
             self.explore_mode = False
@@ -747,6 +760,7 @@ class MotorController:
         base_duration = (angle / 90.0) * MECANUM_TURN_DURATION_90DEG
         duration = base_duration * (100.0 / max(speed, MIN_MOTOR_THRESHOLD))
         with self._hw_lock:
+            self._cancel_hold_timer_locked()
             generation = self._next_motion_generation()
             self.is_moving_forward = False
             self.explore_mode = False
@@ -769,6 +783,7 @@ class MotorController:
         base_duration = (angle / 90.0) * MECANUM_TURN_DURATION_90DEG
         duration = base_duration * (100.0 / max(speed, MIN_MOTOR_THRESHOLD))
         with self._hw_lock:
+            self._cancel_hold_timer_locked()
             generation = self._next_motion_generation()
             self.is_moving_forward = False
             self.explore_mode = False
@@ -784,10 +799,67 @@ class MotorController:
         self._schedule_timed_stop(generation, duration, "TURN RIGHT")
         return True
 
+    def start_hold_drive(self, direction: str, speed: int = None, ttl: float = 0.55) -> bool:
+        """Drive continuously while a dead-man heartbeat refreshes within ttl seconds."""
+        direction_map = {
+            "forward": ("moving_forward", "forward", "forward"),
+            "move_forward": ("moving_forward", "forward", "forward"),
+            "backward": ("moving_backward", "backward", "backward"),
+            "move_backward": ("moving_backward", "backward", "backward"),
+            "left": ("turning_left", "forward", "backward"),
+            "turn_left": ("turning_left", "forward", "backward"),
+            "right": ("turning_right", "backward", "forward"),
+            "turn_right": ("turning_right", "backward", "forward"),
+        }
+        spec = direction_map.get(str(direction or "").strip().lower())
+        if spec is None:
+            raise ValueError(f"Invalid hold_drive direction: {direction}")
+        motion_state, left_dir, right_dir = spec
+        if motion_state == "moving_forward" and self.obstacle_detected:
+            self.log("Cannot hold-drive forward: obstacle detected", "WARNING")
+            return False
+
+        speed = self.current_speed if speed is None else speed
+        speed = max(MIN_SPEED, min(MAX_SPEED, int(speed)))
+        ttl = max(0.2, min(1.0, float(ttl)))
+
+        with self._hw_lock:
+            self._cancel_hold_timer_locked()
+            generation = self._next_motion_generation()
+            self.explore_mode = False
+            if speed == 0:
+                self.is_moving_forward = False
+                self._stop_motors()
+                return True
+            self.is_moving_forward = (motion_state == "moving_forward")
+            self._write_motion_state(action=motion_state)
+            self.set_motor_speed(0, speed)
+            self.set_motor_speed(1, speed)
+            self.set_motor_direction(0, left_dir)
+            self.set_motor_direction(1, right_dir)
+
+            def _expire():
+                with self._hw_lock:
+                    with self._motion_generation_lock:
+                        current = self._motion_generation
+                    if current != generation:
+                        return
+                    self._hold_timer = None
+                    self.is_moving_forward = False
+                    self.explore_mode = False
+                    self._stop_motors()
+
+            timer = threading.Timer(ttl, _expire)
+            timer.daemon = True
+            self._hold_timer = timer
+            timer.start()
+        return True
+
     def stop(self):
         """Stop all motors immediately (clears explore mode and aborts avoidance)"""
         self.log("STOP")
         with self._hw_lock:
+            self._cancel_hold_timer_locked()
             if self._active_avoidance_cancel is not None:
                 self._active_avoidance_cancel.set()
             self._invalidate_motion_generation()
@@ -998,6 +1070,20 @@ class MotorController:
                 angle = self._parse_finite_number(command.get("angle", 90), "angle", 1.0, 720.0)
                 self.start_turn_right(speed, angle)
                 return {"status": "ok", "action": action, "async": True}
+
+            elif action == "hold_drive":
+                direction = str(command.get("direction", "")).strip().lower()
+                raw_speed = command.get("speed")
+                speed = self.current_speed if raw_speed is None else int(round(self._parse_finite_number(raw_speed, "speed", 0, 100)))
+                ttl = self._parse_finite_number(command.get("ttl", 0.55), "ttl", 0.2, 1.0)
+                success = self.start_hold_drive(direction, speed, ttl)
+                return {
+                    "status": "ok" if success else "blocked",
+                    "action": "hold_drive",
+                    "direction": direction,
+                    "ttl": ttl,
+                    "async": True,
+                }
 
             elif action == "stop":
                 self.stop()

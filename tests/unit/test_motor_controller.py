@@ -305,3 +305,52 @@ def test_motor_input_validation_speed_zero_and_reverse_flags(motor_module, monke
     sensors = mc.handle_command(json.dumps({"action": "get_sensors"}))
     assert sensors["obstacle_left"] is True
     assert sensors["obstacle_right"] is False
+
+
+def test_hold_drive_auto_stops_on_ttl_and_respects_obstacles(motor_module, monkeypatch):
+    mc = _make_controller(motor_module, monkeypatch)
+
+    # Blocked forward when obstacle detected
+    mc.obstacle_detected = True
+    resp = mc.handle_command(json.dumps({
+        "action": "hold_drive",
+        "direction": "move_forward",
+        "speed": 80,
+        "ttl": 0.2,
+    }))
+    assert resp["status"] == "blocked"
+    assert mc.pca.duties.get(mc.PWMA, 0) == 0
+
+    # Clear path: hold drive moves forward and auto-stops after TTL expires
+    mc.obstacle_detected = False
+    resp = mc.handle_command(json.dumps({
+        "action": "hold_drive",
+        "direction": "move_forward",
+        "speed": 80,
+        "ttl": 0.2,
+    }))
+    assert resp["status"] == "ok"
+    assert mc.is_moving_forward is True
+    assert mc.pca.duties[mc.PWMB] == 80
+
+    # Wait for dead-man TTL expiry
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline and mc.pca.duties[mc.PWMB] > 0:
+        time.sleep(0.02)
+    assert mc.pca.duties[mc.PWMA] == 0
+    assert mc.pca.duties[mc.PWMB] == 0
+    assert mc.is_moving_forward is False
+
+    # Refreshing heartbeat extends motion; explicit stop cancels immediately
+    resp = mc.handle_command(json.dumps({
+        "action": "hold_drive",
+        "direction": "turn_left",
+        "speed": 75,
+        "ttl": 0.5,
+    }))
+    assert resp["status"] == "ok"
+    assert mc.pca.duties[mc.PWMB] == 75
+    mc.stop()
+    assert mc.pca.duties[mc.PWMA] == 0
+    assert mc.pca.duties[mc.PWMB] == 0
+    assert mc._hold_timer is None

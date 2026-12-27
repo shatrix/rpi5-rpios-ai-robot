@@ -1142,3 +1142,44 @@ def test_mdns_advertiser_properties_and_lifecycle(api_env, monkeypatch):
     assert calls["registered"].kwargs["properties"]["fp"] == api_env.ctx.cert_fingerprint()
     advertiser.stop()
     assert calls["closed"] is True
+
+
+def test_control_motion_hold_drive_forwards_deadman_ttl(api_env):
+    status, _, info = api_env.request("GET", "/api/v1/info")
+    assert status == 200
+    assert info["capabilities"]["hold_drive"] is True
+
+    status, _, body = api_env.request(
+        "POST",
+        "/api/v1/control/motion",
+        body={"action": "move_forward", "speed": 75, "hold": True, "ttl": 0.55},
+    )
+    assert status == 200
+    assert body["ok"] is True
+    last_cmd = json.loads(api_env.motor.requests[-1])
+    assert last_cmd == {
+        "action": "hold_drive",
+        "direction": "move_forward",
+        "speed": 75,
+        "ttl": 0.55,
+    }
+
+    # Silent hold release stop hits motor controller directly without chatbot TTS
+    chatbot_before = len(api_env.chatbot.requests)
+    status, _, body = api_env.request(
+        "POST",
+        "/api/v1/control/motion",
+        body={"action": "stop", "hold": True},
+    )
+    assert status == 200
+    assert body["ok"] is True
+    assert json.loads(api_env.motor.requests[-1]) == {"action": "stop"}
+    assert len(api_env.chatbot.requests) == chatbot_before
+
+    # Out-of-range TTL is rejected
+    status, _, body = api_env.request(
+        "POST",
+        "/api/v1/control/motion",
+        body={"action": "move_forward", "speed": 75, "hold": True, "ttl": 5.0},
+    )
+    assert status == 400

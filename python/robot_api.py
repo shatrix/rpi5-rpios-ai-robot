@@ -1364,6 +1364,7 @@ class RobotApi:
                     "camera_stream": bool((self.ctx.info or {}).get("camera_enabled", True)),
                     "camera_stream_profiles": sorted(STREAM_PROFILES.keys()),
                     "sse_events": True,
+                    "hold_drive": True,
                 },
             }
         )
@@ -1601,10 +1602,26 @@ class RobotApi:
                 raise ApiError(409, "power_pending", "A power operation is already in progress.")
 
     def _control_motion(self, body):
-        self._ensure_not_power_pending()
         action = _require_string(body, "action", max_length=32)
+        if action == "stop":
+            response = self._motor_call({"action": "stop"}, timeout=1.2)
+            ok = response.get("status") == "ok"
+            return self._action_result(ok, self._motor_message("stop", response), response)
+        self._ensure_not_power_pending()
         if action not in MOTION_ACTIONS:
             raise ApiError(400, "invalid_action", "action must be one of: " + ", ".join(MOTION_ACTIONS))
+        if body.get("hold") is True:
+            speed = _require_number(body, "speed", default=80.0, minimum=0, maximum=100)
+            ttl = _require_number(body, "ttl", default=0.55, minimum=0.2, maximum=1.0)
+            command = {
+                "action": "hold_drive",
+                "direction": action,
+                "speed": int(round(speed)),
+                "ttl": round(ttl, 2),
+            }
+            response = self._motor_call(command, timeout=1.2)
+            ok = response.get("status") == "ok"
+            return self._action_result(ok, self._motor_message(action, response), response)
         command = {"action": action}
         if "speed" in body:
             speed = _require_number(body, "speed", minimum=0, maximum=100)
