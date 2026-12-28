@@ -284,9 +284,9 @@ sequenceDiagram
         S-->>U: STOPPED (motors/vision/explore cancelled)
     else Active transcribing / answering / speaking
         S->>B: _cancel_current_turn("k1_interrupt")
-        B->>B: cancel_event.set(); _end_turn("cancelled")
+        B->>B: cancel_event.set() and _end_turn("cancelled")
         B->>T: streamer.cancel()
-        T->>T: killpg(piper/aplay); clear queues
+        T->>T: killpg(piper/aplay), clear queues
         S->>B: ring_buffer.clear() (avoid TTS tail)
         S->>B: start_recording(source="k1_button")
         B->>B: _begin_turn -> new turn_id N+1
@@ -326,7 +326,7 @@ sequenceDiagram
     M->>M: set directions, motion.json=turning_left
     M-->>B: {"status":"ok","action":"turn_left","async":true}
     Note over B: immediate acknowledgement / TTS reply
-    T->>T: sleep(duration ~4.33 s; speed clamped to MIN_MOTOR_THRESHOLD=60)
+    T->>T: sleep(duration ~4.33 s, speed clamped to MIN_MOTOR_THRESHOLD=60)
     T->>G: is current generation still N?
     alt still current
         T->>M: stop motors, motion.json=stopped
@@ -864,7 +864,7 @@ sequenceDiagram
     R-->>A: {token, server_id, robot_name, api_version}
     R->>S: pairing.json success state
     R->>C: ANNOUNCE "Your phone is now paired."
-    A->>A: Keystore-encrypt token; save single robot profile
+    A->>A: Keystore-encrypt token, save single robot profile
 ```
 
 ```mermaid

@@ -785,6 +785,16 @@ def test_docs_command_inventory_and_mermaid_fences_have_no_gaps():
     for path in markdown_files:
         content = path.read_text(encoding="utf-8")
         assert content.count("```") % 2 == 0, f"Unbalanced code fences in {path.relative_to(REPO_ROOT)}"
+        for block in re.findall(r"```mermaid\n(.*?)```", content, re.S):
+            lines = [line.strip() for line in block.splitlines() if line.strip()]
+            if lines and lines[0].startswith("sequenceDiagram"):
+                for line in lines[1:]:
+                    if line.startswith("%%"):
+                        continue
+                    assert ";" not in line, (
+                        f"Semicolon breaks GitHub Mermaid sequenceDiagram in "
+                        f"{path.relative_to(REPO_ROOT)}: {line}"
+                    )
 
 
 def test_docs_are_organized_and_markdown_links_resolve():
