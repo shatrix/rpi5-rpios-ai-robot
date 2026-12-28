@@ -1,0 +1,190 @@
+# Motion, Obstacle Avoidance, and World-Awareness Roadmap
+
+Status: **planned / not implemented**
+Date: 2026-12-27
+Target hardware: Raspberry Pi 5 (4 GB RAM, `aarch64`), Waveshare Motor Driver HAT (`PCA9685` @ `0x40` + `TB6612FNG`), 4x DC motors with 48 mm Mecanum wheels (wired as 2 parallel differential channels), 2x 3.3 V `HC-SR04-P` ultrasonic sensors, Raspberry Pi Camera Module 3 (`IMX708`, upside-down CSI-2).
+
+Related docs:
+- [Hardware Connections](../HARDWARE_CONNECTIONS.md)
+- [Vision Navigation Plan](VISION_NAVIGATION_PLAN.md) and [Results](../results/VISION_NAVIGATION_RESULTS.md)
+- [Arm Upgrade Plan](ARM_UPGRADE_PLAN.md) (I2C1 address coordination)
+- [Voice Architecture](../VOICE_ARCHITECTURE.md)
+
+---
+
+## 1. Current Stack Audit (Verified Limitations)
+
+Audit against current repo code (`python/motor_controller.py`, `python/system_tools.py`, `python/camera_lease.py`, `docs/HARDWARE_CONNECTIONS.md`):
+
+### 1.1 Movement and Actuation
+- **50 Hz PWM on brushed DC motors:** `motor_controller.py` sets `pca.setPWMFreq(50)` (servo default). The `TB6612FNG` supports up to 100 kHz PWM and the `PCA9685` supports up to ~1526 Hz. Running DC motors at 50 Hz causes audible buzz, low-speed cogging/torque ripple, and forces a high `MIN_MOTOR_THRESHOLD = 60` stall floor.
+- **Discrete 4-direction commands, no velocity mixing:** `hold_drive` and voice motion commands only drive `forward`, `backward`, `left`, or `right` at equal magnitude. There is no continuous `(linear_v, angular_w)` differential mixer (ROS `Twist` style), so neither the Android analog stick nor obstacle avoidance can steer in smooth arcs.
+- **Step-function PWM (no motion profiling):** Motor commands jump `0 -> speed -> 0` instantaneously with coast stop (`AIN1=0, AIN2=0`). On a top-heavy chassis (especially with a future ~200 g USB speakerphone crown in Head V2), abrupt torque steps cause chassis pitch, wheel slip on tile/rug transitions, and inconsistent turns.
+- **Purely open-loop kinematics:** Turns are timed (`MECANUM_TURN_DURATION_90DEG = 0.65` s at 100%) and straight driving relies on fixed `LEFT_SPEED_COMPENSATION = 1.2`. As the 7.2 V / 2S LiPo motor pack discharges or floor friction changes, heading drift and turn angle error grow.
+- **No stall or stuck detection:** If a wheel catches on a rug edge, cable, or chair leg outside the ultrasonic cones, `explore_mode` continues driving indefinitely.
+
+### 1.2 Obstacle Detection and Avoidance
+- **Binary stop-backup-turn reflex:** Dual `HC-SR04-P` sensors ping sequentially (`INTER_SENSOR_DELAY = 0.05`, `SENSOR_READ_INTERVAL = 0.05` -> ~8-10 Hz cycle) with `OBSTACLE_CONFIRM_COUNT = 2` (~220-260 ms reaction latency) and a single hard `OBSTACLE_DISTANCE_CM = 20` threshold. Triggering avoidance stops dead, waits 0.2 s, reverses blindly for 1.0 s (no rear sensor), turns a fixed 90 deg, and pauses 0.5 s.
+- **Ultrasonic physics blind spots:** Narrow ~15-30 deg cones miss narrow chair/table legs, low cables/shoes, angled glossy walls (specular reflection), and soft fabric/curtains (acoustic absorption).
+- **No proportional slow-down envelope:** The robot drives at full speed until `< 20 cm`, then abruptly stops.
+- **Forward-only guard:** Avoidance only runs when `is_moving_forward` or `explore_mode` is active; reversing and spinning in tight spaces have zero obstacle protection.
+
+### 1.3 World Awareness and Perception
+- **VLM used as a closed-loop tracker:** `vision_come_here` and `vision_search_object` spawn `rpicam-still` per step (~270-550 ms) and query local `Qwen3.5-0.8B` (~2.1-2.5 s cold) -> **~0.35 Hz control rate**. Person following and object search therefore behave as slow turn-pause-think cycles instead of fluid tracking.
+- **Single-owner camera contention:** `camera_lease.py` forces `rpicam-vid` (Android live FPV) and `rpicam-still` (AI vision/navigation/diagnostics) to preempt each other and restart `libcamera` repeatedly, paying startup and AE/AWB convergence penalties every time.
+- **Stateless perception (no world memory):** Observations from camera queries, searches, and obstacle events are discarded immediately; the robot cannot answer "did you see my keys?" or remember recent room context.
+
+---
+
+## 2. Industry Standards and Frameworks Comparison
+
+| Approach / Standard | Capabilities | Fit for RPi 5 (4 GB) + Current Stack | Decision |
+|---|---|---|---|
+| **ROS 2 (Jazzy) + Nav2 + `ros2_control`** | Standard `/cmd_vel`, `/odom`, `/scan`, Behavior Trees, DWA/MPPI local planners, costmaps, SLAM Toolbox, RViz. | Pi 5 CPU can run it, but there are no wheel encoders or LiDAR yet, and `llama-server` already uses ~1.5-1.6 GB RSS on a 4 GB board. DDS + Nav2 + SLAM + VLM creates tight RAM pressure and heavy YAML/TF boilerplate to fake `/odom` and `/scan`. | **Defer (Tier 3 only).** Adopt only if adding 2D LiDAR + encoders + sufficient RAM for room-scale SLAM. |
+| **Layered Lightweight Python + Behavior Trees (`py_trees` or clean state machines)** | Clean robotics separation: Fast Reflex Layer (20-50 Hz) -> Reactive Local Navigator (10-20 Hz) -> Slow Cognitive Layer (0.3-1 Hz). | Minimal RAM (< 100 MB), native fit for existing systemd services, Unix sockets, `robot_ipc.py`, and pytest suite. Zero DDS overhead. | **Adopt.** Borrow ROS conventions (`Twist(v, w)`, sensor fusion, BT states) without ROS 2 runtime overhead. |
+| **Two-Speed Edge Vision (NCNN System 1 + VLM System 2)** | Fast local CV (`YOLO11n` NCNN ~14-25 FPS, `Depth Anything V2 Small` NCNN ~8-15 FPS on Pi 5 CPU) handles continuous tracking and visual clearance; `Qwen3.5-0.8B` VLM runs only for open-vocabulary reasoning and Q&A. | Fits 4 GB RAM (~150-350 MB RSS while active; run on-demand during tracking/explore so idle voice stays lean). Uses existing Camera Module 3. | **Adopt (Tier 1).** Largest software jump in real-time awareness. |
+| **Local Reactive Planners (APF / Speed-Shaping / VFH / DWA)** | Proportional speed-shaping + Artificial Potential Fields (APF) smoothly arc around obstacles in `(v, w)` space; Vector Field Histogram (VFH) picks the widest clear polar valley from multi-zone ToF or depth columns. | APF/speed-shaping works immediately on dual HC-SR04-P; VFH shines with an 8x8 ToF array (`VL53L8CX`) or monocular depth strip. | **Adopt (Tier 1 APF -> Tier 2 VFH).** Replaces binary stop-backup-turn. |
+| **Persistent Camera Hub (`picamera2`) vs Subprocess `rpicam-*`** | Single `libcamera` owner serving dual streams (main JPEG for FPV/VLM + lores RGB for CV) from warm buffers in `< 30 ms` with converged AE/AWB. | Eliminates `camera_lease.py` preemption pauses and `rpicam-still` startup latency. | **Adopt (Tier 1).** Core prerequisite for smooth FPV + CV. |
+
+---
+
+## 3. Target Three-Layer Architecture
+
+```mermaid
+flowchart TD
+    subgraph L3["Layer 3: Cognitive & Memory (0.3-1 Hz)"]
+        CHAT["ai-chatbot.py + Qwen3.5-0.8B VLM<br/>Voice Q&A, open-vocab search, high-level goals"]
+        WM["World State Memory<br/>/run/ai-robot/world_state.json<br/>Recent objects, people, obstacles, heading"]
+        CHAT <--> WM
+    end
+
+    subgraph L2["Layer 2: Reactive Perception & Local Nav (10-20 Hz)"]
+        CAM["shatrox-camera (picamera2 hub)<br/>Main JPEG (FPV/VLM) + Lores RGB (CV)"]
+        CV["On-Demand NCNN Perception<br/>YOLO11n tracking + optional Depth Anything V2"]
+        NAV["Reactive Local Navigator<br/>Visual servoing + APF/VFH steering"]
+        CAM --> CV
+        CV --> NAV
+        CV --> WM
+        CAM -->|"MJPEG stream"| API["robot_api.py (Android FPV)"]
+        CAM -->|"Still snapshot"| CHAT
+    end
+
+    subgraph L1["Layer 1: Fast Reflex & Motion Control (20-50 Hz)"]
+        MC["motor_controller.py<br/>Twist(v, w) mixer + trapezoidal ramping<br/>1000 Hz PCA9685 PWM + E-stop short-brake"]
+        SENS["Distance & Inertial Sensors<br/>Tier 1: Dual HC-SR04-P (median filtered)<br/>Tier 2: VL53L8CX ToF + IMU + INA219"]
+        SENS --> MC
+        SENS --> NAV
+        NAV -->|"drive_twist(v, w, ttl)"| MC
+        API -->|"Android analog Twist"| MC
+        MC -->|"motion.json"| QML["QML Face + Stop Controls"]
+    end
+```
+
+---
+
+## 4. Tier 1: Software-Only Upgrades (EUR 0, Current Hardware)
+
+All Tier 1 work runs on the existing RPi 5 (4 GB) hardware with zero physical changes. Every user-visible behavior must keep a config flag and one-step rollback.
+
+### 4.1 Phase A1: Smooth Motion Controller and Continuous `Twist(v, w)`
+- **High-frequency PCA9685 PWM:**
+  - Raise `pca.setPWMFreq()` from `50 Hz` to `1000 Hz` (configurable `[motors] pwm_freq_hz` in `/etc/motor-control/config.ini`, rollback to `50`).
+  - Re-measure `MIN_MOTOR_THRESHOLD` on tile and rug (expected to drop well below `60`, improving low-speed precision and reducing audible buzz).
+- **30 Hz Ramped Control Loop:**
+  - Replace direct PWM writes with a target `(left_target, right_target)` state updated by a 30 Hz slew-rate limiter (trapezoidal accel/decel ramp).
+  - Use soft ramp-down for normal stops and active `TB6612FNG` short-brake (`AIN1=1, AIN2=1` / `BIN1=1, BIN2=1`) exclusively for emergency stops (`stop`, obstacle hard cutoff, `STOP_MOTION`, K1).
+- **Continuous Differential Velocity Mixer (`drive_twist`):**
+  - Add JSON socket action `drive_twist`: `{"action": "drive_twist", "linear": -1.0..1.0, "angular": -1.0..1.0, "ttl": 0.2..1.0}`.
+  - Mix `left = clamp(linear - angular)` and `right = clamp(linear + angular)` with existing left-side compensation and dead-man TTL watchdog.
+  - Keep existing `hold_drive` and timed `move_*`/`turn_*` actions backward compatible.
+  - Wire the Android companion app's analog stick (in `Drive` tab) to send continuous `linear`/`angular` values via `POST /api/v1/control/motion` (negotiated via `/api/v1/info` capability `twist_drive: true`).
+
+### 4.2 Phase A1b: Fluid Reactive Obstacle Avoidance (APF + Speed-Shaping)
+- **Median range filtering:** Maintain a 3-sample sliding median per ultrasonic sensor to reject single-echo glitches without doubling hard-stop latency.
+- **Three-zone safety envelope (configurable in `/etc/motor-control/config.ini`):**
+  - **Clear (`> 60 cm`):** Full commanded speed.
+  - **Caution (`25-60 cm`):** Scale forward linear speed proportionally to clearance (`v_scale = (d - stop_cm) / (caution_cm - stop_cm)`) and apply an APF repulsive angular bias away from the closer side (`w_repulse = k_repulse * (1/d_left - 1/d_right)`), allowing smooth swerving around furniture during `explore_mode` without stopping.
+  - **Danger (`< stop_cm`, speed-scaled from `20 cm` base):** Immediate short-brake stop. In `backup_and_turn` / `explore_mode`, back up briefly only if needed, turn toward the side with higher recent clearance, and escalate turn angle (135-180 deg) if blocked twice within 4 seconds to escape corners cleanly.
+
+### 4.3 Phase A2: Persistent Camera Hub (`picamera2`)
+- Introduce a single camera owner (`shatrox-camera` service or managed shared hub) using `picamera2` on CSI-2 (`--rotation 180` equivalent transform):
+  - **Main stream (`640x480` or profile-selected):** Encoded JPEG frames for `robot_api.py` MJPEG FPV and high-clarity VLM snapshots.
+  - **Lores stream (`320x240` RGB/YUV):** Zero-copy / shared-memory ring buffer for real-time CV consumers (`< 30 ms` frame age, warm AE/AWB).
+- Support idle auto-sleep or on-demand wake so the camera pipeline uses zero CPU/power when neither FPV, CV navigation, nor VLM capture is active, while staying continuously warm during active sessions.
+- Keep `camera_lease.py` + `rpicam-still` fallback behind a config flag until the hub passes soak and `verify-robot.sh` gates.
+
+### 4.4 Phase A3: Two-Speed Edge Vision and Rolling World Memory
+- **System 1 Fast Tracking (`YOLO11n` via NCNN):**
+  - Run on-demand during `come here` / `follow me` and `find <COCO object>` at `320x320` or `480x480` (~15-25 FPS on Pi 5 Cortex-A76 CPU, ~150-350 MB RSS while active, unloaded when idle).
+  - **Visual servoing for `come here` / `follow me`:** Compute normalized horizontal bounding-box error `x_err in [-1, 1]` -> send continuous `drive_twist(linear, angular = -Kp * x_err)` at 10-15 Hz; slow down smoothly as bounding-box height grows or ultrasonic distance approaches stop envelope.
+  - **Hybrid search for `find <item>`:** If `<item>` maps to a COCO class (person, bottle, cup, cell phone, laptop, backpack, chair, dog, cat, remote, book, etc.), sweep smoothly with `YOLO11n` in seconds instead of ~22 seconds of stop-and-VLM; escalate to `Qwen3.5-0.8B` VLM for open-vocabulary items or confirmation.
+- **Optional Visual Clearance Strip (`Depth Anything V2 Small` via NCNN):**
+  - Experimental mode for `explore_mode`: run `Depth Anything V2 Small` (`256x256`, ~8-12 FPS on Pi 5 CPU) collapsed into an 8-column horizontal clearance strip to detect chair legs, dark furniture, and low cables that `HC-SR04-P` misses.
+  - Gate strictly on thermal (`< 70 C`, zero throttle) and RAM (`MemAvailable >= 400 MiB`) budgets; enable only while exploring.
+- **Rolling World State Memory (`/run/ai-robot/world_state.json`):**
+  - Written atomically via `robot_ipc.py` whenever the camera or sensors run: bounded ring (e.g., last 20 entries, TTL 10 min) of `{ts, kind, label, side, confidence, approx_distance_cm, summary}` plus recent obstacle events and last scene description.
+  - Inject a compact 2-3 line summary into `ai-chatbot.py` prompt context only for spatial/recall questions ("did you see my mug?", "what is around you?", "what blocked you?"), keeping normal chat prompt tokens untouched.
+  - Privacy rule: stays in RAM (`/run/ai-robot/`), never logged to disk telemetry when `include_text=false`.
+
+---
+
+## 5. Tier 2: High-ROI Hardware Pack (~EUR 35-55, Zero ROS Rewrite)
+
+These three compact modules solve physical sensing gaps that software alone cannot eliminate and pair cleanly with the `robot-head-v2.scad` redesign in `shatrix/rpi5_robot_openscad`.
+
+### 5.1 Sensor Selection and Trade-offs
+
+| Sensor | Approx. Cost | Bus on RPi 5 | Key Capability Added | Pitfalls to Avoid |
+|---|---|---|---|---|
+| **IMU: `ICM-42688-P`** (I2C1) **or `BNO085`** (UART-RVC / USB) | EUR 12-22 | I2C1 (`0x68`/`0x69`) for `ICM-42688-P`; UART or USB-serial for `BNO085` | **Closed-loop PID heading hold** (straight driving without manual left compensation), **exact yaw turns** (45/90/180 deg regardless of battery or rug), **wheel-stuck / stall detection** (PWM active + zero gyro/accel motion -> auto-unstick), **tip-over / pick-up safety stop**. | **Do NOT wire `BNO085` over Raspberry Pi I2C** (Linux I2C clock-stretching bugs freeze the bus). Skip legacy `MPU6050` (high thermal yaw drift). |
+| **8x8 Multi-Zone ToF: `ST VL53L8CX`** (or `VL53L5CX`) | EUR 18-25 | I2C1 (`0x29`, 3.3 V, 4 wires) | **64-zone (8x8) 65 deg depth map at 15-60 Hz up to 4 m**. Detects thin chair legs, angled walls, low clutter, AND downward **stair/cliff drop-off** (bottom rows). Drives real **VFH polar histogram** swerving. | Needs firmware blob init at startup (handled by ST ULD / Python driver). Keep front chin window clear of IR reflections from enclosure walls. |
+| **Battery Monitor: `INA219` or `INA226`** | EUR 4-8 | I2C1 (`0x44` or `0x45`, inline on 7.2 V Motor HAT VIN) | **Battery-compensated PWM** (scales duty cycle by `V_nominal / V_measured` so speed and turns stay consistent across discharge), **real motor battery %/voltage/current** in Pulse diagnostics and Android app, **motor over-current stall detection**. | Do **not** set address to `0x40` (Motor HAT) or `0x41` (reserved for future Arm PCA9685). |
+
+### 5.2 Planned I2C1 Address Map (Conflict-Free)
+
+```text
+RPi 5 I2C1 (GPIO 2 SDA / GPIO 3 SCL, 3.3 V)
+  |-- 0x29  ST VL53L8CX / VL53L5CX (front 8x8 ToF depth + cliff)   [Tier 2]
+  |-- 0x40  Waveshare Motor Driver HAT PCA9685 (existing)          [Active]
+  |-- 0x41  Arm Servo PCA9685 (reserved by ARM_UPGRADE_PLAN.md)    [Planned]
+  |-- 0x44  INA219 / INA226 (Motor battery voltage & current)      [Tier 2]
+  `-- 0x68  ICM-42688-P IMU (if I2C IMU chosen; else BNO085 UART)  [Tier 2]
+```
+
+### 5.3 Head V2 Mechanical Coordination (`shatrix/rpi5_robot_openscad`)
+When finalizing `robot-head-v2.scad`:
+- Reserve a small front-chin pocket (below or beside Camera Module 3, clear 65 deg cone, zero overhang lip) for a `VL53L8CX` breakout (`~20 x 20 mm`).
+- Reserve a flat, rigid internal mounting boss on the base/tray near the chassis centerline for an IMU (aligned cleanly with robot X/Y/Z axes, away from speaker magnet and high-current motor leads).
+- Leave routing room near the motor-battery entry teardrop for an inline `INA219`/`INA226` sensor.
+
+---
+
+## 6. Tier 3: Full Room Mapping and Global Navigation (~EUR 80-150+)
+
+- **Stack:** 360 deg DTOF 2D LiDAR (`RPLIDAR C1` ~EUR 65-80 or `LD19` ~EUR 30-75 over USB/UART) + wheel encoders (via dedicated MCU like RP2040/ESP32) + **ROS 2 Jazzy + SLAM Toolbox + Nav2**.
+- **Unlocks:** Persistent metric room maps, named rooms ("go to the kitchen"), global path planning around doorways/hallways, and return-to-dock.
+- **Trade-offs:**
+  - Spinning LiDAR requires an unobstructed 360 deg horizontal plane, competing directly with the Head V2 top-mounted USB speakerphone crown.
+  - Requires replacing or upgrading the 2-channel parallel DC motors to encoder-equipped motors + microcontroller odometry bridge.
+  - Running DDS + SLAM + Nav2 alongside local `llama-server` (~1.55 GB RSS) is tight on 4 GB RAM; best paired with an 8 GB Pi 5 or LAN LLM offloading.
+
+---
+
+## 7. Recommended Phased Execution Order and Verification Gates
+
+| Phase | Scope | Verification Gate on Real Pi 5 | Rollback |
+|---|---|---|---|
+| **A1** | `motor_controller.py` 1000 Hz PWM + 30 Hz ramping + `drive_twist(v, w)` + 3-zone APF avoidance + Android analog `Twist` | Floor test (tile + rug): smooth low-speed start, accurate stop-on-TTL, smooth arc around obstacle, `pytest` + `verify-robot.sh --with-motion` (`FAIL=0`) | `[motors] pwm_freq_hz = 50`, `[avoidance] apf_enabled = false`, `hold_drive` fallback |
+| **A2** | Persistent `picamera2` camera hub serving FPV + snapshots + CV frames | Simultaneous Android MJPEG stream + VLM capture with 0 stream restarts, `< 50 ms` frame grab, 30-min soak with flat RSS and `throttled=0x0` | `[camera] hub_enabled = false` (reverts to `camera_lease.py` + `rpicam-*`) |
+| **A3** | On-demand `YOLO11n` NCNN visual servoing (`come here`/`find`) + `/run/ai-robot/world_state.json` (+ optional Depth Anything V2 probe) | `come here` closed-loop rate >= 10 Hz, `MemAvailable >= 400 MiB` alongside `llama-server`, temp `< 70 C`, zero impact on idle voice latency/RSS | `[vision_nav] fast_tracker_enabled = false`, `[world_state] enabled = false` |
+| **B1** | `INA219`/`INA226` battery monitor + battery-compensated PWM + Pulse/Android battery telemetry | Verified voltage/current readout vs multimeter, turn consistency at 8.2 V vs 7.0 V | Optional auto-detect on I2C1 `0x44` |
+| **B2** | IMU (`ICM-42688-P` I2C1 or `BNO085` UART-RVC) + PID heading hold + exact turns + stuck/tip stop | 90 deg turn error <= +/-5 deg across tile/rug; 2 m straight drift <= 5 cm; rug-snag auto-unstick | `[imu] enabled = false` (falls back to timed turns + fixed compensation) |
+| **B3** | `VL53L8CX` 8x8 ToF + VFH polar histogram + cliff/stair stop | Detects thin chair leg and table edge reliably at >= 15 Hz; stops before stair drop-off | `[tof] enabled = false` (falls back to dual HC-SR04-P) |
+
+---
+
+## 8. Pre-Implementation Bench Checks (Run Before Phase A1/A3)
+
+1. **PCA9685 1000 Hz floor test:** Test `setPWMFreq(1000)` and `setPWMFreq(1500)` on the live robot to confirm `TB6612FNG` thermal behavior and measure the new `MIN_MOTOR_THRESHOLD` on both tile and rug.
+2. **NCNN memory & FPS coexistence check:** Run a 5-minute `YOLO11n` (`320x320` and `480x480`) and `Depth Anything V2 Small` (`256x256`) NCNN bench on the Pi 5 **while `llama-server` is loaded** to record exact FPS, peak RSS, `MemAvailable`, and SoC temperature before wiring into runtime services.
+3. **`picamera2` idle vs active overhead check:** Measure RSS and CPU% of a persistent `picamera2` daemon when streaming vs idle-stopped on Debian 13 (`libcamera`).

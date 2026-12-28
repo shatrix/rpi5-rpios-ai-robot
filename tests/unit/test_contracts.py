@@ -801,6 +801,7 @@ def test_docs_are_organized_and_markdown_links_resolve():
     assert {p.name for p in (docs / "plans").glob("*.md")} == {
         "ANDROID_APP_PLAN.md",
         "ARM_UPGRADE_PLAN.md",
+        "MOTION_PERCEPTION_ROADMAP.md",
         "PULSE_SYSTEM_DIAGNOSTICS_PLAN.md",
         "REPEAT_COMMAND_PLAN.md",
         "VISION_NAVIGATION_PLAN.md",

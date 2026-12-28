@@ -39,6 +39,10 @@ above and the evidence is under `results/`.
 - [Android Companion App and Remote API Plan](plans/ANDROID_APP_PLAN.md) -
   approved plan for the Android app, TLS pairing, MJPEG teleop, diagnostics,
   power control, brand design system, and phased verification
+- [Motion, Obstacle Avoidance, and World-Awareness Roadmap](plans/MOTION_PERCEPTION_ROADMAP.md) -
+  planned, not implemented tiered roadmap for smooth ramped `Twist(v, w)` drive,
+  APF/VFH obstacle avoidance, persistent `picamera2` hub, two-speed NCNN+VLM
+  perception, world memory, and Tier 2 I2C sensors (IMU, 8x8 ToF, INA219)
 - [Arm Upgrade Plan](plans/ARM_UPGRADE_PLAN.md) - planned, not implemented arm
   extension
 
