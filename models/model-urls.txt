@@ -31,3 +31,11 @@
 #   Model: yolo11n_320.onnx (~10.1 MB) -> /usr/share/yolo-models/yolo11n_320.onnx
 #   Measured on RPi 5 (onnxruntime CPU, 4 threads): ~42 ms inference (~21.6 fps e2e), ~98 MiB peak RSS
 #   Downloaded & SHA-256 verified automatically by scripts/09-download-models.sh
+
+# Visual Clearance Explorer (Phase A3b): Depth Anything V2 Small uint8 ONNX
+#   Repo: https://huggingface.co/onnx-community/depth-anything-v2-small
+#   Model: depth_anything_v2_small_uint8.onnx (~26 MiB, SHA-256 fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d)
+#   Path: /usr/share/yolo-models/depth_anything_v2_small_uint8.onnx
+#   Measured on RPi 5 (168x126, onnxruntime CPU, 3 threads, with llama-server loaded): warm inference 87-92 ms,
+#   worker loop p50 interval 113 ms (~8.9 Hz), VmHWM 133.3 MiB (Gate 1 2026-12-29; see docs/results/VISUAL_CLEARANCE_RESULTS.md)
+#   Downloaded & SHA-256 verified automatically by scripts/09-download-models.sh

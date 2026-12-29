@@ -114,6 +114,22 @@ def test_config_ini_required_sections_and_keys():
             "clap_max_gap_ms",
             "clap_cooldown_ms",
         },
+        "visual_explore": {
+            "enabled",
+            "model_path",
+            "input_width",
+            "input_height",
+            "num_threads",
+            "target_fps",
+            "ema_alpha",
+            "caution_ratio",
+            "block_ratio",
+            "block_confirm_frames",
+            "steer_gain",
+            "deadband",
+            "max_steer_delta",
+            "hint_ttl_s",
+        },
     }
     for section, keys in required.items():
         assert cfg.has_section(section), f"Missing section [{section}]"
@@ -877,6 +893,7 @@ def test_docs_are_organized_and_markdown_links_resolve():
         "ANDROID_APP_RESULTS.md",
         "PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md",
         "VISION_NAVIGATION_RESULTS.md",
+        "VISUAL_CLEARANCE_RESULTS.md",
         "VOICE_PHASE0_BASELINE.md",
         "VOICE_PHASE1_GATE_CLOSURE.md",
         "VOICE_PHASE1_RESULTS.md",
@@ -999,3 +1016,64 @@ def test_phase_a3_config_install_and_rollback_migration(tmp_path):
     after.read(target)
     assert after.getboolean("vision_nav", "fast_tracker_enabled") is False
     assert after.getboolean("world_state", "enabled") is False
+
+
+def test_phase_a3b_visual_explore_install_migration_and_model_contract(tmp_path):
+    cfg = configparser.ConfigParser()
+    cfg.read(REPO_ROOT / "config" / "ai-chatbot.ini")
+    assert cfg.getboolean("visual_explore", "enabled") is True
+    assert cfg.get("visual_explore", "model_path") == (
+        "/usr/share/yolo-models/depth_anything_v2_small_uint8.onnx"
+    )
+    assert cfg.getint("visual_explore", "input_width") == 168
+    assert cfg.getint("visual_explore", "input_height") == 126
+    assert cfg.getint("visual_explore", "num_threads") == 3
+    assert cfg.getfloat("visual_explore", "hint_ttl_s") == 0.6
+
+    step08 = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    assert "python/depth_clearance.py" in step08
+    assert "/usr/local/bin/depth_clearance.py" in step08
+    step09 = (REPO_ROOT / "scripts" / "09-download-models.sh").read_text(encoding="utf-8")
+    assert "depth_anything_v2_small_uint8.onnx" in step09
+    assert "fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d" in step09
+    model_urls = (REPO_ROOT / "models" / "model-urls.txt").read_text(encoding="utf-8")
+    assert "depth_anything_v2_small_uint8.onnx" in model_urls
+    assert "onnx-community/depth-anything-v2-small" in model_urls
+
+    m = re.search(
+        r"python3 - \"\$SCRIPT_DIR/config/ai-chatbot\.ini\" /etc/ai-chatbot/config\.ini << 'PYEOF'\n(.*?)\nPYEOF",
+        step08,
+        re.S,
+    )
+    assert m
+    old = configparser.ConfigParser()
+    old.read_dict({s: dict(cfg.items(s)) for s in cfg.sections()})
+    old.remove_section("visual_explore")
+    target = tmp_path / "target.ini"
+    with target.open("w", encoding="utf-8") as f:
+        old.write(f)
+
+    subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    migrated = configparser.ConfigParser()
+    migrated.read(target)
+    assert migrated.getboolean("visual_explore", "enabled") is True
+    migrated.set("visual_explore", "enabled", "false")
+    with target.open("w", encoding="utf-8") as f:
+        migrated.write(f)
+
+    subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    after = configparser.ConfigParser()
+    after.read(target)
+    assert after.getboolean("visual_explore", "enabled") is False

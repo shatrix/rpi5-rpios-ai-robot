@@ -75,6 +75,7 @@ def _default_motion():
         "version": SCHEMA_VERSION,
         "action": "stopped",
         "obstacle": "none",
+        "explore": False,
         "ts": 0.0,
     }
 
@@ -222,7 +223,7 @@ def read_motion_state(motion_file=None):
     return _read_json_unlocked(motion_file or MOTION_FILE, _default_motion)
 
 
-def update_motion_state(action=None, obstacle=None, force=False, motion_file=None):
+def update_motion_state(action=None, obstacle=None, force=False, motion_file=None, explore=None):
     """Atomically update motion.json under an exclusive cross-process lock."""
     target = motion_file or MOTION_FILE
     parent = os.path.dirname(target) or "."
@@ -235,13 +236,20 @@ def update_motion_state(action=None, obstacle=None, force=False, motion_file=Non
             current = _read_json_unlocked(target, _default_motion)
             new_action = current["action"] if action is None else str(action)
             new_obstacle = current["obstacle"] if obstacle is None else str(obstacle)
-            if not force and new_action == current["action"] and new_obstacle == current["obstacle"]:
+            new_explore = bool(current.get("explore", False)) if explore is None else bool(explore)
+            if (
+                not force
+                and new_action == current["action"]
+                and new_obstacle == current["obstacle"]
+                and new_explore == bool(current.get("explore", False))
+            ):
                 return False
 
             payload = {
                 "version": SCHEMA_VERSION,
                 "action": new_action,
                 "obstacle": new_obstacle,
+                "explore": new_explore,
                 "ts": time.time(),
             }
             _atomic_write_json_unlocked(target, payload, mode=0o644)

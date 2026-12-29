@@ -72,6 +72,7 @@ smart_install 0755 "$SCRIPT_DIR/python/camera_hub.py" /usr/local/bin/camera_hub.
 smart_install 0644 "$SCRIPT_DIR/python/camera_lease.py" /usr/local/bin/camera_lease.py
 smart_install 0644 "$SCRIPT_DIR/python/fast_vision.py" /usr/local/bin/fast_vision.py
 smart_install 0644 "$SCRIPT_DIR/python/world_state.py" /usr/local/bin/world_state.py
+smart_install 0644 "$SCRIPT_DIR/python/depth_clearance.py" /usr/local/bin/depth_clearance.py
 smart_install 0644 "$SCRIPT_DIR/python/filler_audio.py" /usr/local/bin/filler_audio.py
 smart_install 0644 "$SCRIPT_DIR/python/stop_control.py" /usr/local/bin/stop_control.py
 smart_install 0644 "$SCRIPT_DIR/python/voice_metrics.py" /usr/local/bin/voice_metrics.py

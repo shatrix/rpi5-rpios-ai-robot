@@ -300,6 +300,14 @@ class AIChatBot:
         self._announce_running = False
         self._announce_thread = None
 
+        # Phase A3b on-demand visual clearance subprocess manager (explore_mode only)
+        self._explore_worker_lock = threading.Lock()
+        self._explore_worker_proc = None
+        self._explore_worker_thread = None
+        self._explore_worker_backoff_until = 0.0
+        self._explore_worker_backoff_s = 5.0
+        self._explore_worker_model_warned = False
+
         # Always-listening stop controls for moving/exploring robot
         stop_cfg = self.config['stop_control'] if self.config.has_section('stop_control') else {}
         self.voice_stop_enabled = self.config['stop_control'].getboolean('voice_stop_enabled', fallback=True)
@@ -821,6 +829,24 @@ class AIChatBot:
         config['repeat_command'] = {
             'enabled': 'false',
             'max_chars': '400',
+        }
+        # Phase A3b visual clearance explorer defaults off in code so tests opt in;
+        # production template enables it and setup migration adds missing keys.
+        config['visual_explore'] = {
+            'enabled': 'false',
+            'model_path': '/usr/share/yolo-models/depth_anything_v2_small_uint8.onnx',
+            'input_width': '168',
+            'input_height': '126',
+            'num_threads': '3',
+            'target_fps': '10',
+            'ema_alpha': '0.45',
+            'caution_ratio': '0.85',
+            'block_ratio': '1.15',
+            'block_confirm_frames': '4',
+            'steer_gain': '0.75',
+            'deadband': '0.12',
+            'max_steer_delta': '0.28',
+            'hint_ttl_s': '0.6',
         }
         
         # Load from file if exists
@@ -1963,6 +1989,139 @@ class AIChatBot:
         self.speak_answer(result)
         return result
 
+    def _visual_explore_enabled(self):
+        try:
+            return self.config.getboolean('visual_explore', 'enabled', fallback=False)
+        except Exception:
+            return False
+
+    def _visual_explore_model_path(self):
+        try:
+            return str(
+                self.config.get(
+                    'visual_explore',
+                    'model_path',
+                    fallback='/usr/share/yolo-models/depth_anything_v2_small_uint8.onnx',
+                )
+            ).strip()
+        except Exception:
+            return '/usr/share/yolo-models/depth_anything_v2_small_uint8.onnx'
+
+    def _resolve_depth_clearance_script(self):
+        installed = "/usr/local/bin/depth_clearance.py"
+        if os.path.isfile(installed):
+            return installed
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), "depth_clearance.py")
+
+    def _motion_explore_requested(self):
+        try:
+            motion = robot_ipc.read_motion_state(MOTION_STATE_FILE)
+            return bool(motion.get("explore", False))
+        except Exception:
+            return False
+
+    @staticmethod
+    def _terminate_explore_worker_proc(proc):
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    def _stop_explore_worker(self, reason="shutdown"):
+        with self._explore_worker_lock:
+            proc = self._explore_worker_proc
+            self._explore_worker_proc = None
+        if proc is not None:
+            self._terminate_explore_worker_proc(proc)
+            self.log(f"Explore vision worker stopped ({reason})")
+
+    def _poll_explore_worker(self):
+        """One manager tick: start/stop the on-demand depth worker from motion.json."""
+        now = time.monotonic()
+        pid_started = None
+        stop_reason = None
+        with self._explore_worker_lock:
+            proc = self._explore_worker_proc
+            if proc is not None:
+                rc = proc.poll()
+                if rc is not None:
+                    self._explore_worker_proc = None
+                    self.log(f"Explore vision worker exited (code={rc})")
+                    if self._visual_explore_enabled() and self._motion_explore_requested():
+                        self._explore_worker_backoff_until = now + self._explore_worker_backoff_s
+                        self._explore_worker_backoff_s = min(30.0, self._explore_worker_backoff_s * 2.0)
+                    proc = None
+            enabled = self._visual_explore_enabled()
+            exploring = self._motion_explore_requested()
+            if not exploring:
+                self._explore_worker_backoff_until = 0.0
+                self._explore_worker_backoff_s = 5.0
+                self._explore_worker_model_warned = False
+            if proc is not None and (not enabled or not exploring):
+                self._explore_worker_proc = None
+                self._terminate_explore_worker_proc(proc)
+                stop_reason = "disabled" if not enabled else "explore ended"
+                proc = None
+            if stop_reason or not enabled or not exploring:
+                pass
+            elif self._explore_worker_proc is not None:
+                pass
+            elif now < self._explore_worker_backoff_until:
+                pass
+            else:
+                model_path = self._visual_explore_model_path()
+                script_path = self._resolve_depth_clearance_script()
+                if not os.path.isfile(model_path):
+                    if not self._explore_worker_model_warned:
+                        self.log(f"Explore vision worker skipped: model missing ({model_path})", "WARN")
+                        self._explore_worker_model_warned = True
+                elif not os.path.isfile(script_path):
+                    if not self._explore_worker_model_warned:
+                        self.log(f"Explore vision worker skipped: script missing ({script_path})", "WARN")
+                        self._explore_worker_model_warned = True
+                else:
+                    env = os.environ.copy()
+                    env["PYTHONUNBUFFERED"] = "1"
+                    try:
+                        new_proc = subprocess.Popen(
+                            [sys.executable, script_path, "--config", CONFIG_FILE],
+                            env=env,
+                        )
+                    except Exception as e:
+                        self.log(f"Explore vision worker start failed: {e}", "WARN")
+                        self._explore_worker_backoff_until = now + self._explore_worker_backoff_s
+                        self._explore_worker_backoff_s = min(30.0, self._explore_worker_backoff_s * 2.0)
+                    else:
+                        self._explore_worker_proc = new_proc
+                        pid_started = getattr(new_proc, "pid", "?")
+        if stop_reason:
+            self.log(f"Explore vision worker stopped ({stop_reason})")
+        if pid_started is not None:
+            self.log(f"Explore vision worker started (pid={pid_started})")
+
+    def _explore_worker_manager_loop(self):
+        self.log("Explore vision manager started")
+        while not self.shutdown_event.wait(0.5):
+            try:
+                self._poll_explore_worker()
+            except Exception as e:
+                self.log(f"Explore vision manager error: {e}", "WARN")
+        try:
+            self._stop_explore_worker("shutdown")
+        except Exception:
+            pass
+
     def _answer_question_streaming(self, chat_messages, max_tokens, turn_id,
                                    cancel_event, answer_t0):
         """Stream LLM tokens into sentence-chunked Piper TTS with cancellation."""
@@ -2497,7 +2656,9 @@ class AIChatBot:
             try:
                 from system_tools import motor_stop
                 motor_stop()
-                robot_ipc.update_motion_state("stopped", force=True, motion_file=MOTION_STATE_FILE)
+                robot_ipc.update_motion_state(
+                    "stopped", force=True, motion_file=MOTION_STATE_FILE, explore=False
+                )
             except Exception as e:
                 self.log(f"Motor stop before confirmed shutdown failed: {e}", "WARN")
             self.update_display("shutdown", "Shutting down...")
@@ -3097,9 +3258,15 @@ class AIChatBot:
             stop_ok = str(result).startswith("Motors stopped")
             if stop_ok:
                 # Ensure IPC state is stopped even if motor_controller was already stopped.
-                robot_ipc.update_motion_state("stopped", force=True, motion_file=MOTION_STATE_FILE)
+                robot_ipc.update_motion_state(
+                    "stopped", force=True, motion_file=MOTION_STATE_FILE, explore=False
+                )
         except Exception as e:
             self.log(f"Emergency stop motor error: {e}", "ERROR")
+        try:
+            self._stop_explore_worker("emergency_stop")
+        except Exception:
+            pass
         if self.is_recording:
             try:
                 self._cleanup_recording("Emergency stop")
@@ -4130,9 +4297,15 @@ class AIChatBot:
             result = motor_stop()
             stop_ok = str(result).startswith("Motors stopped")
             if stop_ok:
-                robot_ipc.update_motion_state("stopped", force=True, motion_file=MOTION_STATE_FILE)
+                robot_ipc.update_motion_state(
+                    "stopped", force=True, motion_file=MOTION_STATE_FILE, explore=False
+                )
         except Exception as e:
             self.log(f"POWER_PREP motor stop error: {e}", "ERROR")
+        try:
+            self._stop_explore_worker("power_prep")
+        except Exception:
+            pass
         if self.is_recording:
             try:
                 self._cleanup_recording("Power action")
@@ -4391,6 +4564,17 @@ class AIChatBot:
         self.shutdown_event.set()
         self._cancel_follow_up_timer()
         self._cancel_current_turn("shutdown")
+        explore_worker_thread = getattr(self, "_explore_worker_thread", None)
+        if getattr(self, "_explore_worker_proc", None) is not None or (
+            explore_worker_thread is not None and explore_worker_thread.is_alive()
+        ):
+            self._stop_explore_worker("shutdown")
+            if (
+                explore_worker_thread is not None
+                and explore_worker_thread.is_alive()
+                and explore_worker_thread is not threading.current_thread()
+            ):
+                explore_worker_thread.join(timeout=2.0)
         if getattr(self, '_wake_chime_proc', None) is not None:
             try:
                 if self._wake_chime_proc.poll() is None:
@@ -4484,6 +4668,15 @@ class AIChatBot:
         # Pre-cache filler WAV clips to disk on startup (never synthesized during active inference)
         if self.filler_player is not None:
             self.filler_player.precache_async()
+
+        # Start on-demand visual clearance worker manager (spawns only during explore_mode)
+        if self._visual_explore_enabled():
+            self._explore_worker_thread = threading.Thread(
+                target=self._explore_worker_manager_loop,
+                daemon=True,
+                name="ExploreVisionManager",
+            )
+            self._explore_worker_thread.start()
         
         # Start wake word detection if enabled
         if self.wake_word_enabled and WAKE_WORD_AVAILABLE:

@@ -218,7 +218,14 @@ class MotorController:
         self._current_right = 0.0
         self._motion_action = "stopped"
         self._motion_obstacle = "none"
-        self._write_motion_state("stopped", "none", force=True)
+        self._motion_explore = False
+        # Phase A3b: TTL-guarded visual clearance hint (explore_mode only; never bypasses Layer 1 safety)
+        self._visual_lock = threading.Lock()
+        self._visual_hint_steer = 0.0
+        self._visual_hint_speed_scale = 1.0
+        self._visual_hint_blocked = False
+        self._visual_hint_expires_at = 0.0
+        self._write_motion_state("stopped", "none", force=True, explore=False)
         
         # Initialize logging
         self.log("Motor Controller initializing...")
@@ -293,24 +300,95 @@ class MotorController:
         self.log("Motor Controller ready")
     
     
-    def _write_motion_state(self, action=None, obstacle=None, force=False):
-        """Atomically publish current motion and obstacle state via shared robot_ipc."""
+    def _write_motion_state(self, action=None, obstacle=None, force=False, explore=None):
+        """Atomically publish current motion, obstacle, and explore state via shared robot_ipc."""
         with self._motion_lock:
             new_action = self._motion_action if action is None else action
             new_obstacle = self._motion_obstacle if obstacle is None else obstacle
-            if not force and new_action == self._motion_action and new_obstacle == self._motion_obstacle:
+            new_explore = bool(self.explore_mode) if explore is None else bool(explore)
+            if (
+                not force
+                and new_action == self._motion_action
+                and new_obstacle == self._motion_obstacle
+                and new_explore == self._motion_explore
+            ):
                 return
             self._motion_action = new_action
             self._motion_obstacle = new_obstacle
+            self._motion_explore = new_explore
             try:
                 robot_ipc.update_motion_state(
                     action=new_action,
                     obstacle=new_obstacle,
                     force=force,
                     motion_file=MOTION_STATE_FILE,
+                    explore=new_explore,
                 )
             except Exception:
                 pass
+
+    def set_visual_hint(
+        self,
+        steer: float,
+        speed_scale: float = 1.0,
+        blocked: bool = False,
+        ttl: float = 0.6,
+    ) -> dict:
+        """Accept a bounded, TTL-guarded visual clearance hint while explore_mode is active.
+
+        Hard Layer-1 guarantees:
+        - Ignored unless explore_mode is active (never initiates motion on its own).
+        - Clamped strictly to safe steer/speed_scale/ttl ranges.
+        - Ultrasonic <20 cm avoidance, K1/voice/API stop, and explore_stop always win.
+        """
+        steer_raw = self._parse_finite_number(steer, "steer")
+        scale_raw = self._parse_finite_number(speed_scale, "speed_scale")
+        ttl_raw = self._parse_finite_number(ttl, "ttl")
+        if not isinstance(blocked, bool):
+            raise ValueError("Invalid blocked: must be a boolean")
+        steer_val = max(-1.0, min(1.0, steer_raw))
+        scale_val = max(0.25, min(1.0, scale_raw))
+        ttl_val = max(0.2, min(1.0, ttl_raw))
+        blocked_val = blocked
+        if not self.explore_mode:
+            self.clear_visual_hint()
+            return {"status": "ignored", "reason": "not_exploring"}
+        if self.avoidance_in_progress:
+            return {"status": "ignored", "reason": "avoidance"}
+        with self._visual_lock:
+            self._visual_hint_steer = steer_val
+            self._visual_hint_speed_scale = scale_val
+            self._visual_hint_blocked = blocked_val
+            self._visual_hint_expires_at = time.monotonic() + ttl_val
+        return {
+            "status": "ok",
+            "action": "set_visual_hint",
+            "steer": round(steer_val, 3),
+            "speed_scale": round(scale_val, 3),
+            "blocked": blocked_val,
+            "ttl": round(ttl_val, 3),
+        }
+
+    def clear_visual_hint(self):
+        """Immediately clear any active visual clearance hint."""
+        with self._visual_lock:
+            self._visual_hint_steer = 0.0
+            self._visual_hint_speed_scale = 1.0
+            self._visual_hint_blocked = False
+            self._visual_hint_expires_at = 0.0
+
+    def _get_active_visual_hint(self):
+        """Return (steer, speed_scale, blocked) if a fresh hint exists in explore_mode, else None."""
+        if not self.explore_mode:
+            return None
+        with self._visual_lock:
+            if time.monotonic() >= self._visual_hint_expires_at:
+                return None
+            return (
+                self._visual_hint_steer,
+                self._visual_hint_speed_scale,
+                self._visual_hint_blocked,
+            )
 
     def log(self, message: str, level: str = "INFO"):
         """Write to log file and stdout"""
@@ -440,27 +518,69 @@ class MotorController:
         return min(self.caution_distance_cm - 5.0, base + extra)
 
     def _apply_explore_apf(self, left_distance: float, right_distance: float):
-        """Proportional speed-shaping and repulsive APF steering during explore_mode."""
+        """Proportional speed-shaping and APF + optional visual valley steering in explore_mode."""
         stop_cm = self._effective_stop_distance_cm()
         caution_cm = getattr(self, "caution_distance_cm", CAUTION_DISTANCE_CM)
         span = max(1.0, caution_cm - stop_cm)
         min_d = min(left_distance, right_distance)
-        if min_d >= caution_cm:
+        vis = self._get_active_visual_hint()
+        vis_steer = 0.0
+        vis_scale = 1.0
+        if vis is not None and not vis[2]:
+            vis_steer = max(-0.55, min(0.55, float(vis[0]) * 0.65))
+            vis_scale = max(0.35, min(1.0, float(vis[1])))
+
+        if min_d >= caution_cm and (vis is None or (abs(vis_steer) < 1e-3 and vis_scale >= 0.99)):
             # Match calm explore cruise speed in clear space (no speedup vs legacy explore)
             left_pct = float(EXPLORE_SPEED)
             right_pct = float(EXPLORE_SPEED)
         else:
-            v_scale = max(0.35, min(1.0, (min_d - stop_cm) / span))
-            r_left = max(0.0, (caution_cm - left_distance) / span) if left_distance < caution_cm else 0.0
-            r_right = max(0.0, (caution_cm - right_distance) / span) if right_distance < caution_cm else 0.0
-            # ROS CCW convention on this chassis: angular > 0 turns LEFT, angular < 0 turns RIGHT.
-            # Left closer -> steer right (negative); right closer -> steer left (positive).
-            w_repulse = max(-0.55, min(0.55, self.apf_steer_gain * (r_right - r_left)))
-            left_pct, right_pct = self._mix_twist(0.35 * v_scale, w_repulse)
+            if min_d < caution_cm and self.apf_enabled:
+                sonar_scale = max(0.35, min(1.0, (min_d - stop_cm) / span))
+                r_left = max(0.0, (caution_cm - left_distance) / span) if left_distance < caution_cm else 0.0
+                r_right = max(0.0, (caution_cm - right_distance) / span) if right_distance < caution_cm else 0.0
+                # ROS CCW convention: angular > 0 turns LEFT, angular < 0 turns RIGHT.
+                sonar_steer = max(-0.55, min(0.55, self.apf_steer_gain * (r_right - r_left)))
+            else:
+                sonar_scale = 1.0
+                sonar_steer = 0.0
+            combined_scale = min(sonar_scale, vis_scale)
+            combined_steer = max(-0.65, min(0.65, sonar_steer + vis_steer))
+            left_pct, right_pct = self._mix_twist(0.35 * combined_scale, combined_steer)
         with self._hw_lock:
             if not self.running or not self.explore_mode or not self.is_moving_forward or self.avoidance_in_progress:
                 return
             self._set_channel_targets_locked(left_pct, right_pct)
+
+    def _perform_visual_valley_turn(self, prefer_left: bool):
+        """Controlled in-place turn toward the clearer visual valley when depth sees a full block."""
+        cancel_event = threading.Event()
+        with self._hw_lock:
+            if not self.running or not self.explore_mode or self.avoidance_in_progress:
+                return
+            self.avoidance_in_progress = True
+            self._active_avoidance_cancel = cancel_event
+            self.is_moving_forward = False
+        self.clear_visual_hint()
+        try:
+            self._stop_motors(emergency=False)
+            if not self._wait_avoidance(0.12, cancel_event):
+                return
+            turn_dur = getattr(self, "turn_duration_90deg", MECANUM_TURN_DURATION_90DEG) * 0.75
+            if prefer_left:
+                self.log("VISUAL BLOCK: Turning LEFT toward clearer valley", "WARNING")
+                self._raw_turn_left(speed=100, duration=turn_dur)
+            else:
+                self.log("VISUAL BLOCK: Turning RIGHT toward clearer valley", "WARNING")
+                self._raw_turn_right(speed=100, duration=turn_dur)
+            self._wait_avoidance(0.15, cancel_event)
+        finally:
+            with self._hw_lock:
+                self.avoidance_in_progress = False
+                if self._active_avoidance_cancel is cancel_event:
+                    self._active_avoidance_cancel = None
+            if self.explore_mode and not cancel_event.is_set() and not self.obstacle_detected:
+                self._raw_move_forward_continuous(speed=EXPLORE_SPEED)
 
     def _ramp_compensated_duration(self, speed: int, base_duration: float) -> float:
         """Add exact integral ramp-up compensation so ramped timed turns reach target angle."""
@@ -563,14 +683,17 @@ class MotorController:
                         and left_hits == 0
                         and right_hits == 0
                     ):
-                        self._raw_move_forward_continuous(speed=50)
+                        self._raw_move_forward_continuous(speed=EXPLORE_SPEED)
                     elif (
                         self.explore_mode
                         and self.is_moving_forward
                         and not self.avoidance_in_progress
-                        and self.apf_enabled
                     ):
-                        self._apply_explore_apf(left_distance, right_distance)
+                        vis_hint = self._get_active_visual_hint()
+                        if vis_hint is not None and vis_hint[2]:
+                            self._perform_visual_valley_turn(prefer_left=(vis_hint[0] >= 0.0))
+                        elif self.apf_enabled or vis_hint is not None:
+                            self._apply_explore_apf(left_distance, right_distance)
                 
                 time.sleep(SENSOR_READ_INTERVAL)
                 
@@ -598,6 +721,7 @@ class MotorController:
         Execute obstacle avoidance routine based on configured behavior mode.
         Called when obstacle detected while moving forward or exploring.
         """
+        self.clear_visual_hint()
         cancel_event = threading.Event()
         with self._hw_lock:
             self._active_avoidance_cancel = cancel_event
@@ -1273,6 +1397,7 @@ class MotorController:
     def stop(self):
         """Stop all motors immediately (clears explore mode and aborts avoidance)"""
         self.log("STOP")
+        self.clear_visual_hint()
         with self._hw_lock:
             self._cancel_hold_timer_locked()
             if self._active_avoidance_cancel is not None:
@@ -1504,6 +1629,14 @@ class MotorController:
                     "async": True,
                 }
 
+            elif action == "set_visual_hint":
+                return self.set_visual_hint(
+                    steer=command.get("steer", 0.0),
+                    speed_scale=command.get("speed_scale", 1.0),
+                    blocked=command.get("blocked", False),
+                    ttl=command.get("ttl", 0.6),
+                )
+
             elif action == "stop":
                 self.stop()
                 return {"status": "ok", "action": "stop"}
@@ -1557,6 +1690,7 @@ class MotorController:
                     self._invalidate_motion_generation()
                     self.obstacle_behavior = OBSTACLE_BEHAVIOR_AVOID  # Ensure full avoidance
                     self.explore_mode = True
+                    self.clear_visual_hint()
                 self.log("EXPLORE MODE: Started")
                 self.start_move_forward(speed=50, duration=0)  # Start continuous forward
                 return {"status": "ok", "action": "explore_start", "message": "Exploration started"}
@@ -1588,6 +1722,7 @@ class MotorController:
                     "ramp_rate_pct_per_s": self.ramp_rate_pct_per_s,
                     "apf_enabled": self.apf_enabled,
                     "caution_distance_cm": self.caution_distance_cm,
+                    "visual_hint_active": self._get_active_visual_hint() is not None,
                 }
             
             else:

@@ -47,6 +47,39 @@ download_fast_vision_model() {
     echo "Fast vision model ready: $DEST"
 }
 
+download_depth_clearance_model() {
+    local DEPTH_DIR="/usr/share/yolo-models"
+    local DEPTH_FILE="depth_anything_v2_small_uint8.onnx"
+    local DEPTH_URL="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_uint8.onnx"
+    local DEPTH_SHA256="fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d"
+    local DEST="${DEPTH_DIR}/${DEPTH_FILE}"
+
+    mkdir -p "$DEPTH_DIR"
+    if [ -s "$DEST" ] && verify_sha256 "$DEST" "$DEPTH_SHA256"; then
+        echo "Already downloaded & verified: $DEST"
+    else
+        echo "-> Downloading ${DEPTH_FILE} (~26MB) for Phase A3b visual clearance..."
+        if ! curl -fL --retry 3 -C - --progress-bar -o "${DEST}.part" "$DEPTH_URL"; then
+            rm -f "${DEST}.part"
+            return 1
+        fi
+        if ! verify_sha256 "${DEST}.part" "$DEPTH_SHA256"; then
+            rm -f "${DEST}.part"
+            return 1
+        fi
+        mv "${DEST}.part" "$DEST"
+    fi
+    chmod 644 "$DEST"
+    echo "Depth clearance model ready: $DEST"
+}
+
+download_optional_vision_models() {
+    download_fast_vision_model
+    if ! download_depth_clearance_model; then
+        echo "WARNING: depth clearance model download failed; visual explore will fall back to ultrasonic/APF"
+    fi
+}
+
 if [ "$LLM_BACKEND" = "llamacpp" ]; then
     MODEL_DIR="/usr/share/llama-models"
     HF_BASE="https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main"
@@ -77,7 +110,7 @@ if [ "$LLM_BACKEND" = "llamacpp" ]; then
     echo ""
     echo "llama.cpp models ready:"
     ls -lh "$MODEL_DIR/model.gguf" "$MODEL_DIR/mmproj.gguf" "$MODEL_DIR/$MODEL_FILE" "$MODEL_DIR/$MMPROJ_FILE"
-    download_fast_vision_model
+    download_optional_vision_models
     exit 0
 fi
 
@@ -108,5 +141,5 @@ else
 fi
 
 ollama list
-download_fast_vision_model
+download_optional_vision_models
 exit 0

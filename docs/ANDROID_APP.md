@@ -194,7 +194,7 @@ request bodies.
 | GET | `/camera/stream?profile=low\|medium\|high` | yes | MJPEG teleop stream with camera lease/preemption |
 | POST | `/control/motion` | yes | `{action, speed?, duration?, angle?, hold?, linear?, angular?, ttl?}` timed move/turn, dead-man `hold_drive` (`hold: true`), or continuous `drive_twist` (`linear`/`angular` `-1..1`, `ttl: 0.2..1.0` s) |
 | POST | `/control/stop` | yes | Emergency stop (`STOP_MOTION` + motor stop fallback) |
-| POST | `/control/explore` | yes | `{enabled: bool}` explore start/stop |
+| POST | `/control/explore` | yes | `{enabled: bool}` explore start/stop; while exploring, `motion.json["explore"]` also spawns/terminates the on-demand depth clearance worker (no API change) |
 | POST | `/control/obstacle-behavior` | yes | `{behavior: stop_only\|backup\|backup_and_turn}` |
 | POST | `/control/volume` | yes | `{percent: 0..100}` speaker volume |
 | POST | `/control/camera` | yes | Capture frame + local VLM description |

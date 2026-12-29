@@ -1,13 +1,14 @@
-# Shatrox Voice Pipeline Architecture (Phase 1 + Pulse + Phase 3 Web Search + Repeat Echo)
+# Shatrox Voice Pipeline Architecture (Phase 1 + Pulse + Phase 3 Web Search + Repeat Echo + Vision/Clearance)
 
 This document is the source of truth for the runtime voice flow after Phase 0
 (telemetry/baseline), Phase 1 (follow-up, streaming LLM -> Piper, unified
 cancellation, non-blocking actions, audio hygiene), the pre-Phase-2 Pulse
-deterministic self-awareness/diagnostics layer, Phase 3 Brave web search, and
-the deterministic repeat-after-me echo command. It complements the code in
-`python/ai-chatbot.py`, `python/system_diagnostics.py`,
+deterministic self-awareness/diagnostics layer, Phase 3 Brave web search, the
+deterministic repeat-after-me echo command, Phase A3 two-speed vision/world
+memory, and Phase A3b on-demand explore-mode visual clearance. It complements
+the code in `python/ai-chatbot.py`, `python/system_diagnostics.py`,
 `python/web_search.py`, `python/repeat_command.py`, `python/system_tools.py`,
-`python/tts_stream.py`, `python/motor_controller.py`,
+`python/tts_stream.py`, `python/motor_controller.py`, `python/depth_clearance.py`,
 `python/voice_metrics.py`, and `qml/shatrox-display.qml`.
 
 Related docs:
@@ -36,12 +37,14 @@ flowchart LR
     WEB["web_search.py<br/>Brave client + sanitizer<br/>grounded summary path"]
     REPEAT["repeat_command.py<br/>deterministic echo parser<br/>no LLM / no actions"]
     BRAVE["Brave Search API<br/>api.search.brave.com<br/>query text only"]
+    DEPTH["depth_clearance.py (on-demand subprocess)<br/>Depth Anything V2 Small ONNX 168x126<br/>explore_mode only / nice +10 / 3 threads"]
+    CAMHUB["camera_hub.py (shatrox-camera)<br/>snapshot_lores RGB24"]
     ANDROID["Android companion app<br/>TLS pinning / QR pairing / MJPEG"]
     API["robot_api.py (shatrox-api)<br/>HTTPS REST/SSE/pairing/camera lease"]
     PAIR["Pairing manager<br/>6-digit code / QR PNG / hashed tokens"]
     QML["QML Tactile Amber face<br/>state.json / motion.json / pairing overlay"]
     MET["VoiceMetrics<br/>/var/log/robot-voice-metrics.jsonl"]
-    CFG["/etc/ai-chatbot/config.ini<br/>[conversation] [streaming] [telemetry]<br/>[diagnostics] [web_search] [repeat_command] [api]"]
+    CFG["/etc/ai-chatbot/config.ini<br/>[conversation] [streaming] [telemetry]<br/>[diagnostics] [web_search] [repeat_command] [api]<br/>[vision_nav] [world_state] [visual_explore]"]
 
     MIC --> WAKE
     WAKE --> ASR
@@ -77,6 +80,10 @@ flowchart LR
     REPEAT --> MET
     TTS --> MET
     ACT --> MET
+    ACT -->|"motion.json explore flag"| ROUTER
+    ROUTER -->|"0.5 s manager poll; spawn/terminate"| DEPTH
+    DEPTH -->|"snapshot_lores (never CSI directly)"| CAMHUB
+    DEPTH -->|"set_visual_hint (TTL, explore only)"| ACT
     CFG -.-> ROUTER
     CFG -.-> WAKE
     CFG -.-> TTS
@@ -84,24 +91,26 @@ flowchart LR
     CFG -.-> WEB
     CFG -.-> REPEAT
     CFG -.-> API
+    CFG -.-> DEPTH
 ```
 
 Key processes:
 
 | Process / file | Owns | Notes |
 |---|---|---|
-| `ai-chatbot.py` | Audio stream (with USB hot-plug PortAudio recovery), wake loop, recording, ASR, router, turn state, cancellation, follow-up | Single audio thread reads 48 kHz chunks and automatically reopens PortAudio + restores USB mic capture gain after hot-unplug/replug; post-recording worker runs transcribe/route/LLM/TTS under `_processing_lock`; direct `SYSTEM_DIAGNOSTICS`/`WEB_SEARCH`/`REPEAT_COMMAND` handlers bypass LLM |
+| `ai-chatbot.py` | Audio stream (with USB hot-plug PortAudio recovery), wake loop, recording, ASR, router, turn state, cancellation, follow-up, on-demand explore depth-worker manager | Single audio thread reads 48 kHz chunks and automatically reopens PortAudio + restores USB mic capture gain after hot-unplug/replug; post-recording worker runs transcribe/route/LLM/TTS under `_processing_lock`; direct `SYSTEM_DIAGNOSTICS`/`WEB_SEARCH`/`REPEAT_COMMAND` handlers bypass LLM; ExploreVisionManager polls `motion.json["explore"]` every 0.5 s and spawns/terminates `depth_clearance.py` with backoff + cleanup |
 | `system_diagnostics.py` | Pulse deterministic parser, read-only collectors, formatter, full diagnostic | Normalizes transcripts, compiled regex/keyword rules with general-knowledge/negative guards, fixed subprocess timeouts/no shell, warning-first <=2-sentence output, safe miss-hint telemetry |
 | `web_search.py` | Brave Search API client, secret loader, trigger parser, sanitizer, prompt/fallback helpers | Query text/count only leaves Pi; raw/prefixed key file formats; bounded timeout/results/size; in-memory TTL cache; snippets treated as untrusted data; no robot tools exposed; optional default-location weather rewrite and Celsius/Fahrenheit conversion |
 | `repeat_command.py` | Deterministic repeat-after-me parser, payload cleaner, config/CLI helper | Earliest-priority `REPEAT_COMMAND`; anchored triggers after wake/politeness prefixes, negation/ambiguous-again guards, exact payload preservation with bound; no LLM/tools/network |
 | `tts_stream.py` | `SentenceChunker` and `TTSStreamer` synthesis/playback threads | Per-sentence Piper prefetch while previous sentence plays; process-group cancel; only fully played sentences enter history |
-| `motor_controller.py` | PCA9685 motors (1000 Hz PWM, 30 Hz ramping, TB6612FNG short-brake), median-filtered dual ultrasonic safety + APF steering, motion JSON, motor Unix socket | Timed socket moves/turns ACK immediately (`async: true`); `hold_drive` and continuous `drive_twist(linear, angular)` dead-man watchdogs; generation-checked stop timers |
+| `motor_controller.py` | PCA9685 motors (1000 Hz PWM, 30 Hz ramping, TB6612FNG short-brake), median-filtered dual ultrasonic safety + APF steering, TTL-guarded visual clearance hint layer, motion JSON (`explore` flag), motor Unix socket | Timed socket moves/turns ACK immediately (`async: true`); `hold_drive` and continuous `drive_twist(linear, angular)` dead-man watchdogs; generation-checked stop timers; `set_visual_hint` is ML-free, clamped, TTL-guarded, explore-only, and ignored during avoidance while ultrasonic `<20 cm`, K1/voice/API stop, `explore_stop`, shutdown, and power always win |
 | `system_tools.py` | Tool functions, command regex category detection, Pulse/web/repeat Stage 1 categories, motor socket client | Naturalized response text before TTS; repeat checked first when enabled so payload command words are never actions; Pulse checked last so explicit action commands keep precedence; vision cancel events |
 | `voice_metrics.py` | Privacy-aware JSONL telemetry and summarizer | `include_text=false` by default; text/secret fields redacted |
 | `qml/shatrox-display.qml` | Robot face, Q&A drawer, and pairing overlay | Boots with the Rox app-icon badge (fades into the live face); `follow_up` renders as listening (or retains the `qa_hold` answer while a post-speech Q&A hold is active); polls `pairing.json`/`pairing-qr.png` to show QR, 6-digit code, fingerprint, countdown, and success/timeout/error states |
 | `robot_api.py` | `shatrox-api.service` HTTPS API, mDNS advertisement, pairing/token manager, SSE live stream, diagnostics proxy, camera stream lease, confirmed power | TLS-only; per-device tokens stored hashed; pairing app-driven with robot screen/speech; access logs omit tokens/codes/bodies |
-| `camera_hub.py` | `shatrox-camera.service` persistent Picamera2 dual-stream hub (`640x480` main + `320x240` lores RGB888, `/run/ai-robot/camera-hub.sock`) | Serves MJPEG FPV, VLM/nav stills, and full diagnostics simultaneously with zero stream restarts and idle auto-sleep; rollback via `[camera] hub_enabled = false` |
+| `camera_hub.py` | `shatrox-camera.service` persistent Picamera2 dual-stream hub (`640x480` main + `320x240` lores RGB888, `/run/ai-robot/camera-hub.sock`) | Serves MJPEG FPV, VLM/nav stills, vision navigation, explore depth clearance, and full diagnostics simultaneously with zero stream restarts and idle auto-sleep; rollback via `[camera] hub_enabled = false` |
 | `fast_vision.py` | Phase A3 System 1 on-demand `YOLO11n` ONNX detector (`onnxruntime`), COCO alias mapping, NMS, ROS REP-103 visual servoing, thermal/RAM guard | Loads `/usr/share/yolo-models/yolo11n_320.onnx` lazily and unloads after every run (zero idle RAM); ~22 Hz warm on Pi 5; rollback via `[vision_nav] fast_tracker_enabled = false` |
+| `depth_clearance.py` | Phase A3b on-demand explore-mode depth worker (`Depth Anything V2 Small uint8` ONNX, 168x126, 3 threads, nice +10) | Spawned only when `motion.json["explore"]` is true and terminated on explore end (zero idle RAM); reads `camera_hub` `snapshot_lores` only; 8-column EMA/deadband/slew/4-frame-block hint math; TTL-guarded `set_visual_hint`; thermal/RAM guard; rollback via `[visual_explore] enabled = false` |
 | `world_state.py` | Phase A3 rolling in-RAM room memory (`/run/ai-robot/world_state.json`) and deterministic spatial awareness/recall answers | Cross-process flocked atomic JSON (20-entry ring, 600 s TTL, zero disk logs); deterministic answers for `what is around you`/`what blocked you`/`what did you see earlier`; grounded prompt for `did you see ...`; rollback via `[world_state] enabled = false` |
 | `camera_lease.py` | Fallback cross-process camera arbitration and JPEG frame parser | Single camera owner fallback (`rpicam-vid` yields to `rpicam-still`) when `[camera] hub_enabled = false` |
 | `android/` (`dev.shatrox.robot`) | Kotlin/Compose companion app | mDNS + `/24` hotspot discovery/auto-roaming, TLS-pinned pairing/QR scanner (64-bit safety code), Home/Drive/Assistant/Health/Settings, Hold/Step + Landscape FPV MJPEG, power dialogs, WCAG AA light/dark Tactile Amber themes |
@@ -344,6 +353,11 @@ sequenceDiagram
 
 Direct Python `move_forward()` / `turn_left()` methods remain blocking for
 tests and `test-motors.sh`; only the Unix socket path is non-blocking.
+Explore mode publishes `explore: true` in `motion.json`, which is the only
+trigger for the on-demand Phase A3b depth worker. `set_visual_hint` is a
+hint-only socket path: it never energizes motors, expires after its TTL, is
+cleared by stop/explore_start/explore_stop/avoidance, and is ignored outside
+`explore_mode` or while avoidance owns the hardware (see section 10.1).
 
 Absolute volume commands are direct deterministic Stage 1 -> handler actions:
 `system_tools.parse_volume_percentage()` accepts digits/number words, `%`,
@@ -638,6 +652,77 @@ flowchart TD
   (baseline benchmark and rollback in
   [results/VISION_NAVIGATION_RESULTS.md](results/VISION_NAVIGATION_RESULTS.md)).
 
+### 10.1 Phase A3b Visual Clearance Explorer (Explore Mode)
+
+Phase A3b adds optional monocular depth guidance only while `explore_mode` is
+active. It is implemented by `python/depth_clearance.py` (short-lived worker
+process) + `ai-chatbot.py` (0.5 s manager polling `motion.json["explore"]`) +
+`python/motor_controller.py` (TTL-guarded hint blending and full-block valley
+turn), with one-step rollback `[visual_explore] enabled = false`. No new
+systemd service is added, and `motor_controller.py` remains ML-free.
+
+```mermaid
+flowchart TD
+    CMD["Explore command: voice MOTOR_EXPLORE / Android / CLI explore"] --> START["motor_controller explore_start<br/>explore_mode=true"]
+    START --> MJ["motion.json explore=true<br/>{version, action, obstacle, explore, ts}"]
+    MJ --> MANAGER["ai-chatbot ExploreVisionManager<br/>0.5 s poll (run() thread)"]
+    MANAGER --> ENABLED{"[visual_explore]<br/>enabled?"}
+    ENABLED -->|"no"| FALLBACK["Ultrasonic/APF-only explore<br/>(no worker process)"]
+    ENABLED -->|"yes"| ASSETS{"model + script present<br/>and explore=true?"}
+    ASSETS -->|"no"| WARN["WARN once / backoff<br/>safe fallback"]
+    ASSETS -->|"yes"| SPAWN["spawn python depth_clearance.py --config ...<br/>nice +10, 3 ONNX threads"]
+    SPAWN --> BUDGET{"SoC under 70 C and<br/>MemAvailable >= 400 MiB?"}
+    BUDGET -->|"no"| EXIT0["Log warning; exit 0<br/>manager backs off"]
+    BUDGET -->|"yes"| FRAME["camera_hub snapshot_lores<br/>320x240 RGB24 (never CSI)"]
+    FRAME --> ONNX["Depth Anything V2 Small uint8 ONNX<br/>168x126, 8 horizon columns + floor ref"]
+    ONNX --> HINT["compute_clearance_hint<br/>EMA + deadband + slew cap<br/>4-frame full-center block confirm"]
+    HINT --> SEND["motor socket set_visual_hint<br/>steer/speed_scale/blocked/ttl=0.6s"]
+    SEND --> CHECK{"motor explore_mode true<br/>and not avoidance?"}
+    CHECK -->|"no"| IGNORE["ignored not_exploring/avoidance<br/>exit only on not_exploring"]
+    CHECK -->|"yes"| APPLY["Clamp bounds + TTL expiry<br/>APF/visual steering blend or valley turn"]
+    APPLY --> SAFETY["Layer 1 always wins:<br/>ultrasonic under 20 cm avoidance, K1/voice/API stop,<br/>explore_stop, shutdown/power; hints cleared"]
+    IGNORE --> LOOP["Loop ~target_fps (10 Hz)<br/>budget re-check every 3 s"]
+    APPLY --> LOOP
+    LOOP -->|"explore=true and running"| FRAME
+    LOOP -->|"explore=false / SIGTERM / budget"| TERM["Worker exits ~0 MiB idle<br/>manager reaps/terminates within ~0.5 s"]
+    SAFETY --> MJ
+    TERM --> FALLBACK
+```
+
+- **Lifecycle:** any explore trigger (voice, Android `control/explore`, CLI
+  `explore`, or socket `EXPLORE`) sets `explore_mode` via `motor_controller`,
+  which publishes `motion.json["explore"]`. The manager spawns one worker at a
+  time, does not duplicate while running, terminates it on explore end or
+  `enabled=false`, respawns crashed workers with 5 s doubling to 30 s backoff,
+  and stops/joins in `cleanup()`. Missing model/script logs once and falls
+  back; worker budget/resource failure, repeated camera-hub failures, or
+  repeated inference errors exit safely for manager backoff.
+- **Worker loop:** depth model is loaded once per explore session (cold load
+  ~338 ms on Pi 5), frames come exclusively from `camera_hub`
+  `snapshot_lores` (`320x240` RGB24), and `run_worker` exits cleanly on
+  `ignored/not_exploring` (not on `ignored/avoidance`) or signal/explore end.
+  `--oneshot` runs one frame for desk-safe diagnostics; `--motion-file` and
+  `--motor-socket` override runtime IPC paths for isolated gate checks.
+- **Hint semantics:** inverse depth is sampled in 8 horizon columns and
+  normalized by the 75th-percentile near-floor band; degenerate/dark/non-finite
+  input yields neutral `steer=0`, `speed_scale=0.7`, `blocked=false`. Normal
+  hints blend STEER/speed scaling into explore APF (combined clamp `+-0.65`
+  angular); a 4-frame confirmed full-center block (`blocked=true`,
+  `speed_scale=0.25`, `steer=+-0.85` away from closer side) triggers a
+  controlled `~0.75 * 90 deg` in-place turn toward the clearer valley then
+  resumes explore if still active and clear.
+- **Layer-1 safety and rollback:** `set_visual_hint` rejects non-boolean
+  `blocked`/non-finite/non-numeric fields, clamps finite `steer` to `[-1, 1]`,
+  `speed_scale` to `[0.25, 1.0]`, `ttl` to `[0.2, 1.0]` s, returns
+  `ignored/not_exploring` outside explore, returns `ignored/avoidance` during
+  avoidance, and expires stale hints. Stop/K1/voice/API/explore_stop/shutdown
+  clear hints; ultrasonic `<20 cm` avoidance clears hints and always
+  preempts. Rollback via `[visual_explore] enabled = false` + restart (or
+  config reload for new sessions) leaves explore on ultrasonic/APF only.
+  Gate 1 desk/coexistence/rollback measurements are in
+  [VISUAL_CLEARANCE_RESULTS.md](results/VISUAL_CLEARANCE_RESULTS.md); Gate 2
+  floor motion validation is pending.
+
 ## 11. Command Routing and Precedence
 
 `detect_command_category()` in `python/system_tools.py` evaluates Stage 1 in
@@ -697,7 +782,7 @@ flowchart TD
 | 11 | `MOTOR_BACKWARD` | "go back", "move backward", "reverse", "back up" | Stage 2 scoped `motor_backward` (speed/duration) | Yes |
 | 12 | `MOTOR_LEFT` | "turn left", "rotate left 90 degrees", "left turn" | Stage 2 scoped `motor_left` (speed/angle) | Yes |
 | 13 | `MOTOR_RIGHT` | "turn right", "spin right", "right turn" | Stage 2 scoped `motor_right` (speed/angle) | Yes |
-| 14 | `MOTOR_EXPLORE` | "explore", "start exploring", "roam around", "wander around" | Direct `motor_explore()` | No |
+| 14 | `MOTOR_EXPLORE` | "explore", "start exploring", "roam around", "wander around" | Direct `motor_explore()` -> `explore_start`; `motion.json["explore"]` starts optional on-demand depth worker (section 10.1) | No |
 | 15 | `DISTANCE_QUERY` | "how far is the obstacle", "what's the distance", "check distance" | Direct `get_distance()` | No |
 | 16 | `WEB_SEARCH` (auto hints) | current/today weather/forecast, latest news, prices, scores | Direct `_handle_web_search` when `[web_search] auto_search = true` | Summary only |
 | 17 | `VISION_SEARCH` | "find my phone", "look for the red ball", "scan for my keys" | Direct background vision worker: System 1 zero-blur 8-position `YOLO11n` step-and-peek (~5 s, smart side, heading restore) for COCO items or System 2 VLM for open-vocab/rollback; interruptible with `stop`/K1 | No command parser |
@@ -766,7 +851,9 @@ not call the LLM. Repeat-after-me adds `repeat_command_completed` (plus
 and never calls the LLM or tools; only lengths/enums/timings are recorded.
 Vision navigation adds `vision_navigation_started/completed/cancelled` (only
 mode/result char length, never object/person names or image content); its
-internal VLM requests still emit normal `llm_*` events.
+internal VLM requests still emit normal `llm_*` events. Phase A3b visual
+clearance is a motor-only subprocess path with no voice turn/telemetry events
+(worker/manager logs only; no image content or depth frames are logged).
 
 ## 13. Module Ownership / Change Map
 
@@ -778,7 +865,8 @@ internal VLM requests still emit normal `llm_*` events.
 | Repeat-after-me parser, payload cleaner, config/CLI | `python/repeat_command.py` | `tests/unit/test_repeat_command.py` |
 | Turn state, follow-up, cancellation, LLM/VLM client, TTS integration, Pulse/web-search/repeat direct handlers/telemetry | `python/ai-chatbot.py` | `tests/unit/test_chatbot_client.py`, `tests/e2e/test_chatbot_e2e.py`, `tests/unit/test_phase1_voice.py`, `tests/unit/test_system_diagnostics.py`, `tests/unit/test_web_search.py`, `tests/unit/test_repeat_command.py` |
 | Sentence chunking, Piper prefetch, process-group cancel | `python/tts_stream.py` | `tests/unit/test_phase1_voice.py` |
-| Async motor socket + generation timers | `python/motor_controller.py` | `tests/unit/test_motor_controller.py`, `tests/e2e/test_motor_e2e.py`, `tests/unit/test_phase1_voice.py` |
+| Async motor socket + generation timers + TTL visual hints + explore motion flag | `python/motor_controller.py`, `python/robot_ipc.py` | `tests/unit/test_motor_controller.py`, `tests/e2e/test_motor_e2e.py`, `tests/unit/test_phase1_voice.py`, `tests/unit/test_robot_ipc.py` |
+| On-demand explore depth worker, hint math, manager lifecycle | `python/depth_clearance.py`, `python/ai-chatbot.py` | `tests/unit/test_visual_explore.py`, `tests/unit/test_contracts.py` |
 | Telemetry schema/privacy/summary | `python/voice_metrics.py` | `tests/unit/test_voice_metrics.py` |
 | QML follow-up listening state | `qml/shatrox-display.qml` | `tests/unit/test_phase1_voice.py` config/QML contract test |
 | Baseline/bench commands | `scripts-helpers/voice-bench`, `voice-bench-corpus.json` | smoke via Pi runs |
@@ -803,6 +891,7 @@ internal VLM requests still emit normal `llm_*` events.
 | `[web_search] enabled` | `true` (template; code fallback `false`) | No WEB_SEARCH routing/API calls; search phrases follow local chat path |
 | `[repeat_command] enabled` | `true` (template; code fallback `false`) | No REPEAT_COMMAND routing; repeat phrases follow existing chat path |
 | `[api] enabled` | `true` (template; code fallback `true`) | `shatrox-api` still answers `/api/v1/health` with `enabled=false`; all other endpoints return HTTP 503 `api_disabled`; no pairing/control/stream from the app |
+| `[visual_explore] enabled` | `true` (template; code fallback `false`) | No depth worker spawned; explore runs ultrasonic/APF-only (existing behavior); `model_path`/input/threads/FPS/hint tuning keys also configurable |
 
 Rollback procedure: edit `/etc/ai-chatbot/config.ini`, set the flags to false,
 and `sudo systemctl restart ai-chatbot` (and `shatrox-api` for `[api]`); no
@@ -813,12 +902,14 @@ schema/database migration is required.
 ```mermaid
 flowchart LR
     REPO["repo source of truth"] -->|"./deploy-to-rpi.sh"| PI["~/rpi5-rpios-ai-robot on Pi"]
-    PI -->|"sudo ./setup.sh --force --step 08"| INST["Install runtime code, QML, services, helpers"]
-    INST --> CFG["Config migration: old prompts -> final spoken prompt<br/>threshold 0.3 -> 0.5<br/>audio_auto_gain 15 -> 0; audio_noise_suppression 2 -> 0<br/>adds [diagnostics] keys (enabled=true)<br/>adds [web_search] keys (enabled=true)<br/>adds [repeat_command] keys (enabled=true)<br/>adds [api] keys (enabled=true, TLS/pairing/stream)<br/>camera nav keys + 280x210 -> 224x168"]
+    PI -->|"sudo ./setup.sh --force --step 08"| INST["Install runtime code, QML, services, helpers<br/>includes depth_clearance.py (/usr/local/bin)"]
+    INST --> CFG["Config migration: old prompts -> final spoken prompt<br/>threshold 0.3 -> 0.5<br/>audio_auto_gain 15 -> 0; audio_noise_suppression 2 -> 0<br/>adds [diagnostics] keys (enabled=true)<br/>adds [web_search] keys (enabled=true)<br/>adds [repeat_command] keys (enabled=true)<br/>adds [api] keys (enabled=true, TLS/pairing/stream)<br/>adds [visual_explore] keys (enabled=true)<br/>camera nav keys + 280x210 -> 224x168"]
+    PI -->|"sudo ./setup.sh --force --step 09"| MODEL["Download + SHA-256 verify ONNX models:<br/>yolo11n_320.onnx + depth_anything_v2_small_uint8.onnx<br/>(depth failure warns; safe fallback)"]
     INST --> SVC["llama-server.service:<br/>--cache-ram 0; drop --cache-reuse 256<br/>shatrox-api.service: HTTPS API"]
     INST --> SYS["/etc/sysctl.d/99-ai-robot.conf:<br/>vm.swappiness = 10"]
     INST --> APIKEY["API init: /etc/ai-chatbot/api-tls/{cert,key,server_id}<br/>api.token (0600); api_tokens.json; qrcode + zeroconf installed"]
     CFG --> RUN["Restart affected services; verify-robot.sh"]
+    MODEL --> RUN
     SVC --> RUN
     SYS --> RUN
     APIKEY --> RUN
@@ -856,6 +947,14 @@ flowchart LR
   preserving explicit custom values. Rollback to the old defaults is config-only
   (`280x210`, `350`, `93`, `false`); benchmark/validation results are in
   [VISION_NAVIGATION_RESULTS.md](results/VISION_NAVIGATION_RESULTS.md).
+- **Phase A3b visual clearance:** step 08 installs `depth_clearance.py` and
+  adds missing `[visual_explore]` keys (preserving explicit `enabled=false`
+  rollback); step 09 downloads and SHA-256 verifies
+  `/usr/share/yolo-models/depth_anything_v2_small_uint8.onnx` (27,258,801
+  bytes, `fcf51f1b...47f20d`) and warns/falls back if the optional download
+  fails. Gate 1 lifecycle/coexistence/rollback evidence is in
+  [VISUAL_CLEARANCE_RESULTS.md](results/VISUAL_CLEARANCE_RESULTS.md); Gate 2
+  floor motion validation remains pending.
 - **Android companion / remote API:** step 08 installs `robot_api.py`,
   `camera_lease.py`, `shatrox-api.service`, `qrcode`, and `zeroconf`, and runs
   `robot_api.py --init` to create/preserve TLS material, server ID, bootstrap

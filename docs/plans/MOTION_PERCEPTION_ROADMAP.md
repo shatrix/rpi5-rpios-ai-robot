@@ -1,7 +1,7 @@
 # Motion, Obstacle Avoidance, and World-Awareness Roadmap
 
-Status: **Phase A1 floor-validated (2026-12-29); Phase A2 fully validated including 30-min soak & live rollback (2026-12-29); Phase A3 desk-validated on live Pi 5 (2026-12-29; floor motion test pending battery); Tiers 2-3 planned / not implemented**
-Date: 2026-12-27 (updated 2026-12-29 with Phase A1, Phase A2, and Phase A3 implementation)
+Status: **Phase A1 floor-validated (2026-12-29); Phase A2 fully validated including 30-min soak & live rollback (2026-12-29); Phase A3 desk-validated on live Pi 5 (2026-12-29; floor motion test pending battery); Phase A3b visual clearance Gate 1 desk/coexistence/rollback validated on live Pi 5 (2026-12-29; Gate 2 floor motion test pending battery); Tiers 2-3 planned / not implemented**
+Date: 2026-12-27 (updated 2026-12-29 with Phase A1, Phase A2, Phase A3, and Phase A3b Gate 1 implementation/validation)
 Target hardware: Raspberry Pi 5 (4 GB RAM, `aarch64`), Waveshare Motor Driver HAT (`PCA9685` @ `0x40` + `TB6612FNG`), 4x DC motors with 48 mm Mecanum wheels (wired as 2 parallel differential channels), 2x 3.3 V `HC-SR04-P` ultrasonic sensors, Raspberry Pi Camera Module 3 (`IMX708`, upside-down CSI-2).
 
 Related docs:
@@ -61,22 +61,27 @@ flowchart TD
     subgraph L2["Layer 2: Reactive Perception & Local Nav (10-20 Hz)"]
         CAM["shatrox-camera (picamera2 hub)<br/>Main JPEG (FPV/VLM) + Lores RGB (CV)"]
         CV["On-Demand ONNX Perception<br/>YOLO11n tracking (fast_vision.py)"]
-        NAV["Reactive Local Navigator<br/>Visual servoing + APF/VFH steering"]
+        DEPTH["Phase A3b On-Demand Depth Worker<br/>depth_clearance.py (explore_mode only)<br/>Depth Anything V2 Small ONNX 168x126"]
+        NAV["Reactive Local Navigator<br/>Visual servoing + APF/VFH steering<br/>+ TTL visual clearance hints"]
         CAM --> CV
+        CAM -->|"snapshot_lores RGB24"| DEPTH
         CV --> NAV
         CV --> WM
+        CHAT -->|"spawn/terminate on explore flag"| DEPTH
+        DEPTH -->|"set_visual_hint (TTL, explore only)"| MC
         CAM -->|"MJPEG stream"| API["robot_api.py (Android FPV)"]
         CAM -->|"Still snapshot"| CHAT
     end
 
     subgraph L1["Layer 1: Fast Reflex & Motion Control (20-50 Hz)"]
-        MC["motor_controller.py<br/>Twist(v, w) mixer + trapezoidal ramping<br/>1000 Hz PCA9685 PWM + E-stop short-brake"]
+        MC["motor_controller.py (ML-free)<br/>Twist(v, w) mixer + trapezoidal ramping<br/>1000 Hz PCA9685 PWM + E-stop short-brake<br/>ultrasonic under 20 cm, stop/K1/power always win"]
         SENS["Distance & Inertial Sensors<br/>Tier 1: Dual HC-SR04-P (median filtered)<br/>Tier 2: VL53L8CX ToF + IMU + INA219"]
         SENS --> MC
         SENS --> NAV
         NAV -->|"drive_twist(v, w, ttl)"| MC
         API -->|"Android analog Twist"| MC
-        MC -->|"motion.json"| QML["QML Face + Stop Controls"]
+        MC -->|"motion.json (explore flag)"| QML["QML Face + Stop Controls"]
+        MC -->|"motion.json explore flag"| CHAT
     end
 ```
 
@@ -122,8 +127,14 @@ All Tier 1 work runs on the existing RPi 5 (4 GB) hardware with zero physical ch
   - **Visual servoing for `come here` / `follow me`:** Computes normalized horizontal bounding-box error `x_err in [-1, 1]` -> sends continuous `drive_twist(linear, angular = -Kp * x_err)` at ~12 Hz; slows down smoothly as bounding-box height grows or ultrasonic distance approaches `stop_distance_cm`.
   - **Hybrid search for `find <item>`:** Maps spoken aliases to 80 COCO classes (`resolve_coco_label`) for a zero-blur 8-position 45-degree step-and-peek scan (~5 s full 360 deg, 3 sharp frames per position, 2-hit confirmation, checking last-known `world_state` side first, exact heading restore on miss); open-vocabulary items (e.g., `keys`, `wallet`, `soldering iron`) or `[vision_nav] fast_tracker_enabled = false` escalate/fall back cleanly to `Qwen3.5-0.8B` VLM.
   - **Safety budgets:** Gated on SoC temp `< 70 C` and `MemAvailable >= 400 MiB`.
-- **Optional Visual Clearance Strip (`Depth Anything V2 Small`):**
-  - Deferred as an optional follow-up if needed; Tier 2 `VL53L8CX` 8x8 ToF provides lower-CPU metric clearance + cliff sensing.
+- **Phase A3b On-Demand Visual Clearance Explorer (`Depth Anything V2 Small`, Gate 1 desk/coexistence validated; Gate 2 floor pending):**
+  - Implemented `python/depth_clearance.py` worker + `ai-chatbot.py` manager + TTL-guarded `set_visual_hint` path in `motor_controller.py`; feature flag `[visual_explore] enabled = true` (template) / `false` code fallback, one-step rollback.
+  - **On-demand process isolation:** `ai-chatbot.run()` starts a 0.5 s `ExploreVisionManager` poll thread; when `motion.json["explore"]` becomes true it spawns exactly one short-lived `depth_clearance.py` subprocess (`nice +10`, `3` ONNX intra-op threads, `168x126` patch-14-aligned `uint8` model at `/usr/share/yolo-models/depth_anything_v2_small_uint8.onnx`, SHA-256 `fcf51f1b...47f20d`, 27,258,801 bytes, downloaded by step 09). Explore end/disable/shutdown terminates the worker (~0.5 s poll; zero idle process/RAM and no audio GIL contention); crashed workers back off 5 s doubling to 30 s; no 11th systemd service.
+  - **Camera hub only:** worker reads `camera_hub` `snapshot_lores` `320x240` RGB24 frames (never CSI); gated on SoC `<70 C` / `MemAvailable >=400 MiB` every 3 s; exits safely on budget failure, missing model/script, repeated camera/inference failures, or `ignored/not_exploring` (continues on `ignored/avoidance`).
+  - **Hint math:** 8 horizon inverse-depth columns normalized by near-floor reference band, EMA `0.45`, deadband `0.12`, slew cap `0.28`, 4-frame full-center block confirm; degenerate/dark/non-finite input yields neutral `steer=0`, `speed_scale=0.7`, `blocked=false`; confirmed full block (`speed_scale=0.25`, `steer=+-0.85`) triggers a controlled `~0.75*90 deg` valley turn toward the clearer side.
+  - **Layer-1 safety:** `motor_controller.py` stays ML-free and accepts `set_visual_hint` only while `explore_mode` is true and avoidance is not active; rejects non-boolean/non-finite/non-numeric values, clamps `steer [-1,1]`, `speed_scale [0.25,1.0]`, `ttl [0.2,1.0]` s, expires hints, and clears on stop/explore_start/explore_stop/avoidance/shutdown/power. Ultrasonic `<20 cm` avoidance, K1/voice/API stop, `explore_stop`, shutdown, and power paths always win; hints blend into explore APF steering/speed or short valley turns only in explore.
+  - **Gate 1 live Pi 5 validation (2026-12-29, zero motor motion):** model SHA-256 verified; worker loop 36 hints p50 interval `113.0 ms` (`8.85 Hz`), p95 `127.8 ms`, max `157.1 ms`, VmHWM `133.3 MiB`, exited cleanly on explore flag clear; MemAvailable `2235.7 -> 2097.2 -> 2200.9 MiB`, temp `42.5 -> 48.5 -> 48.0 C`, `throttled=0x0`, swap free `2048 MiB` constant, concurrent llama-server request succeeded (`3199.8 ms`, RSS `1526.4 MiB` unchanged). Manager spawned in `204.1 ms`, terminated in `576.2 ms` after explore flag clear, motor `explore_mode`/`visual_hint_active` stayed false; `[visual_explore] enabled=false` rollback preserved by step 08 and blocked worker spawn; restore `enabled=true` restarted manager. Multi-scene real ONNX check produced expected steer sign (`left_wall -0.28`, `right_wall +0.28`, open floor `speed_scale 0.969`), warm inference `87.1-92.0 ms`, cold load `337.8 ms`. Full evidence: [VISUAL_CLEARANCE_RESULTS.md](../results/VISUAL_CLEARANCE_RESULTS.md).
+  - **Gate 2 (pending):** floor motion test with battery connected to verify depth-assisted steering/valley turns never override ultrasonic `<20 cm` avoidance, K1/voice/stop, or `explore_stop`. Tier 2 `VL53L8CX` 8x8 ToF remains the planned hardware path for metric clearance + cliff sensing.
 - **Rolling World State Memory (`/run/ai-robot/world_state.json`, `python/world_state.py`):**
   - Written atomically via `robot_ipc.write_json_atomic` (`flock` + `mkstemp`/`os.replace`) whenever camera scenes, fast detections, searches, or obstacles occur: bounded ring (default 20 entries, 5 s coalescing, TTL 10 min) of `{ts, kind, label, side, confidence, approx_distance_cm, summary}` plus `last_scene` and `last_obstacle`.
   - Injects a compact summary (`<= 360` chars) into `ai-chatbot.py` system prompt only when `is_spatial_recall_question()` matches ("did you see my mug?", "what is around you?", "what blocked you?"), keeping normal chat prompt tokens untouched.
@@ -181,6 +192,7 @@ When finalizing `robot-head-v2.scad`:
 | **A1** | `motor_controller.py` 1000 Hz PWM + 30 Hz ramping + `drive_twist(v, w)` + 3-zone APF avoidance + Android analog `Twist` | Floor test (tile + rug): smooth low-speed start, accurate stop-on-TTL, smooth arc around obstacle, `pytest` + `verify-robot.sh --with-motion` (`FAIL=0`) | `[motors] pwm_freq_hz = 50`, `[avoidance] apf_enabled = false`, `hold_drive` fallback |
 | **A2** | Persistent `picamera2` camera hub serving FPV + snapshots + CV frames | Simultaneous Android MJPEG stream + VLM capture with 0 stream restarts, `< 50 ms` frame grab, live rollback check, 30-min soak with flat RSS and `throttled=0x0` | `[camera] hub_enabled = false` + `sudo systemctl disable --now shatrox-camera` + restart `ai-chatbot` & `shatrox-api` (or rerun step 08) |
 | **A3** | On-demand `YOLO11n` ONNX visual servoing (`come here`/`find`) + `/run/ai-robot/world_state.json` + deterministic spatial awareness | Full-loop `come here` rate >= 10 Hz on floor, `find` COCO/open-vocab + cancel + obstacle tests, `MemAvailable >= 400 MiB`, temp `< 70 C`, zero idle RSS impact | `[vision_nav] fast_tracker_enabled = false`, `[world_state] enabled = false` |
+| **A3b** | On-demand explore-mode `Depth Anything V2 Small` subprocess (`depth_clearance.py`) + 0.5 s manager + TTL/clamped `set_visual_hint` + 4-frame valley turn | Gate 1 (passed 2026-12-29): model SHA-256, worker lifecycle/backoff/rollback, multi-scene hint sign, coexistence p50/p95/FPS/RSS/temp/RAM under llama-server load, zero idle process; Gate 2 (pending floor): depth-assisted steering/valley turns never override ultrasonic `<20 cm`, K1/voice/stop, `explore_stop` | `[visual_explore] enabled = false` (+ restart) |
 | **B1** | `INA219`/`INA226` battery monitor + battery-compensated PWM + Pulse/Android battery telemetry | Verified voltage/current readout vs multimeter, turn consistency at 8.2 V vs 7.0 V | Optional auto-detect on I2C1 `0x44` |
 | **B2** | IMU (`ICM-42688-P` I2C1 or `BNO085` UART-RVC) + PID heading hold + exact turns + stuck/tip stop | 90 deg turn error <= +/-5 deg across tile/rug; 2 m straight drift <= 5 cm; rug-snag auto-unstick | `[imu] enabled = false` (falls back to timed turns + fixed compensation) |
 | **B3** | `VL53L8CX` 8x8 ToF + VFH polar histogram + cliff/stair stop | Detects thin chair leg and table edge reliably at >= 15 Hz; stops before stair drop-off | `[tof] enabled = false` (falls back to dual HC-SR04-P) |
@@ -192,3 +204,4 @@ When finalizing `robot-head-v2.scad`:
 1. **PCA9685 1000 Hz floor test:** Test `setPWMFreq(1000)` and `setPWMFreq(1500)` on the live robot to confirm `TB6612FNG` thermal behavior and measure the new `MIN_MOTOR_THRESHOLD` on both tile and rug.
 2. **ONNX memory & FPS coexistence check (completed 2026-12-29):** Benchmarked `yolo11n_320.onnx` (`42.2 ms` inf / `21.6 fps` e2e, `97.9 MiB` HWM, `47.4 C`), `yolo11n_480.onnx` (`9.4 fps`, `150.7 MiB`), and `yolov10n` (`4.9 fps` fp32 / `4.4 fps` uint8) on Pi 5 `onnxruntime 1.32.0` **while `llama-server` was loaded**; `yolo11n_320.onnx` selected (zero new packages).
 3. **`picamera2` idle vs active overhead check:** Measure RSS and CPU% of a persistent `picamera2` daemon when streaming vs idle-stopped on Debian 13 (`libcamera`).
+4. **Phase A3b ONNX depth gate check (completed Gate 1 2026-12-29):** `/usr/share/yolo-models/depth_anything_v2_small_uint8.onnx` SHA-256 verified; live worker loop `p50 113.0 ms` / `p95 127.8 ms` / `157.1 ms` max (`8.85 Hz`), VmHWM `133.3 MiB`, `MemAvailable` min `2097.2 MiB`, temp max `48.5 C`, `throttled=0x0`, swap free constant `2048 MiB`; worker exit reclaimed process RSS and manager lifecycle/rollback passed with zero motor motion. Gate 2 floor motion remains pending.

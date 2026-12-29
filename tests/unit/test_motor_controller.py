@@ -173,12 +173,152 @@ def test_motion_state_published_on_init_and_actions(motor_module, isolated_runti
     st0 = robot_ipc.read_motion_state(motion_file)
     assert st0["action"] == "stopped"
     assert st0["obstacle"] == "none"
+    assert st0["explore"] is False
 
     mc.move_forward(speed=70, duration=0)
     assert robot_ipc.read_motion_state(motion_file)["action"] == "moving_forward"
 
     mc.stop()
     assert robot_ipc.read_motion_state(motion_file)["action"] == "stopped"
+
+    # Explore flag is published in motion.json and cleared on stop/explore_stop.
+    resp = mc.handle_command(json.dumps({"action": "explore_start"}))
+    assert resp["status"] == "ok"
+    assert robot_ipc.read_motion_state(motion_file)["explore"] is True
+    mc.stop()
+    assert robot_ipc.read_motion_state(motion_file)["explore"] is False
+
+
+def test_visual_hint_validation_ttl_clear_and_explore_only(motor_module, isolated_runtime, monkeypatch):
+    mc = _make_controller(motor_module, monkeypatch)
+    monkeypatch.setattr(mc, "read_distance_left", lambda: 120.0)
+    monkeypatch.setattr(mc, "read_distance_right", lambda: 120.0)
+    motion_file = str(isolated_runtime / "motion.json")
+    mc.running = True
+
+    # Ignored unless explore_mode is active.
+    resp = mc.handle_command(json.dumps({
+        "action": "set_visual_hint", "steer": 0.5, "speed_scale": 0.8, "blocked": False, "ttl": 0.6,
+    }))
+    assert resp == {"status": "ignored", "reason": "not_exploring"}
+
+    mc.explore_mode = True
+    # Invalid boolean/number types and non-finite values rejected.
+    for bad_cmd in (
+        {"action": "set_visual_hint", "steer": 0.2, "blocked": "false", "ttl": 0.6},
+        {"action": "set_visual_hint", "steer": float("inf"), "blocked": False, "ttl": 0.6},
+        {"action": "set_visual_hint", "steer": 0.2, "blocked": False, "ttl": float("nan")},
+        {"action": "set_visual_hint", "steer": "0.2", "blocked": False, "ttl": 0.6},
+    ):
+        bad = mc.handle_command(json.dumps(bad_cmd, allow_nan=True))
+        assert bad["status"] == "error"
+
+    # Values clamp to safe bounds instead of driving extreme motion.
+    resp = mc.handle_command(json.dumps({
+        "action": "set_visual_hint", "steer": 5.0, "speed_scale": -2.0, "blocked": False, "ttl": 5.0,
+    }))
+    assert resp["status"] == "ok"
+    assert resp["steer"] == 1.0 and resp["speed_scale"] == 0.25 and resp["ttl"] == 1.0
+    status = mc.handle_command(json.dumps({"action": "get_status"}))
+    assert status["visual_hint_active"] is True
+
+    # Ignored while ultrasonic avoidance owns the motion layer.
+    mc.avoidance_in_progress = True
+    resp = mc.set_visual_hint(0.1, 0.9, False, 0.6)
+    assert resp == {"status": "ignored", "reason": "avoidance"}
+    mc.avoidance_in_progress = False
+
+    # TTL expiry makes the hint inactive without explicitly clearing it.
+    mc.set_visual_hint(0.4, 0.8, False, 0.2)
+    assert mc._get_active_visual_hint() is not None
+    mc._visual_hint_expires_at = time.monotonic() - 0.01
+    assert mc._get_active_visual_hint() is None
+    assert mc.handle_command(json.dumps({"action": "get_status"}))["visual_hint_active"] is False
+
+    # Hints are cleared by stop, explore_stop, explore_start, and avoidance.
+    mc.set_visual_hint(0.4, 0.8, False, 1.0)
+    mc.stop()
+    assert mc._get_active_visual_hint() is None
+    mc.running = True
+    assert mc.handle_command(json.dumps({"action": "explore_start"}))["status"] == "ok"
+    mc.set_visual_hint(0.4, 0.8, False, 1.0)
+    assert mc.handle_command(json.dumps({"action": "explore_stop"}))["status"] == "ok"
+    assert mc._get_active_visual_hint() is None
+    assert robot_ipc.read_motion_state(motion_file)["explore"] is False
+    mc.running = True
+    assert mc.handle_command(json.dumps({"action": "explore_start"}))["status"] == "ok"
+    mc.set_visual_hint(0.4, 0.8, False, 1.0)
+    monkeypatch.setattr(mc, "_stop_motors", lambda *a, **k: None)
+    monkeypatch.setattr(mc, "_wait_avoidance", lambda *a, **k: True)
+    monkeypatch.setattr(mc, "_raw_move_backward", lambda *a, **k: None)
+    monkeypatch.setattr(mc, "_raw_turn_left", lambda *a, **k: None)
+    monkeypatch.setattr(mc, "_raw_turn_right", lambda *a, **k: None)
+    monkeypatch.setattr(mc, "_raw_move_forward_continuous", lambda *a, **k: None)
+    mc.obstacle_behavior = motor_module.OBSTACLE_BEHAVIOR_STOP
+    mc.perform_obstacle_avoidance()
+    assert mc._get_active_visual_hint() is None
+    mc.stop()
+
+
+def test_visual_hint_blends_apf_and_visual_valley_turn(motor_module, monkeypatch):
+    mc = _make_controller(motor_module, monkeypatch)
+    mc.running = True
+    mc.explore_mode = True
+    mc.is_moving_forward = True
+
+    # Visual right steer must make the right side faster/left slower than neutral.
+    mc._apply_explore_apf(150.0, 150.0)
+    neutral = (mc._target_left, mc._target_right)
+    mc.set_visual_hint(-0.5, 0.6, False, 1.0)
+    mc._apply_explore_apf(150.0, 150.0)
+    assert mc._target_left < neutral[0]
+    assert mc._target_right > neutral[1]
+
+    # Confirmed visual block turns toward the clearer side and resumes explore.
+    calls = []
+    monkeypatch.setattr(mc, "_stop_motors", lambda *a, **k: None)
+    monkeypatch.setattr(mc, "_wait_avoidance", lambda *a, **k: True)
+    monkeypatch.setattr(mc, "_raw_turn_left", lambda speed, duration: calls.append(("left", speed, duration)))
+    monkeypatch.setattr(mc, "_raw_turn_right", lambda speed, duration: calls.append(("right", speed, duration)))
+    monkeypatch.setattr(mc, "_raw_move_forward_continuous", lambda speed=50: calls.append(("resume", speed)))
+    mc.set_visual_hint(0.85, 0.25, True, 1.0)
+    mc._perform_visual_valley_turn(prefer_left=False)
+    assert calls[0][0] == "right"
+    assert calls[-1][0] == "resume"
+    calls.clear()
+    mc.set_visual_hint(0.85, 0.25, True, 1.0)
+    mc._perform_visual_valley_turn(prefer_left=True)
+    assert calls[0][0] == "left"
+
+
+def test_visual_valley_turn_aborts_and_does_not_resume_after_stop(motor_module, monkeypatch):
+    mc = _make_controller(motor_module, monkeypatch)
+    mc.running = True
+    mc.explore_mode = True
+    mc.is_moving_forward = True
+    resume_calls = []
+    turn_started = threading.Event()
+
+    def fake_raw_turn(speed, duration):
+        turn_started.set()
+        cancel = mc._active_avoidance_cancel
+        assert cancel is not None and cancel.wait(1.0) is True
+
+    monkeypatch.setattr(mc, "_stop_motors", lambda *a, **k: None)
+    monkeypatch.setattr(mc, "_raw_turn_left", fake_raw_turn)
+    monkeypatch.setattr(mc, "_raw_turn_right", fake_raw_turn)
+    monkeypatch.setattr(
+        mc, "_raw_move_forward_continuous", lambda speed=50: resume_calls.append(speed)
+    )
+    worker = threading.Thread(target=mc._perform_visual_valley_turn, kwargs={"prefer_left": True})
+    worker.start()
+    assert turn_started.wait(1.0)
+    mc.stop()
+    worker.join(timeout=1.5)
+    assert not worker.is_alive()
+    assert resume_calls == []
+    assert mc.avoidance_in_progress is False
+    assert mc._get_active_visual_hint() is None
 
 
 def test_stop_immediately_aborts_active_obstacle_avoidance(motor_module, monkeypatch):

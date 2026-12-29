@@ -115,6 +115,15 @@ def test_motion_state_dedup_and_force(isolated_runtime):
     assert data["version"] == 1
     assert data["action"] == "turning_left"
     assert data["obstacle"] == "none"
+    assert data["explore"] is False
+
+    # Explore flag is persisted independently and preserved when omitted.
+    assert robot_ipc.update_motion_state("exploring", "none", motion_file=motion_file, explore=True) is True
+    assert robot_ipc.read_motion_state(motion_file)["explore"] is True
+    assert robot_ipc.update_motion_state("turning_left", "none", motion_file=motion_file) is True
+    assert robot_ipc.read_motion_state(motion_file)["explore"] is True
+    assert robot_ipc.update_motion_state("stopped", "none", force=True, motion_file=motion_file, explore=False) is True
+    assert robot_ipc.read_motion_state(motion_file)["explore"] is False
 
 
 def test_concurrent_state_writes_produce_valid_json(isolated_runtime):

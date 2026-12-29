@@ -288,6 +288,64 @@ See [docs/plans/VISION_NAVIGATION_PLAN.md](docs/plans/VISION_NAVIGATION_PLAN.md)
 
 ---
 
+## Visual Clearance Explorer (Phase A3b) Verification
+
+Phase A3b adds an optional, on-demand Depth Anything V2 Small worker (`python/depth_clearance.py`) that guides `explore_mode` only while exploring. Automated coverage lives in `tests/unit/test_visual_explore.py` (config clamps/rollback, degenerate/non-finite hint math, EMA/deadband/slew/4-frame block confirmation, oneshot output, worker `ignored/avoidance` continuation vs `ignored/not_exploring` exit, repeated camera failure exit, manager spawn/single-instance/termination/backoff/disabled/missing-model/cleanup) plus TTL/clamp/explore-only/avoidance/clear/valley-stop tests in `tests/unit/test_motor_controller.py`, `explore` flag persistence tests in `tests/unit/test_robot_ipc.py`, and config/install/migration/model contracts in `tests/unit/test_contracts.py`.
+
+Local checks:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 pytest -v tests/unit/test_visual_explore.py tests/unit/test_motor_controller.py tests/unit/test_robot_ipc.py
+python3 -m py_compile python/depth_clearance.py python/motor_controller.py python/robot_ipc.py
+git diff --check
+```
+
+On the Pi after deploy + step 08 + step 09 + restart `ai-chatbot shatrox-motor-control`:
+
+```bash
+sudo grep -A16 '^\[visual_explore\]' /etc/ai-chatbot/config.ini
+# Expect enabled=true, model_path=/usr/share/yolo-models/depth_anything_v2_small_uint8.onnx,
+# input_width=168, input_height=126, num_threads=3, target_fps=10, hint_ttl_s=0.6
+sha256sum /usr/share/yolo-models/depth_anything_v2_small_uint8.onnx
+# Expect fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d (27,258,801 bytes)
+stat -c '%s %a %U:%G %n' /usr/local/bin/depth_clearance.py
+sudo bash scripts-helpers/verify-robot.sh
+# Verify v1 motion.json includes boolean "explore", and visual clearance assets present
+
+# Desk-safe one-frame depth diagnostic (camera hub + ONNX only; no motor command)
+sudo python3 /usr/local/bin/depth_clearance.py --config /etc/ai-chatbot/config.ini --oneshot
+
+# Desk-safe check that visual hints are ignored while not exploring
+sudo python3 - <<'PY'
+import json, socket
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+    s.settimeout(3)
+    s.connect("/run/ai-robot/shatrox-motor-control.sock")
+    s.sendall(json.dumps({"action": "set_visual_hint", "steer": 0.5, "speed_scale": 0.8,
+                          "blocked": False, "ttl": 0.6}).encode())
+    print(json.loads(s.recv(1024).decode()))
+PY
+# Expect {"status": "ignored", "reason": "not_exploring"}; get_status visual_hint_active=false
+```
+
+Expected logs for a live explore session:
+
+- Worker start/stop: `[depth-clearance] Started (168x126, threads=3, target_fps=10)` and `Explore mode ended after N frames; exiting cleanly`.
+- Manager: `Explore vision manager started`, `Explore vision worker started (pid=...)`, `Explore vision worker stopped (explore ended)` (or `disabled`/`shutdown`), and one warning only if the model/script is missing.
+- Motor block turn (only on 4 consecutive full-center block frames): `VISUAL BLOCK: Turning LEFT|RIGHT toward clearer valley` at WARNING level.
+- Queries: `/run/ai-robot/motion.json` has `{"version":1,"action":"...","obstacle":"...","explore":true|false,"ts":...}`; `get_status` includes `visual_hint_active`.
+
+Hands-on checks:
+
+1. **Model and multi-scene hint sanity (desk-safe):** run the oneshot diagnostic on a clear view, then with a clutter object placed in the left side, right side, center, and with the lens covered/dark. Output is valid JSON with `latency_ms`, 8 `ratios8`, and `hint` fields (`steer`, `speed_scale`, `blocked`, `left_ratio`, `center_ratio`, `right_ratio`, `degenerate`). Left-side closeness steers negative/right, right-side closeness steers positive/left, degenerate/non-finite frames produce `steer=0`, `speed_scale=0.7`, `blocked=false`; a sustained center block produces `blocked=true`, `speed_scale=0.25`, `steer=+-0.85`.
+2. **On-demand process lifecycle (clear floor, battery connected):** say "explore" or run `explore`; verify `pgrep -af depth_clearance.py` shows exactly one worker process and `cat /run/ai-robot/motion.json` shows `"explore": true`. Stop with K1, spoken "stop", double-clap, Android STOP, or `explore_stop`; verify the worker disappears within ~1 s, `motion.json` shows `explore: false`, and `pgrep` shows no depth worker. Starting a second explore session starts a fresh worker (no idle process between sessions).
+3. **Layer-1 safety (floor with clear space, use stop whenever needed):** with the robot exploring, block an ultrasonic sensor under 20 cm -> hard avoidance must override/clear any visual hint and steer/back up safely; press K1, say "stop", or send `STOP_MOTION` -> motors stop, worker is terminated, hint is cleared, and no resume occurs. Verify `set_visual_hint` while stopped returns `ignored/not_exploring`; during active avoidance it returns `ignored/avoidance`; hints expire after `hint_ttl_s` if the worker dies.
+4. **Coexistence and recovery:** while exploring, confirm `llama-server` chat/vision still responds, `MemAvailable` stays comfortably above 400 MiB, SoC stays under 70 C, `throttled=0x0`, and `swap` does not grow. If the camera hub is stopped or the worker is killed, explore falls back to ultrasonic/APF within the hint TTL; the manager retries with backoff while explore remains active.
+5. **Rollback check:** set `[visual_explore] enabled = false`, `sudo systemctl restart ai-chatbot`, start explore -> `pgrep -af depth_clearance.py` shows no worker and explore uses ultrasonic/APF only; rerun `sudo ./setup.sh --force --step 08` -> explicit `false` is preserved; restore `enabled = true` and restart.
+6. **Gate 2 floor validation (pending):** on a clear floor with battery connected, verify depth-assisted obstacle/valley steering and full-block valley turns do not override ultrasonic `<20 cm` avoidance, K1/voice/stop, or `explore_stop`, and measure floor path behavior before marking Phase A3b complete. Gate 1 desk/coexistence/rollback measurements are recorded in [docs/results/VISUAL_CLEARANCE_RESULTS.md](docs/results/VISUAL_CLEARANCE_RESULTS.md).
+
+---
+
 ## Pulse System Diagnostics Verification
 
 Automated coverage lives in `tests/unit/test_system_diagnostics.py`, the mocked HTTP-stub E2E test `test_chatbot_e2e_direct_diagnostic_bypasses_http_llm`, and config/install contracts in `tests/unit/test_contracts.py`. Fixtures are in `scripts-helpers/voice-bench-corpus.json` (`diagnostics_fixtures`, `diagnostics_negative_fixtures`, `diagnostics_miss_fixtures`).

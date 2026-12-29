@@ -53,7 +53,7 @@ The repository includes a stateful installer, systemd services, hardware wiring 
 | **Voice Interface** | OpenWakeWord wake phrase ("Hey Jarvis"), Silero VAD end-of-speech detection, offline VOSK ASR, and Piper neural TTS |
 | **Vision** | Camera Module 3 image descriptions plus interruptible object search and person approach loops |
 | **Robot Face** | QtQuick 2.15 "Tactile Amber" 480x320 UI with reactive eyes, expressions, Q&A drawer, camera viewfinder, thermal and volume HUD |
-| **Mobility** | Waveshare Motor HAT (PCA9685 + TB6612FNG), dual 3.3V HC-SR04-P ultrasonic sensors, obstacle avoidance, and explore mode |
+| **Mobility** | Waveshare Motor HAT (PCA9685 + TB6612FNG), dual 3.3V HC-SR04-P ultrasonic sensors, obstacle avoidance, and explore mode with optional on-demand depth clearance |
 | **Reliability** | Atomic `/run/ai-robot` IPC, systemd services, backend-aware configuration, startup model preload, filler audio, and watchdog recovery |
 | **Quality Gates** | Pytest unit/contract/mocked-E2E suite, GitHub Actions CI, privacy/EXIF checks, and live Raspberry Pi verification script |
 
@@ -191,9 +191,10 @@ flowchart LR
     ASR["VOSK ASR"]
     LLM["llama-server<br/>Qwen3.5-0.8B + mmproj<br/>chat + scoped tools + summaries"]
     TTS["Piper TTS"]
-    CAM["Camera Module 3"]
-    MOTOR["Motor Controller<br/>PCA9685 + TB6612FNG"]
+    CAM["Camera Module 3<br/>shatrox-camera hub"]
+    MOTOR["Motor Controller<br/>PCA9685 + TB6612FNG<br/>Layer-1 ultrasonic safety"]
     SONAR["Dual HC-SR04-P<br/>Ultrasonic Sensors"]
+    DEPTH["depth_clearance.py<br/>on-demand Depth Anything V2 Small ONNX<br/>explore_mode only"]
     PULSE["Pulse diagnostics<br/>system_diagnostics.py"]
     WEB["web_search.py<br/>Brave client + sanitizer"]
     REPEAT["repeat_command.py<br/>deterministic echo parser"]
@@ -214,6 +215,10 @@ flowchart LR
     BOT --> TTS
     BOT --> CAM
     BOT -->|"motor socket"| MOTOR
+    BOT -->|"spawn / terminate on explore flag"| DEPTH
+    DEPTH -->|"camera_hub snapshot_lores RGB24"| CAM
+    DEPTH -->|"set_visual_hint (TTL, clamped)"| MOTOR
+    MOTOR -->|"motion.json explore flag"| BOT
     BOT -->|"direct deterministic"| PULSE
     BOT -->|"direct deterministic"| REPEAT
     BOT -->|"WEB_SEARCH direct"| WEB
@@ -254,7 +259,7 @@ flowchart TD
     R -->|"8 MOTOR_STOP"| STOP["Direct motor stop / emergency stop"]
     R -->|"9 SHUTDOWN_COMMAND"| SHUT["Two-turn spoken confirmation<br/>ask yes/no -> yes executes shutdown"]
     R -->|"10-13 MOTOR_FORWARD/BACKWARD/LEFT/RIGHT"| S2
-    R -->|"14 MOTOR_EXPLORE"| EXPL["Direct explore mode"]
+    R -->|"14 MOTOR_EXPLORE"| EXPL["Direct explore mode<br/>ultrasonic/APF + optional depth clearance"]
     R -->|"15 DISTANCE_QUERY"| DIST["Direct ultrasonic distance"]
     R -->|"16 Auto WEB_SEARCH hints (enabled + auto_search)"| WEB
     R -->|"17-18 VISION_SEARCH / VISION_COME_HERE"| VIS["Direct background vision worker<br/>settled motion, cancel-safe<br/>interruptible with stop or K1"]
@@ -307,12 +312,12 @@ robustness remains planned in [docs/plans/VOICE_ROADMAP.md](docs/plans/VOICE_ROA
 |---------|------|
 | `llama-server.service` | Default local llama.cpp multimodal server on `127.0.0.1:8080` (`Qwen3.5-0.8B` + vision projector) |
 | `ollama.service` | Optional alternative LLM runtime when `[llm] backend = ollama` |
-| `ai-chatbot.service` | Wake word, audio capture/VAD, VOSK ASR, router, LLM/VLM client, camera, filler audio, Piper TTS |
+| `ai-chatbot.service` | Wake word, audio capture/VAD, VOSK ASR, router, LLM/VLM client, camera, filler audio, Piper TTS, on-demand explore depth-worker manager (spawns only while exploring; no 11th service) |
 | `shatrox-buttons.service` | GPIO button monitor -> chatbot socket commands or direct display/TTS actions |
 | `shatrox-display.service` | Qt5 EGLFS/KMS QML robot face (`480x320`) |
 | `shatrox-touch-monitor.service` | ADS7846 interrupt watcher for reliable touch detection |
 | `shatrox-volume-monitor.service` | ALSA speaker volume watcher for the QML volume badge |
-| `shatrox-motor-control.service` | PCA9685 drive, 10 Hz dual-ultrasonic monitoring, avoidance, explore mode, motor socket |
+| `shatrox-motor-control.service` | PCA9685 drive, 10 Hz dual-ultrasonic monitoring, avoidance, explore mode + TTL-guarded visual clearance hints, motor socket |
 | `startup-sound.service` | Oneshot boot greeting and initial speaker volume |
 | `shatrox-camera.service` | Persistent Picamera2 dual-stream camera hub (`640x480` main + `320x240` lores RGB, `/run/ai-robot/camera-hub.sock`, idle auto-sleep) |
 | `shatrox-api.service` | HTTPS remote API + mDNS discovery, TLS pairing/token revocation, SSE live updates, diagnostics proxy, MJPEG teleop stream, confirmed power actions |
@@ -324,7 +329,7 @@ All runtime IPC lives under `/run/ai-robot` (`0755 root:root`, created by `/etc/
 | Path | Purpose |
 |------|---------|
 | `/run/ai-robot/state.json` | Atomic, versioned display state (speech, expressions, Q&A drawer) |
-| `/run/ai-robot/motion.json` | Atomic motor action and obstacle state for face gaze/reflexes |
+| `/run/ai-robot/motion.json` | Atomic motor action, obstacle, and `explore` flag (`{version, action, obstacle, explore, ts}`) for face gaze/reflexes and on-demand depth-worker lifecycle |
 | `/run/ai-robot/ai-chatbot.sock` | Plain-text control socket for buttons (root-owned, `0660`) |
 | `/run/ai-robot/shatrox-motor-control.sock` | JSON motor control socket (root-owned, `0660`) |
 | `/run/ai-robot/camera/` | Captured camera frames (`0755`) |
@@ -354,7 +359,7 @@ Remote API secrets live outside `/run/ai-robot`: `/etc/ai-chatbot/api-tls/` (`ce
 | `ANNOUNCE: <text>` | Queue a short system announcement through the existing Piper TTS path with wake word paused and no conversation history; used for pairing/power speech |
 | `POWER_PREP` | Quietly cancel active turn/TTS/vision/explore and stop motors before a confirmed shutdown/reboot; returns `OK` or `STOP_FAILED` |
 
-Motor socket JSON actions (`move_forward`, `move_backward`, `turn_left`, `turn_right`, `hold_drive`, `drive_twist`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`) are documented under [Socket API](#socket-api).
+Motor socket JSON actions (`move_forward`, `move_backward`, `turn_left`, `turn_right`, `hold_drive`, `drive_twist`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `set_visual_hint`, `get_status`) are documented under [Socket API](#socket-api).
 
 Logs use `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/run/ai-robot/display.log`, `/var/log/rpi5-ai-robot-setup.log`, and journald.
 
@@ -381,7 +386,7 @@ Logs use `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/run/ai-robot/d
 | Camera | `CAMERA_COMMAND` | Stage 1 direct capture + VLM | "take a picture", "use camera", "what do you see?", "describe what you see" |
 | Stop | `MOTOR_STOP` | Stage 1 direct | "stop", "halt", "freeze", "stop moving", "cancel search" |
 | Motor moves/turns | `MOTOR_FORWARD` / `MOTOR_BACKWARD` / `MOTOR_LEFT` / `MOTOR_RIGHT` | Stage 2 scoped motor tool (speed/duration/angle) | "go forward", "move forward 2 seconds", "go back", "turn left 90 degrees", "rotate right" |
-| Explore | `MOTOR_EXPLORE` | Stage 1 direct (see [Motor Control](#motor-control)) | "explore", "start exploring", "roam around", "wander around" |
+| Explore | `MOTOR_EXPLORE` | Stage 1 direct (see [Motor Control](#motor-control)); ultrasonic/APF safety plus optional on-demand depth clearance worker | "explore", "start exploring", "roam around", "wander around" |
 | Distance | `DISTANCE_QUERY` | Stage 1 direct ultrasonic read | "how far is the obstacle?", "what's the distance?", "check distance" |
 | Pulse diagnostics | `SYSTEM_DIAGNOSTICS` | Stage 1 direct deterministic, read-only | "check your vitals", "do you have internet connection", "what is your local IP address", "what's the current used storage", "check your connected devices", "run full diagnostic" |
 | Web search | `WEB_SEARCH` | Stage 1 direct Brave query + local summary (feature-flagged) | "search the web for Raspberry Pi 5 price", "look up the latest Raspberry Pi news", "what's the current weather", "what is the weather tomorrow" |
@@ -481,7 +486,7 @@ are in [docs/ANDROID_APP.md](docs/ANDROID_APP.md); the approved design is in
 | 06 | `06-piper-setup.sh` | install Piper binary and voice models |
 | 07 | `07-camera-setup.sh` | verify camera and create runtime camera directory |
 | 08 | `08-install-services.sh` | install scripts/QML/services, migrate config, tmpfiles, backend drop-in |
-| 09 | `09-download-models.sh` | download and SHA-256 verify GGUF models (or pull Ollama model) |
+| 09 | `09-download-models.sh` | download and SHA-256 verify GGUF models (or pull Ollama model) plus `YOLO11n` and Depth Anything V2 Small ONNX models |
 | 10 | `10-wake-word-setup.sh` | install OpenWakeWord/ONNX/VAD packages and wake models |
 | 11 | `11-motor-setup.sh` | verify I2C/smbus/gpiod and write optional motor override template |
 
@@ -507,6 +512,7 @@ Setup state is stored in `/var/lib/rpi5-ai-robot/setup-state.json` (requires `jq
 ssh <user>@<RPI_IP>
 cd ~/rpi5-rpios-ai-robot
 sudo ./setup.sh --force --step 08   # reinstall services/scripts/config migrations
+sudo ./setup.sh --force --step 09   # idempotently verify/download vision + depth ONNX models
 sudo systemctl restart llama-server ai-chatbot shatrox-buttons shatrox-display shatrox-motor-control
 sudo bash scripts-helpers/verify-robot.sh
 ```
@@ -545,6 +551,7 @@ Key runtime defaults:
 - `[llm] think = false`, `keep_alive = -1`, `num_ctx = 2048`, `max_tokens = 60`
 - `[camera] vision_resolution = 336x252`, `nav_vision_resolution = 224x168`, `nav_capture_timeout_ms = 50`, `nav_jpeg_quality = 75`, `nav_immediate_capture = true`, `hub_enabled = true`, `hub_idle_timeout = 15`, `hub_fps = 10`
 - `[vision_nav] fast_tracker_enabled = true`, `model_path = /usr/share/yolo-models/yolo11n_320.onnx`, `target_fps = 12`; `[world_state] enabled = true`, `max_entries = 20`, `ttl_seconds = 600`
+- `[visual_explore] enabled = true`, `model_path = /usr/share/yolo-models/depth_anything_v2_small_uint8.onnx`, `input_width = 168`, `input_height = 126`, `num_threads = 3`, `target_fps = 10`, `hint_ttl_s = 0.6`
 - `[wake_word] model_path = /usr/share/openwakeword-models/hey_jarvis_v0.1.onnx`, `threshold = 0.5`, `audio_auto_gain = 0`, `audio_noise_suppression = 0`
 - Wake threshold 0.5 replaces old 0.3 default (old 0.3 produced false wake triggers in noisy baseline; 0 false wakes in the 60-min noisy-household soak); setup step 08 migrates legacy `0.3`/`15`/`2` values to these verified defaults.
 - Setup step 08 performs a one-time migration of legacy pre-vision-nav `280x210` configs to `224x168` and preserves explicit rollbacks (`280x210`, `350`, `93`, `false`) and custom values across reruns.
@@ -567,6 +574,27 @@ Configured under `[vision_nav]`, `[world_state]`, and `[camera]`; `VISION_SEARCH
 - **Two-speed perception:** `come here` uses System 1 continuous `drive_twist` visual servoing over `camera_hub` `320x240` lores frames (~22 Hz warm detector loop on Pi 5, gated by `< 70 C` and `MemAvailable >= 400 MiB`); `find <COCO item>` runs a zero-blur 8-position 45-degree step-and-peek scan (3 sharp frames per position, 2-hit confirmation, ~5 s full 360 deg, checking last-known `world_state` side first, stopping facing the target on hit, restoring heading on miss). Open-vocabulary items (e.g. `find my keys`) or `fast_tracker_enabled = false` escalate/fall back cleanly to System 2 `Qwen3.5-0.8B` VLM (`temperature=0.0`, `num_predict=8`).
 - **Spatial awareness & recall:** `"what is around you"` combines a live 1-frame System 1 scan with live dual ultrasonic sensors deterministically; `"what blocked you"` and `"what did you see earlier"` answer deterministically from `/run/ai-robot/world_state.json`; specific `"did you see ..."` questions use a strictly grounded physical-robot prompt; normal chat stays token-neutral.
 - See [docs/results/VISION_NAVIGATION_RESULTS.md](docs/results/VISION_NAVIGATION_RESULTS.md) and [docs/VOICE_ARCHITECTURE.md](docs/VOICE_ARCHITECTURE.md) section 10 for diagrams and benchmarks.
+
+### Visual Clearance Explorer (Explore Mode)
+
+Configured under `[visual_explore]` (production template `enabled = true`, code fallback `false`; set `enabled = false` for one-step rollback to ultrasonic/APF-only exploration). No new systemd service is installed: `ai-chatbot.py` polls `/run/ai-robot/motion.json["explore"]` every 0.5 s and spawns the short-lived `depth_clearance.py` subprocess only while exploring, then terminates it when exploration ends (zero idle process/RAM, zero audio GIL contention).
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `enabled` | `true` in template, `false` in code defaults | Enable on-demand visual clearance worker during `explore_mode`; `false` rolls back immediately |
+| `model_path` | `/usr/share/yolo-models/depth_anything_v2_small_uint8.onnx` | SHA-256-verified Depth Anything V2 Small uint8 ONNX model downloaded by step 09 |
+| `input_width` / `input_height` | `168` / `126` | Patch-14-aligned 4:3 ONNX input (clamped to 112-280 multiples of 14) |
+| `num_threads` | `3` | ONNX Runtime intra-op threads (clamped 1-4; leaves one Cortex-A76 core free) |
+| `target_fps` | `10` | Worker loop target rate (clamped 2-15 Hz; interval p95 remains within hint TTL) |
+| `ema_alpha` / `deadband` / `max_steer_delta` | `0.45` / `0.12` / `0.28` | Temporal EMA smoothing, steering deadband, and per-frame slew-rate cap |
+| `caution_ratio` / `block_ratio` / `block_confirm_frames` | `0.85` / `1.15` / `4` | Horizon inverse-depth ratios vs near-floor reference; full-center block requires 4 consecutive frames |
+| `steer_gain` | `0.75` | Valley steering gain from left/right inverse-depth balance |
+| `hint_ttl_s` | `0.6` | Per-hint motor TTL (`0.2..1.0` s); worker death or delay automatically falls back to sonar/APF |
+
+- **On-demand worker:** runs nice `+10` with 3 ONNX threads, reads only `camera_hub` `snapshot_lores` RGB24 frames (never opens CSI directly), and exits on `< 70 C` / `MemAvailable >= 400 MiB` budget failure, missing model, repeated camera/inference failures, or explore end. Supervisor backs off crashed workers (5 s doubling to 30 s). Diagnostic CLI: `sudo python3 /usr/local/bin/depth_clearance.py --config /etc/ai-chatbot/config.ini --oneshot` (isolated gate checks also accept `--motion-file` and `--motor-socket` overrides).
+- **Hint math:** Depth Anything V2 inverse-depth output is sampled as 8 horizon columns normalized by a near-floor reference band. Degenerate/dark/non-finite frames yield neutral `steer=0`, `speed_scale=0.7`, `blocked=false`. Normal frames emit clamped steering/speed hints; sustained full-center blocks trigger a controlled in-place valley turn toward the clearer side.
+- **Layer-1 safety invariants:** `motor_controller.py` remains ML-free and accepts `set_visual_hint` only while `explore_mode` is active and no avoidance is running. Values clamp to `steer -1..1`, `speed_scale 0.25..1.0`, `ttl 0.2..1.0` s; hints expire automatically. Ultrasonic `<20 cm` avoidance, K1/voice/API stop, `explore_stop`, shutdown, and power paths always clear hints and win immediately.
+- **Validation:** model download + SHA-256, live worker/manager lifecycle, coexistence, rollback, and Gate 1 measurements are in [docs/results/VISUAL_CLEARANCE_RESULTS.md](docs/results/VISUAL_CLEARANCE_RESULTS.md); Gate 2 floor motion validation remains pending. See [docs/VOICE_ARCHITECTURE.md](docs/VOICE_ARCHITECTURE.md) section 10.1 for the end-to-end flow diagram.
 
 ### Stop Controls While Moving
 
@@ -771,9 +799,9 @@ print(send_motor_command({"action": "get_distance"}))
 send_motor_command({"action": "stop"})
 ```
 
-Supported actions: `move_forward`, `move_backward`, `turn_left`, `turn_right`, `hold_drive`, `drive_twist`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`.
+Supported actions: `move_forward`, `move_backward`, `turn_left`, `turn_right`, `hold_drive`, `drive_twist`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `set_visual_hint`, `get_status`.
 
-Timed move/turn responses return immediately with `"async": true`; the motor controller finishes motion after the requested duration using a generation-checked timer, and `stop` invalidates any pending timer. `hold_drive` accepts `direction`, `speed`, and `ttl` (`0.2..1.0` s, default `0.55` s), while `drive_twist` accepts continuous `linear` (`-1.0..1.0`), `angular` (`-1.0..1.0`, positive = left/CCW), and `ttl` (`0.2..1.0` s) for smooth curved driving from the Android analog stick with dead-man auto-stop. The controller defaults to 1000 Hz PCA9685 PWM, 30 Hz trapezoidal ramping (`ramp_rate_pct_per_s = 220`), brief TB6612FNG short-brake on emergency stop (`emergency_brake_ms = 150`), 3-sample median ultrasonic filtering, and 3-zone proportional/APF obstacle steering in explore mode (all configurable in `/etc/motor-control/config.ini` with rollback to `pwm_freq_hz = 50`, `ramp_rate_pct_per_s = 0`, `apf_enabled = false`).
+Timed move/turn responses return immediately with `"async": true`; the motor controller finishes motion after the requested duration using a generation-checked timer, and `stop` invalidates any pending timer. `hold_drive` accepts `direction`, `speed`, and `ttl` (`0.2..1.0` s, default `0.55` s), while `drive_twist` accepts continuous `linear` (`-1.0..1.0`), `angular` (`-1.0..1.0`, positive = left/CCW), and `ttl` (`0.2..1.0` s) for smooth curved driving from the Android analog stick with dead-man auto-stop. `set_visual_hint` accepts `{"action":"set_visual_hint","steer":-1.0..1.0,"speed_scale":0.25..1.0,"blocked":false,"ttl":0.2..1.0}`, requires strict boolean `blocked` and finite numeric fields, clamps out-of-range finite values, and returns `{"status":"ignored","reason":"not_exploring"}` or `{"status":"ignored","reason":"avoidance"}` instead of affecting non-explore or active-avoidance motion. `get_status` reports `visual_hint_active`. The controller defaults to 1000 Hz PCA9685 PWM, 30 Hz trapezoidal ramping (`ramp_rate_pct_per_s = 220`), brief TB6612FNG short-brake on emergency stop (`emergency_brake_ms = 150`), 3-sample median ultrasonic filtering, and 3-zone proportional/APF obstacle steering in explore mode (all configurable in `/etc/motor-control/config.ini` with rollback to `pwm_freq_hz = 50`, `ramp_rate_pct_per_s = 0`, `apf_enabled = false`).
 
 ### Obstacle Avoidance
 
@@ -817,7 +845,7 @@ The suite covers unit, contract, privacy, and mocked end-to-end behavior:
 - Command routing, tool scoping, vision parsers, volume clamping, cancellation
 - Filler cache synthesis/reuse, timing, cancellation, and non-overlap
 - LLM client encoding, tool-call parsing, backend dispatch, display state
-- Motor calibration, turn polarity, obstacle confirmation, avoidance modes, motion state
+- Motor calibration, turn polarity, obstacle confirmation, avoidance modes, motion state (including `explore`), TTL/clamped visual hints, and on-demand depth clearance worker/manager (`depth_clearance.py` hint math, subprocess lifecycle, rollback, thermal/RAM fail-safe)
 - Buttons, display IPC schema, config/systemd/QML contracts, GPIO safety, and command-inventory/Mermaid-fence documentation closure
 - Remote HTTPS API, TLS material, pairing/QR/attempt limits/expiry/rate limits, hashed token storage/revocation, SSE live updates, multipart MJPEG framing, camera lease arbitration/preemption, confirmed power sequencing, typed assistant command path, and announcement speech ordering
 - RFC1918 IP scan, EXIF/GPS image scan, legacy `/tmp` path guard, setup-state shell test
@@ -944,7 +972,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 
 | Path | Contents |
 |------|----------|
-| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `web_search.py`, `repeat_command.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`, `robot_api.py`, `camera_hub.py`, `camera_lease.py`, `fast_vision.py`, `world_state.py` |
+| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `web_search.py`, `repeat_command.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`, `robot_api.py`, `camera_hub.py`, `camera_lease.py`, `fast_vision.py`, `world_state.py`, `depth_clearance.py` |
 | `android/` | Native Android companion app (Kotlin, Jetpack Compose, Material 3, TLS pinning, QR pairing, MJPEG live view, diagnostics, power, light/dark brand themes, Gradle wrapper, unit/instrumented tests) |
 | `qml/` | Tactile Amber robot face (including pairing overlay) and display/touch/volume helpers |
 | `services/` | systemd units (`llama-server`, `ai-chatbot`, `shatrox-camera`, `shatrox-api`, display/buttons/motor/monitors/sound), Ollama override drop-in |

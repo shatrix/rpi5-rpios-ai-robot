@@ -140,6 +140,8 @@ for fname, key in [("state.json", "state"), ("motion.json", "action")]:
     with open(os.path.join(rdir, fname), "r", encoding="utf-8") as f:
         d = json.load(f)
     assert key in d, f"Missing {key} in {fname}"
+    if fname == "motion.json":
+        assert isinstance(d.get("explore"), bool), "motion.json explore flag must be boolean"
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
     s.settimeout(3)
     s.connect(csock)
@@ -186,6 +188,19 @@ fi
 
 API_ENABLED=$(awk -F'=' '/^\[api\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*enabled[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}' "$CONFIG_FILE" 2>/dev/null || true)
 API_ENABLED=${API_ENABLED:-true}
+VISUAL_EXPLORE_ENABLED=$(awk -F'=' '/^\[visual_explore\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*enabled[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}' "$CONFIG_FILE" 2>/dev/null || true)
+VISUAL_EXPLORE_ENABLED=${VISUAL_EXPLORE_ENABLED:-false}
+VISUAL_MODEL_PATH=$(awk -F'=' '/^\[visual_explore\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*model_path[[:space:]]*=/{sub(/^[[:space:]]+/, "", $2); sub(/[[:space:]]+$/, "", $2); print $2; exit}' "$CONFIG_FILE" 2>/dev/null || true)
+if [ "$VISUAL_EXPLORE_ENABLED" = "true" ] || [ "$VISUAL_EXPLORE_ENABLED" = "1" ] || [ "$VISUAL_EXPLORE_ENABLED" = "yes" ]; then
+    if [ -f /usr/local/bin/depth_clearance.py ] && [ -n "$VISUAL_MODEL_PATH" ] && [ -s "$VISUAL_MODEL_PATH" ]; then
+        pass "Visual clearance assets present: depth_clearance.py + $(basename "$VISUAL_MODEL_PATH")"
+    else
+        warn "Visual explore enabled but script/model missing; explore will fall back to ultrasonic/APF"
+    fi
+else
+    pass "Visual clearance worker disabled; explore uses ultrasonic/APF fallback"
+fi
+
 if python3 - "$API_TOKEN" "$API_ENABLED" << 'PYEOF'
 import json, ssl, sys, urllib.error, urllib.request
 token = open(sys.argv[1], encoding="utf-8").read().strip()

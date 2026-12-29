@@ -10,7 +10,7 @@ measured validation records.
   and parts reference
 - [Voice Pipeline Architecture](VOICE_ARCHITECTURE.md) - current runtime
   component, state, routing, streaming, cancellation, motor, diagnostics,
-  web-search, repeat-echo, telemetry, and deployment flows
+  web-search, repeat-echo, vision/visual-clearance, telemetry, and deployment flows
 - [Android Companion App and Remote API](ANDROID_APP.md) - app usage, TLS
   pairing, QR/manual pairing, remote API reference, MJPEG teleop, power
   control, light/dark brand themes, build/install, and troubleshooting
@@ -42,7 +42,8 @@ above and the evidence is under `results/`.
 - [Motion, Obstacle Avoidance, and World-Awareness Roadmap](plans/MOTION_PERCEPTION_ROADMAP.md) -
   tiered roadmap: Tier 1 implemented (Phase A1 floor-validated `Twist` + APF,
   Phase A2 soak-validated `picamera2` hub, Phase A3 desk-validated ONNX
-  `YOLO11n` fast vision + rolling world memory) and planned Tier 2 I2C sensors
+  `YOLO11n` fast vision + rolling world memory, Phase A3b Gate 1 desk-validated
+  on-demand depth clearance; floor pending) and planned Tier 2 I2C sensors
   (IMU, 8x8 ToF, INA219)
 - [Arm Upgrade Plan](plans/ARM_UPGRADE_PLAN.md) - planned, not implemented arm
   extension
@@ -64,6 +65,9 @@ evidence live under `results/`:
   implementation, live Pi measurements, privacy, and rollback
 - [Vision Navigation Validation Results](results/VISION_NAVIGATION_RESULTS.md) -
   search/come-here hardening, capture/VLM benchmarks, and Pi validation
+- [Visual Clearance Gate 1 Results](results/VISUAL_CLEARANCE_RESULTS.md) -
+  Phase A3b on-demand depth worker lifecycle, multi-scene checks, coexistence,
+  and rollback validation (Gate 2 floor pending)
 - [Android Companion App Results](results/ANDROID_APP_RESULTS.md) - local and
   device validation for the Android app, remote API, TLS pairing, live stream,
   power control, and themes
