@@ -269,20 +269,20 @@ python3 tools/vision-nav-bench.py --capture-res 224x168 --immediate \
 
 Expected logs/telemetry:
 
-- `Vision search started for: <object>` / `Vision come-here mode started`
-- `Searching position N/8`; turn completion happens before the next capture
-- `Using local llama-server (vision): ...` on VLM calls
+- **System 1 (Phase A3 ONNX, default when `fast_tracker_enabled = true`):** `Fast vision search (System 1) started for '<object>' -> COCO '<class>' (direction=turn_right|turn_left)` / `Fast vision come-here (System 1) started`; `Fast come-here arrived (frames=..., rate=...Hz, box_h=..., dist=...)`; `World-state direct answer (surroundings|obstacle|recall_general): ...`
+- **System 2 (VLM fallback / open-vocabulary):** `Vision search started for: <object>` / `Vision come-here mode started`; `Searching position N/8`; `Using local llama-server (vision): ...`
 - `vision_navigation_started` with `mode=search|come_here`; `vision_navigation_completed` with `result_chars`; cancelled runs emit `vision_navigation_cancelled` and suppress completion TTS
 - Never logged: image contents or target/person description beyond existing privacy-safe lengths
 
 Hands-on checks (clear floor, person/object visible; use K1 or voice stop whenever needed):
 
-1. **"Hey Jarvis, find my phone"** -> rotates in 45-degree steps, pausing between positions before capture; announces `Found it! The phone is ...` or `I couldn't find the phone nearby...`; a miss completes the final turn back to the starting heading.
-2. **"Hey Jarvis, come here"** / **"follow me"** -> approaches in short settled steps, stops with `I'm here!` on close approach, stops safely on obstacle; if the person leaves the frame it searches toward the last-seen side.
-3. **Cancel safety:** say `stop`/press K1/send `STOP_MOTION` during a turn or forward step -> motors stop immediately, loop exits, no stale completion reply is spoken.
-4. **Camera failure:** with the camera unavailable/covered so capture fails twice -> stops motors and replies `Camera capture failed.` (does not run all 8/15 retries or claim the object/person is absent).
-5. **VLM failure:** if llama-server vision is unavailable for two attempts -> stops motors and replies `Vision model is unavailable right now.`
-6. **Rollback/speed check:** compare config values and benchmark output; rollback to old nav settings is config-only: `nav_vision_resolution = 280x210`, `nav_capture_timeout_ms = 350`, `nav_jpeg_quality = 93`, `nav_immediate_capture = false`, then `sudo systemctl restart ai-chatbot`.
+1. **"Hey Jarvis, find my phone"** (COCO class -> System 1) -> zero-blur 8-position 45-degree step-and-peek scan (~5 s full 360 deg, checking last-known `world_state` side first, 3 sharp frames per position, 2-hit confirmation); announces `Found it! The phone is ...` with photo overlay or restores starting heading on miss. Open-vocabulary **"Hey Jarvis, find my keys"** escalates to System 2 VLM 8-position scan.
+2. **"Hey Jarvis, come here"** / **"follow me"** -> System 1 continuous `drive_twist` visual servoing (~12 Hz) steering smoothly toward the person and stopping with `I'm here!` at `<= 35 cm` or `box_h >= 0.85`; stops safely on obstacle and searches toward last-seen side if person leaves frame. (With `fast_tracker_enabled = false`, falls back to System 2 VLM settled steps.)
+3. **Cancel safety:** say `stop`/press K1/send `STOP_MOTION` during a turn, forward step, or inference -> motors stop immediately, detector unloads, loop exits, no stale completion reply is spoken.
+4. **Camera failure:** with the camera unavailable/covered so capture fails -> stops motors and replies `Camera capture failed.` (does not run all retries or claim the object/person is absent).
+5. **VLM failure:** on System 2 path, if llama-server vision is unavailable for two attempts -> stops motors and replies `Vision model is unavailable right now.`
+6. **Rollback/speed check:** compare config values and benchmark output; rollback to System 2 VLM-only navigation by setting `[vision_nav] fast_tracker_enabled = false` (and `[world_state] enabled = false` to disable rolling room memory), or restore legacy VLM nav capture settings (`nav_vision_resolution = 280x210`, `nav_capture_timeout_ms = 350`, `nav_jpeg_quality = 93`, `nav_immediate_capture = false`), then `sudo systemctl restart ai-chatbot`.
+7. **Phase A3 spatial awareness & rolling world memory:** with `[world_state] enabled = true` and `/usr/share/yolo-models/yolo11n_320.onnx` installed by step 09, confirm `cat /run/ai-robot/world_state.json` records scenes/detections/obstacles (only while moving), `"what is around you"`, `"what did you see earlier"`, and `"what blocked you"` return deterministic grounded answers (no LLM call), specific room recall (`"did you see my cup?"`) uses a grounded physical-robot prompt, and general chat (`"did you see the game?"`, `"tell me a joke"`) passes through untouched.
 
 See [docs/plans/VISION_NAVIGATION_PLAN.md](docs/plans/VISION_NAVIGATION_PLAN.md) and [docs/results/VISION_NAVIGATION_RESULTS.md](docs/results/VISION_NAVIGATION_RESULTS.md) for design, benchmark data, and Pi validation evidence; flow chart is in [docs/VOICE_ARCHITECTURE.md](docs/VOICE_ARCHITECTURE.md) section 10.
 

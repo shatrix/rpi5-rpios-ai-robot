@@ -270,8 +270,10 @@ controls while waiting.
   press-and-hold `Mic PTT`, `Volume` bottom sheet), plus auto/toggled
   full-bleed **Landscape FPV** controller.
 - **Assistant:** conversation bubble feed (with `PULSE`/`VISION`/`SHATROX`
-  tags and inline zoomable vision snapshots), quick command chips, and
-  IME-pinned composer bar with dedicated press-and-hold Robot Mic PTT.
+  tags and inline zoomable vision snapshots), quick command chips (`Around you?`,
+  `What do you see?`, `Seen earlier?`, `Find phone`, `Come here`, `Vitals`,
+  `Weather`, `Time`, `Explore`), and IME-pinned composer bar with dedicated
+  press-and-hold Robot Mic PTT.
 - **Health (Pulse):** pull-to-refresh status banner + `Full Check`, 2x2 visual
   telemetry gauges (CPU Thermal, Memory, Storage, 5V Power & Uptime), 8-service
   2-column matrix, and collapsible Network/Hardware/System accordion cards.

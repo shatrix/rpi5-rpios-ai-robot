@@ -18,6 +18,11 @@ from collections import deque
 from typing import Dict
 import robot_ipc
 
+try:
+    import world_state
+except ImportError:
+    world_state = None
+
 # GPIO for ultrasonic sensor (3.3V compatible HC-SR04-P)
 try:
     import gpiod
@@ -520,6 +525,19 @@ class MotorController:
                         else:
                             self.log(f"OBSTACLE RIGHT at {right_distance:.1f}cm", "WARNING")
                         self.obstacle_detected = True
+                        if (
+                            (self.is_moving_forward or self.explore_mode)
+                            and world_state is not None
+                            and world_state.is_enabled()
+                        ):
+                            try:
+                                obs_cm = min(
+                                    d for d in (left_distance, right_distance)
+                                    if isinstance(d, (int, float)) and d > 0
+                                )
+                            except ValueError:
+                                obs_cm = None
+                            world_state.record_obstacle(obs_side, distance_cm=obs_cm)
 
                     # Actuate avoidance whenever moving forward or exploring with an obstacle
                     # present (not nested inside `if not self.obstacle_detected`, so corners

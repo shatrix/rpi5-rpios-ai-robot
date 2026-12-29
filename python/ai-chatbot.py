@@ -149,6 +149,12 @@ try:
 except ImportError:
     camera_hub = None
 
+# Rolling spatial/episodic world-state memory (Phase A3; feature-flagged)
+try:
+    import world_state
+except ImportError:
+    world_state = None
+
 
 def _camera_capture_context(timeout=8.0, wait_for_stream=6.0):
     """Return a camera capture lease context (no-op if module unavailable)."""
@@ -2887,13 +2893,52 @@ class AIChatBot:
                         )
                 self.log("Regular question detected (no command category)")
                 self._metric_event("route_selected", category="CHAT", route="chat")
-                
+
+                # Phase A3: deterministic live surroundings / obstacle / general recall
+                # and strictly grounded specific-item recall when [world_state] enabled.
+                ws_enabled = (
+                    world_state is not None
+                    and self.config.getboolean('world_state', 'enabled', fallback=False)
+                )
+                spatial_kind = world_state.classify_spatial_query(question) if ws_enabled else None
+                if spatial_kind in ("surroundings", "obstacle", "recall_general"):
+                    try:
+                        from system_tools import answer_world_state_query
+                        handled, ws_answer = answer_world_state_query(question, self)
+                    except Exception as e:
+                        self.log(f"World-state query failed: {e}", "WARN")
+                        handled, ws_answer = False, None
+                    if handled and ws_answer:
+                        self.log(f"World-state direct answer ({spatial_kind}): {ws_answer}")
+                        self.conversation_history.append({'role': 'assistant', 'content': ws_answer})
+                        self.update_qa_display(question=question, answer=ws_answer)
+                        self.speak_answer(ws_answer)
+                        return
+
                 system_prompt = self.config['llm'].get(
                     'system_prompt',
                     'You are Jarvis, Shatrox, a friendly home robot assistant. Answer in 1-2 short spoken sentences. Put the answer first. Use plain speech with no markdown, lists, or URLs. Ask at most one question.'
                 )
                 max_tokens = int(self.config['llm'].get('max_tokens', 60))
                 chat_messages = [{'role': 'system', 'content': system_prompt}] + self.conversation_history[-6:]
+                if ws_enabled and spatial_kind == "recall_specific":
+                    try:
+                        ws_ttl = self.config.getfloat('world_state', 'ttl_seconds', fallback=600.0)
+                        ws_ctx = world_state.format_prompt_context(ttl_seconds=ws_ttl)
+                        if not ws_ctx:
+                            empty_reply = "I haven't spotted anything recently yet."
+                            self.conversation_history.append({'role': 'assistant', 'content': empty_reply})
+                            self.update_qa_display(question=question, answer=empty_reply)
+                            self.speak_answer(empty_reply)
+                            return
+                        grounded_user = world_state.build_grounded_recall_prompt(question, ws_ctx)
+                        chat_messages = [
+                            {'role': 'system', 'content': system_prompt},
+                            {'role': 'user', 'content': grounded_user},
+                        ]
+                        self.log("Grounded specific spatial recall prompt with world-state memory")
+                    except Exception as e:
+                        self.log(f"World-state context skipped: {e}", "WARN")
                 if (self.streaming_llm_enabled and self.tts_streaming_enabled
                         and self.llm_backend == 'llamacpp'
                         and TTSStreamer is not None and SentenceChunker is not None):
@@ -3470,6 +3515,16 @@ class AIChatBot:
             if description:
                 description = self._sanitize_spoken_text(description)
                 self.log(f"Image description: {description}")
+                if (
+                    world_state is not None
+                    and self.config.getboolean('world_state', 'enabled', fallback=False)
+                ):
+                    try:
+                        ws_max = self.config.getint('world_state', 'max_entries', fallback=20)
+                        ws_ttl = self.config.getfloat('world_state', 'ttl_seconds', fallback=600.0)
+                        world_state.record_scene(description, max_entries=ws_max, ttl_seconds=ws_ttl)
+                    except Exception as e:
+                        self.log(f"Failed to record scene to world_state: {e}", "WARN")
                 # Update Q&A display with answer (question was already shown at capture time)
                 self.update_qa_display(answer=description)
                 self.speak_answer(description)

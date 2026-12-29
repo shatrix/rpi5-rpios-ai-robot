@@ -13,6 +13,40 @@ LLM_BACKEND=${LLM_BACKEND:-llamacpp}
 
 echo "=== Downloading Local AI Models (backend=${LLM_BACKEND}) ==="
 
+verify_sha256() {
+    local file="$1"
+    local expected="$2"
+    local actual
+    actual=$(sha256sum "$file" | awk '{print $1}')
+    if [ "$actual" != "$expected" ]; then
+        echo "ERROR: SHA-256 mismatch for $file"
+        echo "  expected: $expected"
+        echo "  actual:   $actual"
+        return 1
+    fi
+    return 0
+}
+
+download_fast_vision_model() {
+    local YOLO_DIR="/usr/share/yolo-models"
+    local YOLO_FILE="yolo11n_320.onnx"
+    local YOLO_URL="https://huggingface.co/giangndm/yolo11-onnx/resolve/main/${YOLO_FILE}"
+    local YOLO_SHA256="ed25687f7f3176a041bcdd0173501629afcaaddf37711f2294ced377f249fd65"
+    local DEST="${YOLO_DIR}/${YOLO_FILE}"
+
+    mkdir -p "$YOLO_DIR"
+    if [ -s "$DEST" ] && verify_sha256 "$DEST" "$YOLO_SHA256"; then
+        echo "Already downloaded & verified: $DEST"
+    else
+        echo "-> Downloading ${YOLO_FILE} (~10.1MB) for Phase A3 fast vision..."
+        curl -fL --retry 3 -C - --progress-bar -o "${DEST}.part" "$YOLO_URL"
+        verify_sha256 "${DEST}.part" "$YOLO_SHA256"
+        mv "${DEST}.part" "$DEST"
+    fi
+    chmod 644 "$DEST"
+    echo "Fast vision model ready: $DEST"
+}
+
 if [ "$LLM_BACKEND" = "llamacpp" ]; then
     MODEL_DIR="/usr/share/llama-models"
     HF_BASE="https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main"
@@ -22,20 +56,6 @@ if [ "$LLM_BACKEND" = "llamacpp" ]; then
     MMPROJ_SHA256="56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453"
 
     mkdir -p "$MODEL_DIR"
-
-    verify_sha256() {
-        local file="$1"
-        local expected="$2"
-        local actual
-        actual=$(sha256sum "$file" | awk '{print $1}')
-        if [ "$actual" != "$expected" ]; then
-            echo "ERROR: SHA-256 mismatch for $file"
-            echo "  expected: $expected"
-            echo "  actual:   $actual"
-            return 1
-        fi
-        return 0
-    }
 
     for f in "$MODEL_FILE" "$MMPROJ_FILE"; do
         DEST="$MODEL_DIR/$f"
@@ -57,6 +77,7 @@ if [ "$LLM_BACKEND" = "llamacpp" ]; then
     echo ""
     echo "llama.cpp models ready:"
     ls -lh "$MODEL_DIR/model.gguf" "$MODEL_DIR/mmproj.gguf" "$MODEL_DIR/$MODEL_FILE" "$MODEL_DIR/$MMPROJ_FILE"
+    download_fast_vision_model
     exit 0
 fi
 
@@ -87,4 +108,5 @@ else
 fi
 
 ollama list
+download_fast_vision_model
 exit 0

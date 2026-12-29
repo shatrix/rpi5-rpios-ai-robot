@@ -940,3 +940,62 @@ def test_no_exif_gps_in_repo_images():
         if _jpeg_has_exif_gps(img_path.read_bytes()):
             gps_images.append(str(img_path.relative_to(REPO_ROOT)))
     assert gps_images == [], f"Images still contain EXIF GPS metadata: {gps_images}"
+
+
+def test_phase_a3_config_install_and_rollback_migration(tmp_path):
+    cfg = configparser.ConfigParser()
+    cfg.read(REPO_ROOT / "config" / "ai-chatbot.ini")
+    assert cfg.getboolean("vision_nav", "fast_tracker_enabled") is True
+    assert cfg.get("vision_nav", "model_path") == "/usr/share/yolo-models/yolo11n_320.onnx"
+    assert cfg.getboolean("world_state", "enabled") is True
+    assert cfg.getint("world_state", "max_entries") == 20
+    assert cfg.getint("world_state", "ttl_seconds") == 600
+
+    step08 = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    assert "python/fast_vision.py" in step08 and "/usr/local/bin/fast_vision.py" in step08
+    assert "python/world_state.py" in step08 and "/usr/local/bin/world_state.py" in step08
+    step09 = (REPO_ROOT / "scripts" / "09-download-models.sh").read_text(encoding="utf-8")
+    assert "yolo11n_320.onnx" in step09 and "verify_sha256" in step09
+
+    m = re.search(
+        r"python3 - \"\$SCRIPT_DIR/config/ai-chatbot\.ini\" /etc/ai-chatbot/config\.ini << 'PYEOF'\n(.*?)\nPYEOF",
+        step08,
+        re.S,
+    )
+    assert m
+    old = configparser.ConfigParser()
+    old.read_dict({s: dict(cfg.items(s)) for s in cfg.sections()})
+    old.remove_section("vision_nav")
+    old.remove_section("world_state")
+    target = tmp_path / "target.ini"
+    with target.open("w", encoding="utf-8") as f:
+        old.write(f)
+
+    res = subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "vision_nav.fast_tracker_enabled" in res.stdout
+    assert "world_state.enabled" in res.stdout
+
+    migrated = configparser.ConfigParser()
+    migrated.read(target)
+    migrated.set("vision_nav", "fast_tracker_enabled", "false")
+    migrated.set("world_state", "enabled", "false")
+    with target.open("w", encoding="utf-8") as f:
+        migrated.write(f)
+
+    subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    after = configparser.ConfigParser()
+    after.read(target)
+    assert after.getboolean("vision_nav", "fast_tracker_enabled") is False
+    assert after.getboolean("world_state", "enabled") is False

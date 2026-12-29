@@ -70,6 +70,8 @@ smart_install 0644 "$SCRIPT_DIR/python/repeat_command.py" /usr/local/bin/repeat_
 smart_install 0755 "$SCRIPT_DIR/python/robot_api.py" /usr/local/bin/robot_api.py
 smart_install 0755 "$SCRIPT_DIR/python/camera_hub.py" /usr/local/bin/camera_hub.py
 smart_install 0644 "$SCRIPT_DIR/python/camera_lease.py" /usr/local/bin/camera_lease.py
+smart_install 0644 "$SCRIPT_DIR/python/fast_vision.py" /usr/local/bin/fast_vision.py
+smart_install 0644 "$SCRIPT_DIR/python/world_state.py" /usr/local/bin/world_state.py
 smart_install 0644 "$SCRIPT_DIR/python/filler_audio.py" /usr/local/bin/filler_audio.py
 smart_install 0644 "$SCRIPT_DIR/python/stop_control.py" /usr/local/bin/stop_control.py
 smart_install 0644 "$SCRIPT_DIR/python/voice_metrics.py" /usr/local/bin/voice_metrics.py
@@ -184,6 +186,14 @@ if (
 ):
     target_cfg.set("stop_control", "stop_phrases", NEW_STOP_PHRASES)
     added.append("stop_control.stop_phrases")
+# Tune Phase A3 come-here arrival height from initial 0.78 to 0.85 (avoids early stop at ~1 m)
+NEW_STOP_BOX_H = default_cfg.get("vision_nav", "stop_box_height", fallback="0.85")
+if (
+    target_cfg.has_option("vision_nav", "stop_box_height")
+    and target_cfg.get("vision_nav", "stop_box_height").strip() == "0.78"
+):
+    target_cfg.set("vision_nav", "stop_box_height", NEW_STOP_BOX_H)
+    added.append("vision_nav.stop_box_height")
 if added:
     with open(target_path, "w") as f:
         target_cfg.write(f)

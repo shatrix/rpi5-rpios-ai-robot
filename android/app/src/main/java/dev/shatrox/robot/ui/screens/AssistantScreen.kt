@@ -70,11 +70,14 @@ import dev.shatrox.robot.ui.theme.ShatroxTheme
 import java.util.Locale
 
 private val QUICK_PROMPTS = listOf(
-    "Time" to "what time is it",
-    "Vitals" to "check your vitals",
+    "Around you?" to "what is around you",
     "What do you see?" to "what do you see",
-    "Weather" to "what is the weather today",
+    "Seen earlier?" to "what did you see earlier",
+    "Find phone" to "find my phone",
     "Come here" to "come here",
+    "Vitals" to "check your vitals",
+    "Weather" to "what is the weather today",
+    "Time" to "what time is it",
     "Explore" to "start exploring",
 )
 

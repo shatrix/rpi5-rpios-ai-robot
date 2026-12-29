@@ -25,3 +25,9 @@
 # Wake Word: OpenWakeWord
 #   Models: hey_jarvis_v0.1.onnx (default), alexa_v0.1.onnx
 #   Downloaded automatically by scripts/10-wake-word-setup.sh
+
+# Fast Vision Detector (Phase A3 System 1): YOLO11n ONNX (320x320, 80 COCO classes)
+#   Repo: https://huggingface.co/giangndm/yolo11-onnx
+#   Model: yolo11n_320.onnx (~10.1 MB) -> /usr/share/yolo-models/yolo11n_320.onnx
+#   Measured on RPi 5 (onnxruntime CPU, 4 threads): ~42 ms inference (~21.6 fps e2e), ~98 MiB peak RSS
+#   Downloaded & SHA-256 verified automatically by scripts/09-download-models.sh

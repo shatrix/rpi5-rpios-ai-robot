@@ -101,6 +101,8 @@ Key processes:
 | `qml/shatrox-display.qml` | Robot face, Q&A drawer, and pairing overlay | Boots with the Rox app-icon badge (fades into the live face); `follow_up` renders as listening (or retains the `qa_hold` answer while a post-speech Q&A hold is active); polls `pairing.json`/`pairing-qr.png` to show QR, 6-digit code, fingerprint, countdown, and success/timeout/error states |
 | `robot_api.py` | `shatrox-api.service` HTTPS API, mDNS advertisement, pairing/token manager, SSE live stream, diagnostics proxy, camera stream lease, confirmed power | TLS-only; per-device tokens stored hashed; pairing app-driven with robot screen/speech; access logs omit tokens/codes/bodies |
 | `camera_hub.py` | `shatrox-camera.service` persistent Picamera2 dual-stream hub (`640x480` main + `320x240` lores RGB888, `/run/ai-robot/camera-hub.sock`) | Serves MJPEG FPV, VLM/nav stills, and full diagnostics simultaneously with zero stream restarts and idle auto-sleep; rollback via `[camera] hub_enabled = false` |
+| `fast_vision.py` | Phase A3 System 1 on-demand `YOLO11n` ONNX detector (`onnxruntime`), COCO alias mapping, NMS, ROS REP-103 visual servoing, thermal/RAM guard | Loads `/usr/share/yolo-models/yolo11n_320.onnx` lazily and unloads after every run (zero idle RAM); ~22 Hz warm on Pi 5; rollback via `[vision_nav] fast_tracker_enabled = false` |
+| `world_state.py` | Phase A3 rolling in-RAM room memory (`/run/ai-robot/world_state.json`) and deterministic spatial awareness/recall answers | Cross-process flocked atomic JSON (20-entry ring, 600 s TTL, zero disk logs); deterministic answers for `what is around you`/`what blocked you`/`what did you see earlier`; grounded prompt for `did you see ...`; rollback via `[world_state] enabled = false` |
 | `camera_lease.py` | Fallback cross-process camera arbitration and JPEG frame parser | Single camera owner fallback (`rpicam-vid` yields to `rpicam-still`) when `[camera] hub_enabled = false` |
 | `android/` (`dev.shatrox.robot`) | Kotlin/Compose companion app | mDNS + `/24` hotspot discovery/auto-roaming, TLS-pinned pairing/QR scanner (64-bit safety code), Home/Drive/Assistant/Health/Settings, Hold/Step + Landscape FPV MJPEG, power dialogs, WCAG AA light/dark Tactile Amber themes |
 
@@ -543,29 +545,59 @@ flowchart LR
   is never logged or emitted in telemetry; the normal Q&A display shows the
   spoken reply. No `llm_request_started`/`llm_first_delta` events occur.
 
-## 10. Vision Navigation Flow
+## 10. Vision Navigation Flow (Two-Speed System 1 + System 2)
 
 Vision search (`VISION_SEARCH`: `find my ...`, `look for ...`) and come-here
 (`VISION_COME_HERE`: `come here`, `follow me`) run in an interruptible
-background worker implemented in `python/system_tools.py`. The worker registers
-a per-run cancel event, returns the chatbot to `wake_listening` immediately,
-and uses shared motion/capture helpers so async motor commands never overlap
-the next frame capture. Defaults: `nav_vision_resolution=224x168`,
-`nav_capture_timeout_ms=50`, `nav_jpeg_quality=75`,
-`nav_immediate_capture=true`, VLM `temperature=0.0`, `num_predict=8`.
+background worker implemented in `python/system_tools.py`, paired with System 1
+on-demand `YOLO11n` ONNX detection (`python/fast_vision.py`) and rolling in-RAM
+room memory (`python/world_state.py`, `/run/ai-robot/world_state.json`).
+
+- **System 1 (Fast ONNX, `[vision_nav] fast_tracker_enabled = true`):** runs
+  `/usr/share/yolo-models/yolo11n_320.onnx` via `onnxruntime` over `camera_hub`
+  `320x240` lores RGB24 frames (~22 Hz warm closed-loop, `< 70 C` /
+  `MemAvailable >= 400 MiB` budget guard, unloaded after every run for zero
+  idle RSS). `come here` uses continuous ROS REP-103 `drive_twist(linear,
+  angular = -Kp * x_err)` visual servoing with ultrasonic (`35 cm`) + box-height
+  (`0.85`) arrival stop; `find <COCO item>` runs a zero-blur 8-position
+  45-degree step-and-peek scan (3 sharp frames per position, 2-hit confirmation,
+  ~5 s full 360 deg, checking last-known `world_state` side first, stopping
+  facing the target on hit with a 10 ms hub photo overlay, and restoring
+  starting heading on miss). Cancellation is re-checked immediately after
+  inference before any motor command or overlay write.
+- **System 2 (VLM fallback / open-vocabulary):** open-vocabulary items not in
+  the 80 COCO classes (e.g. `keys`, `wallet`) or `[vision_nav]
+  fast_tracker_enabled = false` run the settled 45-degree scan / step approach
+  via `Qwen3.5-0.8B` (`nav_vision_resolution=224x168`, `temperature=0.0`,
+  `num_predict=8`).
+- **Rolling World-State Memory (`[world_state] enabled = true`):** flocked
+  atomic tmpfs ring (`/run/ai-robot/world_state.json`, 20 entries, 600 s TTL)
+  records scenes, throttled detections (`<= 1 Hz`), searches, and active-motion
+  obstacles. Spatial queries (`what is around you`, `what blocked you`,
+  `what did you see earlier`) answer deterministically using live ultrasonic +
+  1-frame fast scan + room memory; specific recall (`did you see ...`) wraps a
+  grounded physical-robot prompt for the LLM; normal chat stays token-neutral.
 
 ```mermaid
 flowchart TD
     CMD["VISION_SEARCH or VISION_COME_HERE"] --> REG["Register per-run cancel event; return to wake_listening"]
-    REG --> CAP["_capture_vision_frame<br/>rpicam-still immediate nav settings<br/>configurable resolution/quality"]
+    REG --> ROUTE{"fast_tracker_enabled &<br/>camera_hub & COCO/person?"}
+    ROUTE -->|"yes (System 1)"| S1["fast_vision.py YOLO11n ONNX<br/>camera_hub 320x240 lores RGB24"]
+    S1 --> S1C{"cancel_ev set<br/>post-inference?"}
+    S1C -->|yes| STOP["Stop motors; unload detector; return cancelled"]
+    S1C -->|no| S1ACT["come-here: continuous drive_twist servoing<br/>find COCO: 8-pos zero-blur step-and-peek + heading restore"]
+    S1ACT -->|"arrived / found"| S1DONE["Stop motors; overlay + world_state; unload"]
+    S1ACT -->|"obstacle blocked"| SAFE["Return obstacle blocked; unload"]
+    S1ACT -->|"budget / hub fallback"| CAP
+    ROUTE -->|"no / open-vocab (System 2)"| CAP["_capture_vision_frame<br/>camera_hub snapshot (fallback: rpicam-still)"]
     CAP -->|"2 failures"| CAMERR["Stop motors<br/>'Camera capture failed.'"]
     CAP --> VLM["_query_nav_vision_with_retry<br/>exact one-token prompt, max_tokens 8"]
     VLM -->|"2 failures"| LLMERR["Stop motors<br/>'Vision model is unavailable right now.'"]
     VLM --> DECIDE["Parse token and decide next action"]
-    DECIDE -->|"search found"| FOUND["Show overlay; return found result"]
+    DECIDE -->|"search found"| FOUND["Show overlay; record world_state; return found"]
     DECIDE -->|"search miss (steps 1-7)"| TURN["_run_vision_motion turn_right 45"]
     DECIDE -->|"search miss (step 8)"| NOTFOUND["_run_vision_motion turn_right 45<br/>restore heading; return not found"]
-    DECIDE -->|"come-here person visible"| APPROACH["_run_vision_motion turn (optional)<br/>+ move_forward 1.0-1.5 s"]
+    DECIDE -->|"come-here person visible"| APPROACH["_run_vision_motion turn + forward"]
     DECIDE -->|"come-here no person (<15)"| SCAN["_run_vision_motion turn toward<br/>last-seen side or right 45"]
     DECIDE -->|"come-here 15 attempts"| MAXATT["Stop motors; return could not reach"]
     DECIDE -->|"come-here close"| CLOSE["Stop motors; return 'I'm here!'"]
@@ -573,9 +605,10 @@ flowchart TD
     APPROACH --> WAIT
     SCAN --> WAIT
     WAIT -->|"stopped + settle"| CAP
-    WAIT -->|"cancel"| STOP["Stop motors; return cancelled; suppress stale TTS"]
-    WAIT -->|"timeout/error/blocked"| SAFE["Stop motors; return obstacle/motor error"]
-    FOUND --> MET["Telemetry: vision_navigation_started/completed/cancelled"]
+    WAIT -->|"cancel"| STOP
+    WAIT -->|"timeout/error/blocked"| SAFE
+    S1DONE --> MET["Telemetry: vision_navigation_started/completed/cancelled"]
+    FOUND --> MET
     NOTFOUND --> MET
     MAXATT --> MET
     CAMERR --> MET
@@ -667,10 +700,10 @@ flowchart TD
 | 14 | `MOTOR_EXPLORE` | "explore", "start exploring", "roam around", "wander around" | Direct `motor_explore()` | No |
 | 15 | `DISTANCE_QUERY` | "how far is the obstacle", "what's the distance", "check distance" | Direct `get_distance()` | No |
 | 16 | `WEB_SEARCH` (auto hints) | current/today weather/forecast, latest news, prices, scores | Direct `_handle_web_search` when `[web_search] auto_search = true` | Summary only |
-| 17 | `VISION_SEARCH` | "find my phone", "look for the red ball", "scan for my keys" | Direct background vision worker: settled 45-degree scan, exact-token VLM, cancel-safe stop, heading restore; interruptible with `stop`/K1 | No command parser |
-| 18 | `VISION_COME_HERE` | "come here", "come to me", "follow me" | Direct background vision worker: settled approach steps, last-seen-side search, obstacle/cancel safety; interruptible with `stop`/K1 | No command parser |
+| 17 | `VISION_SEARCH` | "find my phone", "look for the red ball", "scan for my keys" | Direct background vision worker: System 1 zero-blur 8-position `YOLO11n` step-and-peek (~5 s, smart side, heading restore) for COCO items or System 2 VLM for open-vocab/rollback; interruptible with `stop`/K1 | No command parser |
+| 18 | `VISION_COME_HERE` | "come here", "come to me", "follow me" | Direct background vision worker: System 1 continuous `drive_twist` visual servoing (~12 Hz, ultrasonic + box-height arrival stop) or System 2 VLM settled steps; interruptible with `stop`/K1 | No command parser |
 | 19 | `SYSTEM_DIAGNOSTICS` | "check your vitals", "check your devices", "what is your local IP", "run full diagnostic" | Direct read-only Pulse collectors/formatter | No |
-| none | `CHAT` | "tell me a joke", "how does memory work", general questions | Local LLM chat with recent history and no robot tools | Yes |
+| none | `CHAT` / `world_state` | "tell me a joke", "what is around you", "what did you see earlier", "what blocked you" | Deterministic live surroundings/obstacle/general recall when `[world_state] enabled = true`; grounded recall prompt for specific `"did you see ..."` queries; normal local LLM chat (no robot tools) otherwise | Only for chat / specific recall |
 
 **Precedence guarantees:** repeat echo is first so payload words (`stop
 moving`, `take a picture`, `shut down`, etc.) can never trigger actions;
@@ -739,7 +772,7 @@ internal VLM requests still emit normal `llm_*` events.
 
 | Concern | Owner | Tests |
 |---|---|---|
-| Chat router / Stage 1 categories / tools / vision navigation | `python/system_tools.py` | `tests/unit/test_system_tools.py`, `tests/unit/test_vision_navigation.py` |
+| Chat router / Stage 1 categories / tools / vision navigation | `python/system_tools.py`, `python/fast_vision.py`, `python/world_state.py` | `tests/unit/test_system_tools.py`, `tests/unit/test_vision_navigation.py`, `tests/unit/test_phase_a3_vision_memory.py` |
 | Pulse deterministic parser, collectors, formatter, full diagnostic | `python/system_diagnostics.py` | `tests/unit/test_system_diagnostics.py`, `tests/unit/test_voice_metrics.py` corpus invariant |
 | Phase 3 Brave client, secret loader, trigger parser, sanitizer, cache | `python/web_search.py` | `tests/unit/test_web_search.py`, `tests/unit/test_voice_metrics.py` |
 | Repeat-after-me parser, payload cleaner, config/CLI | `python/repeat_command.py` | `tests/unit/test_repeat_command.py` |

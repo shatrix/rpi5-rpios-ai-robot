@@ -40,6 +40,19 @@ try:
 except ImportError:
     repeat_command = None
 
+try:
+    import fast_vision
+except ImportError:
+    fast_vision = None
+
+try:
+    import world_state
+except ImportError:
+    world_state = None
+
+_FAST_DETECTOR_LOCK = threading.Lock()
+_FAST_DETECTOR_INSTANCE = None
+
 # Motor control socket path
 MOTOR_SOCKET = robot_ipc.MOTOR_SOCKET
 
@@ -1083,16 +1096,543 @@ def _speak_status(chatbot, text):
         subprocess.run(['speak', text], timeout=10)
 
 
+def _get_fast_vision_settings(chatbot):
+    cfg = getattr(chatbot, "config", None)
+    defaults = {
+        "enabled": False,
+        "model_path": fast_vision.DEFAULT_MODEL_PATH if fast_vision else "/usr/share/yolo-models/yolo11n_320.onnx",
+        "confidence_threshold": 0.35,
+        "target_fps": 12.0,
+        "max_linear": 0.55,
+        "max_angular": 0.65,
+        "kp_angular": 0.75,
+        "stop_distance_cm": 35.0,
+        "stop_box_height": 0.85,
+    }
+    if cfg is None or not hasattr(cfg, "getboolean"):
+        return defaults
+    try:
+        defaults["enabled"] = cfg.getboolean("vision_nav", "fast_tracker_enabled", fallback=False)
+        defaults["model_path"] = cfg.get("vision_nav", "model_path", fallback=defaults["model_path"]).strip()
+        defaults["confidence_threshold"] = max(0.15, min(0.9, cfg.getfloat("vision_nav", "confidence_threshold", fallback=0.35)))
+        defaults["target_fps"] = max(4.0, min(20.0, cfg.getfloat("vision_nav", "target_fps", fallback=12.0)))
+        defaults["max_linear"] = max(0.15, min(0.85, cfg.getfloat("vision_nav", "max_linear", fallback=0.55)))
+        defaults["max_angular"] = max(0.2, min(0.9, cfg.getfloat("vision_nav", "max_angular", fallback=0.65)))
+        defaults["kp_angular"] = max(0.2, min(1.5, cfg.getfloat("vision_nav", "kp_angular", fallback=0.75)))
+        defaults["stop_distance_cm"] = max(20.0, min(80.0, cfg.getfloat("vision_nav", "stop_distance_cm", fallback=35.0)))
+        defaults["stop_box_height"] = max(0.4, min(0.95, cfg.getfloat("vision_nav", "stop_box_height", fallback=0.85)))
+    except Exception:
+        pass
+    return defaults
+
+
+def _get_world_state_settings(chatbot):
+    cfg = getattr(chatbot, "config", None)
+    defaults = {"enabled": False, "max_entries": 20, "ttl_seconds": 600.0}
+    if cfg is None or not hasattr(cfg, "getboolean"):
+        return defaults
+    try:
+        defaults["enabled"] = cfg.getboolean("world_state", "enabled", fallback=False)
+        defaults["max_entries"] = max(5, min(100, cfg.getint("world_state", "max_entries", fallback=20)))
+        defaults["ttl_seconds"] = max(30.0, min(3600.0, cfg.getfloat("world_state", "ttl_seconds", fallback=600.0)))
+    except Exception:
+        pass
+    return defaults
+
+
+def _get_fast_detector(settings):
+    global _FAST_DETECTOR_INSTANCE
+    if fast_vision is None:
+        return None
+    with _FAST_DETECTOR_LOCK:
+        if (
+            _FAST_DETECTOR_INSTANCE is None
+            or _FAST_DETECTOR_INSTANCE.model_path != settings["model_path"]
+        ):
+            _FAST_DETECTOR_INSTANCE = fast_vision.FastDetector(
+                model_path=settings["model_path"],
+                conf_threshold=settings["confidence_threshold"],
+            )
+        else:
+            _FAST_DETECTOR_INSTANCE.conf_threshold = settings["confidence_threshold"]
+        return _FAST_DETECTOR_INSTANCE
+
+
+def _read_ultrasonic_pair_cm():
+    """Query dual ultrasonic distances from motor socket; returns (left_cm, right_cm)."""
+    try:
+        res = _send_motor_command({"action": "get_sensors"})
+        if not isinstance(res, dict) or res.get("status") != "ok":
+            return None, None
+        left = res.get("left_cm")
+        if left is None:
+            left = res.get("distance_left_cm")
+        right = res.get("right_cm")
+        if right is None:
+            right = res.get("distance_right_cm")
+        return left, right
+    except Exception:
+        return None, None
+
+
+def _read_min_ultrasonic_cm():
+    """Query dual ultrasonic distances from motor socket; returns min valid cm or None."""
+    left, right = _read_ultrasonic_pair_cm()
+    vals = [float(v) for v in (left, right) if isinstance(v, (int, float)) and 2.0 <= v < 400.0]
+    return min(vals) if vals else None
+
+
+def answer_world_state_query(question, chatbot):
+    """
+    Answer deterministic spatial awareness/recall queries using live sensors,
+    an optional single-frame System 1 YOLO11n scan (~80 ms, zero motor motion),
+    and rolling world_state.json memory. Returns (handled: bool, answer: str | None).
+    """
+    if world_state is None:
+        return False, None
+    ws_cfg = _get_world_state_settings(chatbot)
+    if not ws_cfg["enabled"]:
+        return False, None
+
+    kind = world_state.classify_spatial_query(question)
+    if kind == "surroundings":
+        left_cm, right_cm = _read_ultrasonic_pair_cm()
+        live_dets = None
+        fv_cfg = _get_fast_vision_settings(chatbot)
+        can_fast, detector = _can_use_fast_tracker(chatbot, fv_cfg)
+        if can_fast and detector is not None:
+            try:
+                rgb, meta = camera_hub.hub_capture_lores_rgb(timeout=2.0)
+                if rgb and meta:
+                    live_dets = detector.detect_rgb24(
+                        rgb,
+                        meta["width"],
+                        meta["height"],
+                        conf_threshold=fv_cfg["confidence_threshold"],
+                    )
+                    if live_dets:
+                        min_d = min(
+                            [float(v) for v in (left_cm, right_cm) if isinstance(v, (int, float)) and 2.0 <= v < 400.0],
+                            default=None,
+                        )
+                        world_state.record_detections(
+                            live_dets,
+                            approx_distance_cm=min_d,
+                            max_entries=ws_cfg["max_entries"],
+                            ttl_seconds=ws_cfg["ttl_seconds"],
+                        )
+            except Exception as exc:
+                chatbot.log(f"Live surroundings fast scan skipped: {exc}", "WARN")
+            finally:
+                detector.unload()
+        return True, world_state.answer_surroundings(
+            live_detections=live_dets,
+            left_cm=left_cm,
+            right_cm=right_cm,
+            ttl_seconds=ws_cfg["ttl_seconds"],
+        )
+
+    if kind == "obstacle":
+        left_cm, right_cm = _read_ultrasonic_pair_cm()
+        return True, world_state.answer_obstacle_recall(
+            left_cm=left_cm,
+            right_cm=right_cm,
+            ttl_seconds=ws_cfg["ttl_seconds"],
+        )
+
+    if kind == "recall_general":
+        return True, world_state.answer_general_recall(ttl_seconds=ws_cfg["ttl_seconds"])
+
+    return False, None
+
+
+def _can_use_fast_tracker(chatbot, settings):
+    if not settings.get("enabled"):
+        return False, None
+    if fast_vision is None or camera_hub is None:
+        return False, None
+    cfg = getattr(chatbot, "config", None)
+    hub_enabled = False
+    if cfg is not None and hasattr(cfg, "getboolean"):
+        try:
+            hub_enabled = cfg.getboolean("camera", "hub_enabled", fallback=False)
+        except Exception:
+            hub_enabled = False
+    if not hub_enabled or not camera_hub.hub_available(timeout=0.4):
+        return False, None
+    detector = _get_fast_detector(settings)
+    if detector is None or not detector.is_available():
+        return False, None
+    ok_res, reason = fast_vision.check_resource_budget()
+    if not ok_res:
+        chatbot.log(f"Fast vision skipped ({reason}); falling back to VLM", "WARN")
+        return False, None
+    return True, detector
+
+
+def _is_obstacle_blocked_response(res):
+    if not isinstance(res, dict):
+        return False
+    status = str(res.get("status") or "").lower()
+    msg = str(res.get("message") or "").lower()
+    return status == "blocked" or "obstacle" in msg
+
+
+def _preferred_search_turn_action(target_object, coco_label, ws_cfg):
+    """Turn left first if world_state recently spotted the target on the left; else right."""
+    if not ws_cfg.get("enabled") or world_state is None:
+        return "turn_right"
+    try:
+        state = world_state.load_world_state(ttl_seconds=ws_cfg["ttl_seconds"])
+        wanted = {str(target_object or "").strip().lower(), str(coco_label or "").strip().lower()}
+        wanted.discard("")
+        for item in reversed(state.get("entries") or []):
+            label = str(item.get("label") or "").strip().lower()
+            if label in wanted:
+                return "turn_left" if item.get("side") == "left" else "turn_right"
+    except Exception:
+        pass
+    return "turn_right"
+
+
+def _fast_vision_search_object(target_object, coco_label, chatbot, cancel_ev, settings, ws_cfg, detector):
+    """System 1 zero-blur step-and-peek YOLO11n search (~5 s full 360 deg vs ~24 s VLM).
+
+    Scans 8 settled 45-degree positions (3 sharp frames per position, 2-hit confirmation)
+    so small objects like phones/cups have zero motion blur, checks last-known side
+    from world_state first, stops facing the target on hit, and restores starting
+    heading on miss.
+    """
+    turn_action = _preferred_search_turn_action(target_object, coco_label, ws_cfg)
+    chatbot.log(
+        f"Fast vision search (System 1) started for '{target_object}' -> COCO '{coco_label}' "
+        f"(direction={turn_action})"
+    )
+    if cancel_ev.is_set():
+        _stop_navigation_motors()
+        return "Search cancelled."
+    _speak_status(chatbot, f"Searching for {target_object}")
+
+    SEARCH_POSITIONS = 8
+    TURN_ANGLE = 45
+    TURN_SPEED = 100
+    PEEK_FRAMES = 3
+    CONFIRM_HITS = 2
+    SETTLE_S = 0.12
+
+    last_ws_write = 0.0
+    frames_checked = 0
+    motor_blocked = False
+
+    try:
+        for position in range(SEARCH_POSITIONS):
+            if cancel_ev.is_set():
+                return "Search cancelled."
+
+            ok_res, reason = fast_vision.check_resource_budget()
+            if not ok_res:
+                chatbot.log(f"Fast vision budget guard triggered: {reason}", "WARN")
+                return None  # caller falls back to VLM
+
+            hits = 0
+            best_det = None
+            for _ in range(PEEK_FRAMES):
+                if cancel_ev.is_set():
+                    return "Search cancelled."
+                rgb, meta = camera_hub.hub_capture_lores_rgb(timeout=1.5, cancel_event=cancel_ev)
+                if cancel_ev.is_set():
+                    return "Search cancelled."
+                if not rgb:
+                    chatbot.log(f"Fast search hub grab failed: {meta}", "WARN")
+                    return None
+
+                detections = detector.detect_rgb24(
+                    rgb,
+                    meta["width"],
+                    meta["height"],
+                    conf_threshold=settings["confidence_threshold"],
+                )
+                # Re-check cancellation immediately after inference (~45-80 ms)
+                if cancel_ev.is_set():
+                    return "Search cancelled."
+
+                frames_checked += 1
+                now_post = time.monotonic()
+                if (
+                    ws_cfg["enabled"]
+                    and world_state is not None
+                    and detections
+                    and (now_post - last_ws_write) >= 1.0
+                ):
+                    last_ws_write = now_post
+                    world_state.record_detections(
+                        detections,
+                        max_entries=ws_cfg["max_entries"],
+                        ttl_seconds=ws_cfg["ttl_seconds"],
+                    )
+
+                match = fast_vision.select_primary_target(detections, coco_label)
+                if match is not None:
+                    hits += 1
+                    if best_det is None or match.confidence > best_det.confidence:
+                        best_det = match
+                    if hits >= CONFIRM_HITS:
+                        if cancel_ev.is_set():
+                            return "Search cancelled."
+                        _stop_navigation_motors()
+                        ts = time.strftime("%Y%m%d_%H%M%S")
+                        snap_path = os.path.join(_CAMERA_DIR, f"search_{ts}.jpg")
+                        snap_ok, _ = camera_hub.hub_capture_to_file(
+                            snap_path, width=336, height=252, quality=80, timeout=2.0, cancel_event=cancel_ev
+                        )
+                        if cancel_ev.is_set():
+                            if os.path.exists(snap_path):
+                                try:
+                                    os.remove(snap_path)
+                                except OSError:
+                                    pass
+                            return "Search cancelled."
+                        if snap_ok:
+                            _show_photo_overlay(snap_path, chatbot)
+                        if ws_cfg["enabled"] and world_state is not None:
+                            world_state.record_entry(
+                                kind="search",
+                                label=target_object,
+                                side=best_det.side,
+                                confidence=best_det.confidence,
+                                summary=f"Found {target_object} {best_det.location_phrase}",
+                                max_entries=ws_cfg["max_entries"],
+                                ttl_seconds=ws_cfg["ttl_seconds"],
+                            )
+                        result = f"Found it! The {target_object} is {best_det.location_phrase}."
+                        chatbot.log(
+                            f"{result} (fast_vision pos={position + 1}/{SEARCH_POSITIONS}, "
+                            f"conf={best_det.confidence:.2f}, frames={frames_checked})"
+                        )
+                        return result
+
+            if cancel_ev.is_set():
+                return "Search cancelled."
+
+            if position < SEARCH_POSITIONS - 1:
+                turn_result = _run_vision_motion(
+                    {"action": turn_action, "speed": TURN_SPEED, "angle": TURN_ANGLE},
+                    cancel_ev,
+                )
+                if turn_result["status"] == "cancelled":
+                    return "Search cancelled."
+                if turn_result["status"] == "blocked":
+                    motor_blocked = True
+                    return "I stopped searching because an obstacle is in the way."
+                if turn_result["status"] in ("error", "timeout"):
+                    chatbot.log(f"Motor error during fast search: {turn_result}", "ERROR")
+                    return "I cannot turn to keep searching because the motor controller is unavailable."
+                if cancel_ev.wait(SETTLE_S):
+                    return "Search cancelled."
+
+        # Final 45-degree turn completes the 360-degree circle and restores starting heading
+        if cancel_ev.is_set():
+            return "Search cancelled."
+        restore_result = _run_vision_motion(
+            {"action": turn_action, "speed": TURN_SPEED, "angle": TURN_ANGLE},
+            cancel_ev,
+        )
+        if restore_result["status"] == "cancelled":
+            return "Search cancelled."
+        if restore_result["status"] in ("error", "timeout"):
+            chatbot.log("Failed to restore heading after fast vision search", "WARN")
+
+        result = f"I couldn't find the {target_object} nearby. It might not be visible from here."
+        chatbot.log(f"{result} (fast_vision frames={frames_checked})")
+        return result
+    finally:
+        if not motor_blocked:
+            _stop_navigation_motors()
+        detector.unload()
+
+
+def _fast_vision_come_here(chatbot, cancel_ev, settings, ws_cfg, detector):
+    """System 1 real-time YOLO11n visual servoing (10-15 Hz continuous Twist)."""
+    chatbot.log("Fast vision come-here (System 1) started")
+    if cancel_ev.is_set():
+        _stop_navigation_motors()
+        return "Coming to you cancelled."
+    _speak_status(chatbot, "Looking for you")
+
+    frame_period = 1.0 / settings["target_fps"]
+    max_duration_s = 25.0
+    max_lost_s = 7.0
+    flicker_grace_s = 0.6
+    search_angular = min(0.45, settings["max_angular"])
+
+    t_start = time.monotonic()
+    last_seen_ts = None
+    last_seen_side = "right"
+    last_dist_ts = 0.0
+    last_ws_write = 0.0
+    min_dist_cm = None
+    last_budget_check = t_start
+    frames_run = 0
+    motor_blocked = False
+
+    try:
+        while True:
+            loop_t0 = time.monotonic()
+            if cancel_ev.is_set():
+                return "Coming to you cancelled."
+            if (loop_t0 - t_start) >= max_duration_s:
+                chatbot.log(f"Fast come-here max duration reached (frames={frames_run})")
+                return "I stopped here. Let me know if you want me to come closer."
+
+            if loop_t0 - last_budget_check >= 3.0:
+                last_budget_check = loop_t0
+                ok_res, reason = fast_vision.check_resource_budget()
+                if not ok_res:
+                    chatbot.log(f"Fast come-here budget guard: {reason}", "WARN")
+                    return None  # caller falls back to VLM
+
+            if (loop_t0 - last_dist_ts) >= 0.25:
+                last_dist_ts = loop_t0
+                min_dist_cm = _read_min_ultrasonic_cm()
+
+            rgb, meta = camera_hub.hub_capture_lores_rgb(timeout=1.5, cancel_event=cancel_ev)
+            if cancel_ev.is_set():
+                return "Coming to you cancelled."
+            if not rgb:
+                chatbot.log(f"Fast come-here hub grab failed: {meta}", "WARN")
+                return None
+
+            detections = detector.detect_rgb24(
+                rgb,
+                meta["width"],
+                meta["height"],
+                conf_threshold=settings["confidence_threshold"],
+            )
+            # Re-check cancellation immediately after inference (~45-80 ms)
+            # so stop/K1 never lets another drive_twist command slip out.
+            if cancel_ev.is_set():
+                return "Coming to you cancelled."
+
+            frames_run += 1
+            person = fast_vision.select_primary_target(detections, "person")
+
+            now_post = time.monotonic()
+            if (
+                ws_cfg["enabled"]
+                and world_state is not None
+                and detections
+                and (now_post - last_ws_write) >= 1.0
+            ):
+                last_ws_write = now_post
+                world_state.record_detections(
+                    detections,
+                    approx_distance_cm=min_dist_cm,
+                    max_entries=ws_cfg["max_entries"],
+                    ttl_seconds=ws_cfg["ttl_seconds"],
+                )
+
+            if person is not None:
+                last_seen_ts = loop_t0
+                if person.side in ("left", "right"):
+                    last_seen_side = person.side
+
+                linear, angular, arrived = fast_vision.compute_approach_twist(
+                    person,
+                    min_distance_cm=min_dist_cm,
+                    kp_angular=settings["kp_angular"],
+                    max_linear=settings["max_linear"],
+                    max_angular=settings["max_angular"],
+                    stop_distance_cm=settings["stop_distance_cm"],
+                    stop_box_height=settings["stop_box_height"],
+                )
+                if arrived:
+                    _stop_navigation_motors()
+                    if ws_cfg["enabled"] and world_state is not None:
+                        world_state.record_detections(
+                            [person],
+                            approx_distance_cm=min_dist_cm,
+                            max_entries=ws_cfg["max_entries"],
+                            ttl_seconds=ws_cfg["ttl_seconds"],
+                        )
+                    elapsed = max(0.001, time.monotonic() - t_start)
+                    chatbot.log(
+                        f"Fast come-here arrived (frames={frames_run}, rate={frames_run / elapsed:.1f}Hz, "
+                        f"box_h={person.height:.2f}, dist={min_dist_cm})"
+                    )
+                    return "I'm here!"
+
+                if cancel_ev.is_set():
+                    return "Coming to you cancelled."
+                res = _send_motor_command({
+                    "action": "drive_twist",
+                    "linear": linear,
+                    "angular": angular,
+                    "ttl": 0.45,
+                })
+                if not isinstance(res, dict) or res.get("status") != "ok":
+                    if _is_obstacle_blocked_response(res):
+                        motor_blocked = True
+                        chatbot.log(f"Fast come-here blocked by obstacle: {res}", "WARN")
+                        return "I stopped because an obstacle is in the way."
+                    chatbot.log(f"Motor error during fast come-here: {res}", "ERROR")
+                    return "I cannot move right now because the motor controller is unavailable."
+            else:
+                lost_for = (loop_t0 - last_seen_ts) if last_seen_ts is not None else (loop_t0 - t_start)
+                if lost_for >= max_lost_s:
+                    chatbot.log(f"Fast come-here: person not found after {lost_for:.1f}s")
+                    return "I couldn't find you. Please call me again when you're in view."
+                if cancel_ev.is_set():
+                    return "Coming to you cancelled."
+                if last_seen_ts is not None and lost_for < flicker_grace_s:
+                    _send_motor_command({"action": "drive_twist", "linear": 0.0, "angular": 0.0, "ttl": 0.3})
+                else:
+                    # Positive angular turns left (CCW); negative turns right (CW)
+                    turn_dir = search_angular if last_seen_side == "left" else -search_angular
+                    res = _send_motor_command({
+                        "action": "drive_twist",
+                        "linear": 0.0,
+                        "angular": turn_dir,
+                        "ttl": 0.45,
+                    })
+                    if not isinstance(res, dict) or res.get("status") != "ok":
+                        if _is_obstacle_blocked_response(res):
+                            motor_blocked = True
+                            chatbot.log(f"Fast come-here search blocked by obstacle: {res}", "WARN")
+                            return "I stopped because an obstacle is in the way."
+                        chatbot.log(f"Motor error during fast come-here search: {res}", "ERROR")
+                        return "I cannot move right now because the motor controller is unavailable."
+
+            remaining = frame_period - (time.monotonic() - loop_t0)
+            if remaining > 0.005 and cancel_ev.wait(remaining):
+                return "Coming to you cancelled."
+    finally:
+        if not motor_blocked:
+            _stop_navigation_motors()
+        detector.unload()
+
+
 def vision_search_object(question, chatbot, cancel_event=None):
     """
-    Search for an object by rotating 360 degrees and querying the vision model.
-    Waits for each turn to settle before capturing and stops on cancellation.
+    Search for an object using System 1 fast YOLO11n sweep (for COCO classes when
+    enabled) or System 2 VLM 360-degree search (open-vocabulary / fallback).
     """
     cancel_ev = _register_vision_cancel_event(cancel_event)
 
     target_object = _extract_object_from_command(question)
     if not target_object:
         return "I'm not sure what you want me to find. Please say 'find my' followed by the object name."
+
+    ws_cfg = _get_world_state_settings(chatbot)
+    fv_cfg = _get_fast_vision_settings(chatbot)
+    coco_label = fast_vision.resolve_coco_label(target_object) if fast_vision is not None else None
+    if coco_label is not None:
+        can_fast, detector = _can_use_fast_tracker(chatbot, fv_cfg)
+        if can_fast and detector is not None:
+            fast_result = _fast_vision_search_object(
+                target_object, coco_label, chatbot, cancel_ev, fv_cfg, ws_cfg, detector
+            )
+            if fast_result is not None:
+                return fast_result
 
     camera_cmd = _detect_camera_cmd()
     if not camera_cmd:
@@ -1155,6 +1695,16 @@ def vision_search_object(question, chatbot, cancel_event=None):
             found, location = _parse_search_response(answer)
             if found:
                 _show_photo_overlay(image_path, chatbot)
+                if ws_cfg["enabled"] and world_state is not None:
+                    found_side = "left" if "left" in location else ("right" if "right" in location else "center")
+                    world_state.record_entry(
+                        kind="search",
+                        label=target_object,
+                        side=found_side,
+                        summary=f"Found {target_object} {location}",
+                        max_entries=ws_cfg["max_entries"],
+                        ttl_seconds=ws_cfg["ttl_seconds"],
+                    )
                 result = f"Found it! The {target_object} is {location}."
                 chatbot.log(result)
                 return result
@@ -1211,10 +1761,19 @@ def vision_search_object(question, chatbot, cancel_event=None):
 
 def vision_come_here(chatbot, cancel_event=None):
     """
-    Approach a visible person using camera frames + vision model + settled motor steps.
+    Approach a visible person using System 1 real-time YOLO11n visual servoing
+    (when enabled & available) or System 2 VLM settled motor steps.
     Interruptible via vision_stop() / motor_stop() or the passed cancel_event.
     """
     cancel_ev = _register_vision_cancel_event(cancel_event)
+
+    ws_cfg = _get_world_state_settings(chatbot)
+    fv_cfg = _get_fast_vision_settings(chatbot)
+    can_fast, detector = _can_use_fast_tracker(chatbot, fv_cfg)
+    if can_fast and detector is not None:
+        fast_result = _fast_vision_come_here(chatbot, cancel_ev, fv_cfg, ws_cfg, detector)
+        if fast_result is not None:
+            return fast_result
 
     camera_cmd = _detect_camera_cmd()
     if not camera_cmd:

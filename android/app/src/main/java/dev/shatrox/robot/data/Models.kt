@@ -136,6 +136,7 @@ data class RobotCapabilities(
     @SerialName("sse_events") val sseEvents: Boolean = false,
     @SerialName("hold_drive") val holdDrive: Boolean = false,
     @SerialName("twist_drive") val twistDrive: Boolean = false,
+    @SerialName("camera_hub") val cameraHub: Boolean = false,
 )
 
 @Serializable
@@ -151,6 +152,7 @@ data class RobotInfo(
     val model: String = "",
     @SerialName("wake_word_enabled") val wakeWordEnabled: Boolean = false,
     @SerialName("camera_enabled") val cameraEnabled: Boolean = false,
+    @SerialName("camera_hub_enabled") val cameraHubEnabled: Boolean = false,
     val features: Map<String, Boolean> = emptyMap(),
     val capabilities: RobotCapabilities = RobotCapabilities(),
 )

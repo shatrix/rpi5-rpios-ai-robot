@@ -331,6 +331,7 @@ All runtime IPC lives under `/run/ai-robot` (`0755 root:root`, created by `/etc/
 | `/run/ai-robot/recordings/` | Temporary WAV recordings (`0750`) |
 | `/run/ai-robot/pairing.json`, `pairing-qr.png` | Android pairing overlay state and QR code (`0600` while pairing) |
 | `/run/ai-robot/camera-hub.sock` | Persistent Picamera2 camera hub socket (`0660`: concurrent FPV stream, VLM/nav stills, lores RGB) |
+| `/run/ai-robot/world_state.json` | Rolling in-RAM spatial/episodic memory (recent detections, camera scenes, searches, obstacles; TTL 10 min) |
 | `/run/ai-robot/camera.*` lock/request files | Fallback cross-process camera arbitration when `[camera] hub_enabled = false` |
 | `/run/ai-robot/qa-display.txt`, `display.log`, `touch-trigger`, `photo-trigger`, `latest-photo.jpg`, `volume-status` | Legacy/QML file-polled state and triggers |
 
@@ -385,8 +386,9 @@ Logs use `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/run/ai-robot/d
 | Pulse diagnostics | `SYSTEM_DIAGNOSTICS` | Stage 1 direct deterministic, read-only | "check your vitals", "do you have internet connection", "what is your local IP address", "what's the current used storage", "check your connected devices", "run full diagnostic" |
 | Web search | `WEB_SEARCH` | Stage 1 direct Brave query + local summary (feature-flagged) | "search the web for Raspberry Pi 5 price", "look up the latest Raspberry Pi news", "what's the current weather", "what is the weather tomorrow" |
 | Web source follow-up | `WEB_SEARCH` | Stage 1 direct local memory, no API call | "where did you find that", "what was your source", "where is that from" |
-| Vision search | `VISION_SEARCH` | Stage 1 direct background worker: settled 45-degree scan, exact-token VLM, cancel-safe stop, heading restore | "find my phone", "look for the red ball", "scan for my keys", "where is the cat in this room" |
-| Come here / follow | `VISION_COME_HERE` | Stage 1 direct background worker: settled approach steps, last-seen-side search, obstacle/cancel safety | "come here", "come to me", "follow me" |
+| Vision search | `VISION_SEARCH` | Stage 1 direct background worker: System 1 zero-blur 8-position `YOLO11n` step-and-peek (~5 s, smart last-known side, heading restore) or System 2 VLM for open-vocab/rollback | "find my phone", "look for the red ball", "scan for my keys", "where is the cat in this room" |
+| Come here / follow | `VISION_COME_HERE` | Stage 1 direct background worker: System 1 ~12 Hz `drive_twist` visual servoing (ultrasonic + box-height stop) or System 2 VLM fallback | "come here", "come to me", "follow me" |
+| Spatial awareness / recall | `CHAT` / `world_state` | Deterministic live ultrasonic + 1-frame `YOLO11n` scan (`what is around you`) / room memory (`what did you see earlier`, `what blocked you`) / grounded LLM recall (`did you see ...`) | "what is around you?", "what did you see earlier?", "what blocked you?", "did you see my cup?" |
 | System shutdown | `SHUTDOWN_COMMAND` | Two-turn spoken confirmation ("Are you sure you want to shut down?" -> "yes" runs `shutdown_system()`; "no"/timeout cancels) | "shutdown system", "shut down", "power off", "turn off the robot" |
 | Regular chat | `CHAT` (no category) | Local LLM chat without robot tools | "tell me a joke", "how does memory work?", "what is the capital of Egypt?" |
 
@@ -542,22 +544,29 @@ Key runtime defaults:
 
 - `[llm] think = false`, `keep_alive = -1`, `num_ctx = 2048`, `max_tokens = 60`
 - `[camera] vision_resolution = 336x252`, `nav_vision_resolution = 224x168`, `nav_capture_timeout_ms = 50`, `nav_jpeg_quality = 75`, `nav_immediate_capture = true`, `hub_enabled = true`, `hub_idle_timeout = 15`, `hub_fps = 10`
+- `[vision_nav] fast_tracker_enabled = true`, `model_path = /usr/share/yolo-models/yolo11n_320.onnx`, `target_fps = 12`; `[world_state] enabled = true`, `max_entries = 20`, `ttl_seconds = 600`
 - `[wake_word] model_path = /usr/share/openwakeword-models/hey_jarvis_v0.1.onnx`, `threshold = 0.5`, `audio_auto_gain = 0`, `audio_noise_suppression = 0`
 - Wake threshold 0.5 replaces old 0.3 default (old 0.3 produced false wake triggers in noisy baseline; 0 false wakes in the 60-min noisy-household soak); setup step 08 migrates legacy `0.3`/`15`/`2` values to these verified defaults.
 - Setup step 08 performs a one-time migration of legacy pre-vision-nav `280x210` configs to `224x168` and preserves explicit rollbacks (`280x210`, `350`, `93`, `false`) and custom values across reruns.
 
-### Vision Navigation (Search / Come-Here)
+### Vision Navigation (Search / Come-Here) and Rolling World Memory
 
-Configured under `[camera]`; `VISION_SEARCH` (`find my ...`, `look for ...`) and `VISION_COME_HERE` (`come here`, `follow me`) are Stage 1 direct background workers with cancel-safe settled motion and no LLM command parser.
+Configured under `[vision_nav]`, `[world_state]`, and `[camera]`; `VISION_SEARCH` (`find my ...`, `look for ...`) and `VISION_COME_HERE` (`come here`, `follow me`) run as Stage 1 direct background workers with no LLM command parser:
 
-| Key | Default | Description |
-|-----|---------|-------------|
-| `nav_vision_resolution` | `224x168` | Frame size sent to the nav VLM; smaller is faster (e.g. `160x120`) while larger preserves detail (`280x210` legacy baseline) |
-| `nav_capture_timeout_ms` | `50` | `rpicam-still -t` delay for nav frames (ms, clamped 1-2000) |
-| `nav_jpeg_quality` | `75` | Nav JPEG quality (clamped 10-100) |
-| `nav_immediate_capture` | `true` | Pass `--immediate` to skip the preview phase (~300 ms faster); `false` restores delayed capture |
+| Section / Key | Default | Description |
+|---------------|---------|-------------|
+| `[vision_nav] fast_tracker_enabled` | `true` | Enable System 1 on-demand `YOLO11n` ONNX detector (`onnxruntime`, unloaded after run); `false` rolls back to System 2 VLM-only navigation |
+| `[vision_nav] model_path` | `/usr/share/yolo-models/yolo11n_320.onnx` | SHA-256-verified `YOLO11n` `320x320` ONNX model downloaded by step 09 |
+| `[vision_nav] target_fps` / `confidence_threshold` | `12` / `0.35` | System 1 visual-servoing rate target and COCO detection threshold |
+| `[vision_nav] max_linear` / `max_angular` / `kp_angular` | `0.55` / `0.65` / `0.75` | Continuous `drive_twist` limits and proportional yaw gain (`angular = -Kp * x_err`) |
+| `[vision_nav] stop_distance_cm` / `stop_box_height` | `35` / `0.85` | Ultrasonic distance and frame-height arrival thresholds for `come here` |
+| `[world_state] enabled` / `max_entries` / `ttl_seconds` | `true` / `20` / `600` | Rolling in-RAM room memory (`/run/ai-robot/world_state.json`, never logged to disk); `false` disables recording and recall |
+| `[camera] nav_vision_resolution` | `224x168` | System 2 VLM nav frame size (`280x210` legacy baseline) |
+| `[camera] nav_capture_timeout_ms` / `nav_jpeg_quality` / `nav_immediate_capture` | `50` / `75` / `true` | Fallback `rpicam-still` nav capture tuning when `hub_enabled = false` |
 
-Every nav motion step waits for `motion.json` to reach `stopped` before the next capture and sends motor stop on cancel/timeout/error. Camera/VLM failures retry once then abort with a clear error instead of reporting "couldn't find". Nav VLM requests use `temperature=0.0`, `num_predict=8`, and exact one-token prompts. Bench on the Pi with `python3 tools/vision-nav-bench.py --capture-res 224x168 --immediate --capture-timeout-ms 50 --quality 75 --max-tokens 8`. See [docs/results/VISION_NAVIGATION_RESULTS.md](docs/results/VISION_NAVIGATION_RESULTS.md) for measured Pi latency/accuracy tradeoffs and [docs/VOICE_ARCHITECTURE.md](docs/VOICE_ARCHITECTURE.md) section 10 for the flow chart.
+- **Two-speed perception:** `come here` uses System 1 continuous `drive_twist` visual servoing over `camera_hub` `320x240` lores frames (~22 Hz warm detector loop on Pi 5, gated by `< 70 C` and `MemAvailable >= 400 MiB`); `find <COCO item>` runs a zero-blur 8-position 45-degree step-and-peek scan (3 sharp frames per position, 2-hit confirmation, ~5 s full 360 deg, checking last-known `world_state` side first, stopping facing the target on hit, restoring heading on miss). Open-vocabulary items (e.g. `find my keys`) or `fast_tracker_enabled = false` escalate/fall back cleanly to System 2 `Qwen3.5-0.8B` VLM (`temperature=0.0`, `num_predict=8`).
+- **Spatial awareness & recall:** `"what is around you"` combines a live 1-frame System 1 scan with live dual ultrasonic sensors deterministically; `"what blocked you"` and `"what did you see earlier"` answer deterministically from `/run/ai-robot/world_state.json`; specific `"did you see ..."` questions use a strictly grounded physical-robot prompt; normal chat stays token-neutral.
+- See [docs/results/VISION_NAVIGATION_RESULTS.md](docs/results/VISION_NAVIGATION_RESULTS.md) and [docs/VOICE_ARCHITECTURE.md](docs/VOICE_ARCHITECTURE.md) section 10 for diagrams and benchmarks.
 
 ### Stop Controls While Moving
 
@@ -935,7 +944,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 
 | Path | Contents |
 |------|----------|
-| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `web_search.py`, `repeat_command.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`, `robot_api.py`, `camera_hub.py`, `camera_lease.py` |
+| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `web_search.py`, `repeat_command.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`, `robot_api.py`, `camera_hub.py`, `camera_lease.py`, `fast_vision.py`, `world_state.py` |
 | `android/` | Native Android companion app (Kotlin, Jetpack Compose, Material 3, TLS pinning, QR pairing, MJPEG live view, diagnostics, power, light/dark brand themes, Gradle wrapper, unit/instrumented tests) |
 | `qml/` | Tactile Amber robot face (including pairing overlay) and display/touch/volume helpers |
 | `services/` | systemd units (`llama-server`, `ai-chatbot`, `shatrox-camera`, `shatrox-api`, display/buttons/motor/monitors/sound), Ollama override drop-in |

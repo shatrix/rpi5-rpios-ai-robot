@@ -21,6 +21,7 @@ RUNTIME_DIR = os.environ.get("SHATROX_RUNTIME_DIR", "/run/ai-robot")
 CHATBOT_SOCKET = os.path.join(RUNTIME_DIR, "ai-chatbot.sock")
 MOTOR_SOCKET = os.path.join(RUNTIME_DIR, "shatrox-motor-control.sock")
 CAMERA_HUB_SOCKET = os.path.join(RUNTIME_DIR, "camera-hub.sock")
+WORLD_STATE_FILE = os.path.join(RUNTIME_DIR, "world_state.json")
 STATE_FILE = os.path.join(RUNTIME_DIR, "state.json")
 MOTION_FILE = os.path.join(RUNTIME_DIR, "motion.json")
 QA_DISPLAY_FILE = os.path.join(RUNTIME_DIR, "qa-display.txt")
@@ -106,6 +107,19 @@ def _atomic_write_json_unlocked(path, payload, mode=0o644):
         except OSError:
             pass
         raise
+
+
+def write_json_atomic(path, payload, mode=0o644):
+    """Cross-process flocked atomic JSON write for runtime IPC files."""
+    parent = os.path.dirname(path) or "."
+    os.makedirs(parent, mode=0o755, exist_ok=True)
+    lock_path = f"{path}.lock"
+    with open(lock_path, "a+", encoding="utf-8") as lock_handle:
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+        try:
+            _atomic_write_json_unlocked(path, payload, mode=mode)
+        finally:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
 
 def read_display_state(state_file=None):
