@@ -207,7 +207,7 @@ flowchart LR
     API -->|"chatbot socket + text/announce/power"| BOT
     API -->|"motor socket"| MOTOR
     API -->|"Pulse collectors"| PULSE
-    API -->|"camera lease + rpicam-vid"| CAM
+    API -->|"camera-hub.sock (fallback: lease)"| CAM
     API -->|"pairing overlay"| FACE
     BOT --> ASR
     BOT -->|"chat / scoped tools"| LLM
@@ -314,6 +314,7 @@ robustness remains planned in [docs/plans/VOICE_ROADMAP.md](docs/plans/VOICE_ROA
 | `shatrox-volume-monitor.service` | ALSA speaker volume watcher for the QML volume badge |
 | `shatrox-motor-control.service` | PCA9685 drive, 10 Hz dual-ultrasonic monitoring, avoidance, explore mode, motor socket |
 | `startup-sound.service` | Oneshot boot greeting and initial speaker volume |
+| `shatrox-camera.service` | Persistent Picamera2 dual-stream camera hub (`640x480` main + `320x240` lores RGB, `/run/ai-robot/camera-hub.sock`, idle auto-sleep) |
 | `shatrox-api.service` | HTTPS remote API + mDNS discovery, TLS pairing/token revocation, SSE live updates, diagnostics proxy, MJPEG teleop stream, confirmed power actions |
 
 ### Runtime IPC and Paths
@@ -329,7 +330,8 @@ All runtime IPC lives under `/run/ai-robot` (`0755 root:root`, created by `/etc/
 | `/run/ai-robot/camera/` | Captured camera frames (`0755`) |
 | `/run/ai-robot/recordings/` | Temporary WAV recordings (`0750`) |
 | `/run/ai-robot/pairing.json`, `pairing-qr.png` | Android pairing overlay state and QR code (`0600` while pairing) |
-| `/run/ai-robot/camera.*` lock/request files | Cross-process camera arbitration between live stream and still captures |
+| `/run/ai-robot/camera-hub.sock` | Persistent Picamera2 camera hub socket (`0660`: concurrent FPV stream, VLM/nav stills, lores RGB) |
+| `/run/ai-robot/camera.*` lock/request files | Fallback cross-process camera arbitration when `[camera] hub_enabled = false` |
 | `/run/ai-robot/qa-display.txt`, `display.log`, `touch-trigger`, `photo-trigger`, `latest-photo.jpg`, `volume-status` | Legacy/QML file-polled state and triggers |
 
 Remote API secrets live outside `/run/ai-robot`: `/etc/ai-chatbot/api-tls/` (`cert.pem`, `key.pem`, `server_id`), `/etc/ai-chatbot/api.token` (bootstrap token), and `/etc/ai-chatbot/api_tokens.json` (hashed per-device paired phone tokens), all `0600 root:root` or `0700 root:root` directory.
@@ -539,7 +541,7 @@ Restart `ai-chatbot` after changing backend settings. Network Ollama mode falls 
 Key runtime defaults:
 
 - `[llm] think = false`, `keep_alive = -1`, `num_ctx = 2048`, `max_tokens = 60`
-- `[camera] vision_resolution = 336x252`, `nav_vision_resolution = 224x168`, `nav_capture_timeout_ms = 50`, `nav_jpeg_quality = 75`, `nav_immediate_capture = true`
+- `[camera] vision_resolution = 336x252`, `nav_vision_resolution = 224x168`, `nav_capture_timeout_ms = 50`, `nav_jpeg_quality = 75`, `nav_immediate_capture = true`, `hub_enabled = true`, `hub_idle_timeout = 15`, `hub_fps = 10`
 - `[wake_word] model_path = /usr/share/openwakeword-models/hey_jarvis_v0.1.onnx`, `threshold = 0.5`, `audio_auto_gain = 0`, `audio_noise_suppression = 0`
 - Wake threshold 0.5 replaces old 0.3 default (old 0.3 produced false wake triggers in noisy baseline; 0 false wakes in the 60-min noisy-household soak); setup step 08 migrates legacy `0.3`/`15`/`2` values to these verified defaults.
 - Setup step 08 performs a one-time migration of legacy pre-vision-nav `280x210` configs to `224x168` and preserves explicit rollbacks (`280x210`, `350`, `93`, `false`) and custom values across reruns.
@@ -933,10 +935,10 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 
 | Path | Contents |
 |------|----------|
-| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `web_search.py`, `repeat_command.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`, `robot_api.py`, `camera_lease.py` |
+| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `web_search.py`, `repeat_command.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`, `robot_api.py`, `camera_hub.py`, `camera_lease.py` |
 | `android/` | Native Android companion app (Kotlin, Jetpack Compose, Material 3, TLS pinning, QR pairing, MJPEG live view, diagnostics, power, light/dark brand themes, Gradle wrapper, unit/instrumented tests) |
 | `qml/` | Tactile Amber robot face (including pairing overlay) and display/touch/volume helpers |
-| `services/` | systemd units (`llama-server`, `ai-chatbot`, `shatrox-api`, display/buttons/motor/monitors/sound), Ollama override drop-in |
+| `services/` | systemd units (`llama-server`, `ai-chatbot`, `shatrox-camera`, `shatrox-api`, display/buttons/motor/monitors/sound), Ollama override drop-in |
 | `scripts/` | Setup steps `00`-`11` and state helper library |
 | `scripts-helpers/` | `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, `add-wifi.sh`, `voice-bench`, `voice-bench-corpus.json`, `record-human-corpus`, deprecated `import-ollama-models.sh` |
 | `config/`, `configs/` | Default `ai-chatbot.ini`, logrotate config, tmpfiles config, `sysctl-ai-robot.conf` (`vm.swappiness = 10`) |

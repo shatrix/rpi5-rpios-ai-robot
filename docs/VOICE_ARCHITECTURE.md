@@ -100,7 +100,8 @@ Key processes:
 | `voice_metrics.py` | Privacy-aware JSONL telemetry and summarizer | `include_text=false` by default; text/secret fields redacted |
 | `qml/shatrox-display.qml` | Robot face, Q&A drawer, and pairing overlay | Boots with the Rox app-icon badge (fades into the live face); `follow_up` renders as listening (or retains the `qa_hold` answer while a post-speech Q&A hold is active); polls `pairing.json`/`pairing-qr.png` to show QR, 6-digit code, fingerprint, countdown, and success/timeout/error states |
 | `robot_api.py` | `shatrox-api.service` HTTPS API, mDNS advertisement, pairing/token manager, SSE live stream, diagnostics proxy, camera stream lease, confirmed power | TLS-only; per-device tokens stored hashed; pairing app-driven with robot screen/speech; access logs omit tokens/codes/bodies |
-| `camera_lease.py` | Cross-process camera arbitration and JPEG frame parser | Single camera owner: `rpicam-vid` MJPEG stream yields to `rpicam-still` captures and vice versa |
+| `camera_hub.py` | `shatrox-camera.service` persistent Picamera2 dual-stream hub (`640x480` main + `320x240` lores RGB888, `/run/ai-robot/camera-hub.sock`) | Serves MJPEG FPV, VLM/nav stills, and full diagnostics simultaneously with zero stream restarts and idle auto-sleep; rollback via `[camera] hub_enabled = false` |
+| `camera_lease.py` | Fallback cross-process camera arbitration and JPEG frame parser | Single camera owner fallback (`rpicam-vid` yields to `rpicam-still`) when `[camera] hub_enabled = false` |
 | `android/` (`dev.shatrox.robot`) | Kotlin/Compose companion app | mDNS + `/24` hotspot discovery/auto-roaming, TLS-pinned pairing/QR scanner (64-bit safety code), Home/Drive/Assistant/Health/Settings, Hold/Step + Landscape FPV MJPEG, power dialogs, WCAG AA light/dark Tactile Amber themes |
 
 ## 2. Turn State Machine
@@ -878,10 +879,10 @@ flowchart LR
     R -->|"chatbot socket: STATUS / TEXT_QUERY / ANNOUNCE / POWER_PREP / STOP_MOTION / START_RECORDING / STOP_RECORDING / CAMERA_CAPTURE / RESET"| C["ai-chatbot"]
     R -->|"motor socket: get_status / move / hold_drive / drive_twist / stop / explore / behavior"| M["motor_controller"]
     R -->|"read-only Pulse collectors"| D["system_diagnostics"]
-    R -->|"camera lease + rpicam-vid frames"| CAM["Camera Module 3"]
-    C -->|"camera_capture_slot"| CAM
-    D -->|"camera_capture_slot (full diagnostic)"| CAM
-    V["vision navigation captures"] -->|"camera_capture_slot"| CAM
+    R -->|"camera_hub stream (fallback: camera_lease + rpicam-vid)"| CAM["Camera Module 3 / shatrox-camera"]
+    C -->|"camera_hub snapshot (fallback: camera_capture_slot)"| CAM
+    D -->|"camera_hub snapshot (fallback: camera_capture_slot)"| CAM
+    V["vision navigation captures"] -->|"camera_hub snapshot (fallback: camera_capture_slot)"| CAM
     R -->|"MJPEG frames"| ST["Android stream client"]
     ST -->|"conflated newest-frame decode + 8 s read timeout + backoff reconnect"| A
     R -->|"202 accepted: POWER_PREP + motor stop + 3 s spoken warning"| PWR["shutdown -h now / systemctl reboot"]

@@ -44,6 +44,9 @@ def test_config_ini_required_sections_and_keys():
             "nav_capture_timeout_ms",
             "nav_jpeg_quality",
             "nav_immediate_capture",
+            "hub_enabled",
+            "hub_idle_timeout",
+            "hub_fps",
         },
         "fillers": {"enabled", "initial_delay", "repeat_min", "repeat_max", "max_count", "cache_dir", "phrases"},
         "wake_word": {"enabled", "model_path", "threshold"},
@@ -499,6 +502,59 @@ def test_stop_control_module_installed_by_step_08():
     step08 = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
     assert "python/stop_control.py" in step08
     assert "/usr/local/bin/stop_control.py" in step08
+
+
+def test_camera_hub_installed_and_migration_preserves_rollback(tmp_path):
+    step08 = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    assert "python/camera_hub.py" in step08
+    assert "/usr/local/bin/camera_hub.py" in step08
+    assert "services/shatrox-camera.service" in step08
+
+    m = re.search(
+        r"python3 - \"\$SCRIPT_DIR/config/ai-chatbot\.ini\" /etc/ai-chatbot/config\.ini << 'PYEOF'\n(.*?)\nPYEOF",
+        step08,
+        re.S,
+    )
+    assert m, "Could not locate inline config migration in step 08"
+
+    default_cfg = configparser.ConfigParser()
+    default_cfg.read(REPO_ROOT / "config" / "ai-chatbot.ini")
+    old = configparser.ConfigParser()
+    old.read_dict({section: dict(default_cfg.items(section)) for section in default_cfg.sections()})
+    old.remove_option("camera", "hub_enabled")
+    old.remove_option("camera", "hub_idle_timeout")
+    old.remove_option("camera", "hub_fps")
+    target = tmp_path / "target.ini"
+    with target.open("w", encoding="utf-8") as f:
+        old.write(f)
+
+    res = subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "camera.hub_enabled" in res.stdout
+
+    # Explicit rollback hub_enabled = false must survive rerun
+    migrated = configparser.ConfigParser()
+    migrated.read(target)
+    assert migrated.getboolean("camera", "hub_enabled") is True
+    migrated.set("camera", "hub_enabled", "false")
+    with target.open("w", encoding="utf-8") as f:
+        migrated.write(f)
+
+    subprocess.run(
+        ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+        input=m.group(1),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    after = configparser.ConfigParser()
+    after.read(target)
+    assert after.getboolean("camera", "hub_enabled") is False
 
 
 def test_remote_api_config_migration_preserves_explicit_false(tmp_path):

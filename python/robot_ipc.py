@@ -20,6 +20,7 @@ RUNTIME_DIR = os.environ.get("SHATROX_RUNTIME_DIR", "/run/ai-robot")
 
 CHATBOT_SOCKET = os.path.join(RUNTIME_DIR, "ai-chatbot.sock")
 MOTOR_SOCKET = os.path.join(RUNTIME_DIR, "shatrox-motor-control.sock")
+CAMERA_HUB_SOCKET = os.path.join(RUNTIME_DIR, "camera-hub.sock")
 STATE_FILE = os.path.join(RUNTIME_DIR, "state.json")
 MOTION_FILE = os.path.join(RUNTIME_DIR, "motion.json")
 QA_DISPLAY_FILE = os.path.join(RUNTIME_DIR, "qa-display.txt")

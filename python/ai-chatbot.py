@@ -143,6 +143,12 @@ try:
 except ImportError:
     camera_capture_slot = None
 
+# Persistent Picamera2 camera hub client (Phase A2; optional with rpicam-still fallback)
+try:
+    import camera_hub
+except ImportError:
+    camera_hub = None
+
 
 def _camera_capture_context(timeout=8.0, wait_for_stream=6.0):
     """Return a camera capture lease context (no-op if module unavailable)."""
@@ -3353,34 +3359,57 @@ class AIChatBot:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         image_path = os.path.join(CAMERA_DIR, f"capture_{timestamp}.jpg")
         
-        # Detect camera command (rpicam-still for new RPi OS, libcamera-still for old)
-        camera_cmd = None
-        if subprocess.run(['which', 'rpicam-still'], capture_output=True).returncode == 0:
-            camera_cmd = 'rpicam-still'
-        elif subprocess.run(['which', 'libcamera-still'], capture_output=True).returncode == 0:
-            camera_cmd = 'libcamera-still'
-        else:
-            self.log("Neither rpicam-still nor libcamera-still found!", "ERROR")
-            self._return_to_idle_state()
-            return
-        
         try:
             # Capture image at vision_resolution (fast VLM prefill & fits 400x300 display)
             cam_w, cam_h = self.get_vision_resolution()
-            with _camera_capture_context(timeout=8.0, wait_for_stream=6.0) as camera_ok:
-                if not camera_ok:
-                    raise RuntimeError("Camera is busy")
-                subprocess.run([
-                    camera_cmd,
-                    '-o', image_path,
-                    '-t', '350',
-                    '--width', cam_w,
-                    '--height', cam_h,
-                    '--rotation', '180',  # Rotate 180° for upside-down camera
-                    '--nopreview'
-                ], timeout=10, check=True)
-            
-            self.log(f"Captured image: {image_path}")
+            captured_via_hub = False
+            if (
+                camera_hub is not None
+                and self.config.getboolean('camera', 'hub_enabled', fallback=False)
+            ):
+                hub_ok, hub_meta = camera_hub.hub_capture_to_file(
+                    image_path,
+                    width=int(cam_w),
+                    height=int(cam_h),
+                    quality=85,
+                    timeout=6.0,
+                )
+                if hub_ok:
+                    captured_via_hub = True
+                    self.log(
+                        f"Captured image via camera hub: {image_path} "
+                        f"(warm={hub_meta.get('warm')}, age_ms={hub_meta.get('age_ms')})"
+                    )
+                else:
+                    self.log(
+                        f"Camera hub capture unavailable ({hub_meta.get('error')}); falling back to rpicam-still",
+                        "WARN",
+                    )
+
+            if not captured_via_hub:
+                # Detect camera command (rpicam-still for new RPi OS, libcamera-still for old)
+                camera_cmd = None
+                if subprocess.run(['which', 'rpicam-still'], capture_output=True).returncode == 0:
+                    camera_cmd = 'rpicam-still'
+                elif subprocess.run(['which', 'libcamera-still'], capture_output=True).returncode == 0:
+                    camera_cmd = 'libcamera-still'
+                else:
+                    self.log("Neither rpicam-still nor libcamera-still found!", "ERROR")
+                    self._return_to_idle_state()
+                    return
+                with _camera_capture_context(timeout=8.0, wait_for_stream=6.0) as camera_ok:
+                    if not camera_ok:
+                        raise RuntimeError("Camera is busy")
+                    subprocess.run([
+                        camera_cmd,
+                        '-o', image_path,
+                        '-t', '350',
+                        '--width', cam_w,
+                        '--height', cam_h,
+                        '--rotation', '180',  # Rotate 180° for upside-down camera
+                        '--nopreview'
+                    ], timeout=10, check=True)
+                self.log(f"Captured image: {image_path}")
         
             # Atomically update symlink for QML display overlay & prune old captures
             try:

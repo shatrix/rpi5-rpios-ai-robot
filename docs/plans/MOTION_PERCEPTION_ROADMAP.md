@@ -1,7 +1,7 @@
 # Motion, Obstacle Avoidance, and World-Awareness Roadmap
 
-Status: **Phase A1 implemented and floor-validated (2026-12-29); Phases A2-A3 and Tiers 2-3 planned / not implemented**
-Date: 2026-12-27 (updated 2026-12-29 with Phase A1 implementation and floor validation)
+Status: **Phase A1 floor-validated (2026-12-29); Phase A2 fully validated including 30-min soak & live rollback (2026-12-29); Phase A3 and Tiers 2-3 planned / not implemented**
+Date: 2026-12-27 (updated 2026-12-29 with Phase A1 and Phase A2 implementation)
 Target hardware: Raspberry Pi 5 (4 GB RAM, `aarch64`), Waveshare Motor Driver HAT (`PCA9685` @ `0x40` + `TB6612FNG`), 4x DC motors with 48 mm Mecanum wheels (wired as 2 parallel differential channels), 2x 3.3 V `HC-SR04-P` ultrasonic sensors, Raspberry Pi Camera Module 3 (`IMX708`, upside-down CSI-2).
 
 Related docs:
@@ -109,9 +109,11 @@ All Tier 1 work runs on the existing RPi 5 (4 GB) hardware with zero physical ch
 ### 4.3 Phase A2: Persistent Camera Hub (`picamera2`)
 - Introduce a single camera owner (`shatrox-camera` service or managed shared hub) using `picamera2` on CSI-2 (`--rotation 180` equivalent transform):
   - **Main stream (`640x480` or profile-selected):** Encoded JPEG frames for `robot_api.py` MJPEG FPV and high-clarity VLM snapshots.
-  - **Lores stream (`320x240` RGB/YUV):** Zero-copy / shared-memory ring buffer for real-time CV consumers (`< 30 ms` frame age, warm AE/AWB).
+  - **Lores stream (`320x240` RGB888):** Served over `/run/ai-robot/camera-hub.sock` as raw RGB24 snapshots (`snapshot_lores`, ~1-2 ms warm on Pi 5) for real-time CV consumers with converged AE/AWB.
 - Support idle auto-sleep or on-demand wake so the camera pipeline uses zero CPU/power when neither FPV, CV navigation, nor VLM capture is active, while staying continuously warm during active sessions.
 - Keep `camera_lease.py` + `rpicam-still` fallback behind a config flag until the hub passes soak and `verify-robot.sh` gates.
+- **Live Pi 5 validation (2026-12-29):** `shatrox-camera.service` (`Picamera2Backend`, full-FoV `2304x1296` IMX708 sensor mode, dual hardware PiSP `640x480` main + `320x240` lores `RGB888`, 180-deg flip) passed `verify-robot.sh` (`PASS=21 WARN=0 FAIL=0`, `MemAvailable=2328 MiB`). Live HTTPS `/api/v1/camera/stream` profile rates verified (`low` `5.00 fps` `320x240`, `medium` `8.00-8.06 fps` `480x360`, `high` `10.00 fps` `640x480`) and live rollback (`hub_enabled=false` + step 08 -> `shatrox-camera` exits cleanly `result=success`, legacy `rpicam-vid`/`rpicam-still` stream + `verify-robot.sh` `PASS=20 WARN=0 FAIL=0`, zero orphan `rpicam-vid` -> restore `PASS=21 WARN=0 FAIL=0`) verified.
+- **30-minute continuous soak on Pi 5 (2026-12-29):** `1771.1 s` across 6x 5-min cycles (`medium`/`high`/`low` streaming + concurrent capture bursts every 15 s + 20 s idle auto-sleep checks): **`13,446`** MJPEG frames delivered (`0` stream errors, `0` mid-stream restarts, `0` journal WARN/ERR, exact `8.00`/`10.00`/`5.00 fps`), **`336/336`** concurrent warm captures succeeded (`112` VLM `336x252` p50 `10.8 ms` / max `11.8 ms`, `112` nav `224x168` p50 `4.0 ms` / max `5.2 ms`, `112` lores `320x240` RGB24 p50 `2.0 ms` / max `3.2 ms`), **`6/6`** idle auto-sleep cycles verified, `shatrox-camera` RSS `83.5 -> 86.6 MiB` (`+3.1 MiB` across 6 open/close cycles; `0.0 MiB` intra-cycle drift), `shatrox-api` RSS `48.3 -> 48.8 MiB`, `MemAvailable` min `2222.3 MiB`, SoC temp `39.7-43.0 C`, `throttled=0x0`.
 
 ### 4.4 Phase A3: Two-Speed Edge Vision and Rolling World Memory
 - **System 1 Fast Tracking (`YOLO11n` via NCNN):**
@@ -175,7 +177,7 @@ When finalizing `robot-head-v2.scad`:
 | Phase | Scope | Verification Gate on Real Pi 5 | Rollback |
 |---|---|---|---|
 | **A1** | `motor_controller.py` 1000 Hz PWM + 30 Hz ramping + `drive_twist(v, w)` + 3-zone APF avoidance + Android analog `Twist` | Floor test (tile + rug): smooth low-speed start, accurate stop-on-TTL, smooth arc around obstacle, `pytest` + `verify-robot.sh --with-motion` (`FAIL=0`) | `[motors] pwm_freq_hz = 50`, `[avoidance] apf_enabled = false`, `hold_drive` fallback |
-| **A2** | Persistent `picamera2` camera hub serving FPV + snapshots + CV frames | Simultaneous Android MJPEG stream + VLM capture with 0 stream restarts, `< 50 ms` frame grab, 30-min soak with flat RSS and `throttled=0x0` | `[camera] hub_enabled = false` (reverts to `camera_lease.py` + `rpicam-*`) |
+| **A2** | Persistent `picamera2` camera hub serving FPV + snapshots + CV frames | Simultaneous Android MJPEG stream + VLM capture with 0 stream restarts, `< 50 ms` frame grab, live rollback check, 30-min soak with flat RSS and `throttled=0x0` | `[camera] hub_enabled = false` + `sudo systemctl disable --now shatrox-camera` + restart `ai-chatbot` & `shatrox-api` (or rerun step 08) |
 | **A3** | On-demand `YOLO11n` NCNN visual servoing (`come here`/`find`) + `/run/ai-robot/world_state.json` (+ optional Depth Anything V2 probe) | `come here` closed-loop rate >= 10 Hz, `MemAvailable >= 400 MiB` alongside `llama-server`, temp `< 70 C`, zero impact on idle voice latency/RSS | `[vision_nav] fast_tracker_enabled = false`, `[world_state] enabled = false` |
 | **B1** | `INA219`/`INA226` battery monitor + battery-compensated PWM + Pulse/Android battery telemetry | Verified voltage/current readout vs multimeter, turn consistency at 8.2 V vs 7.0 V | Optional auto-detect on I2C1 `0x44` |
 | **B2** | IMU (`ICM-42688-P` I2C1 or `BNO085` UART-RVC) + PID heading hold + exact turns + stuck/tip stop | 90 deg turn error <= +/-5 deg across tile/rug; 2 m straight drift <= 5 cm; rug-snag auto-unstick | `[imu] enabled = false` (falls back to timed turns + fixed compensation) |

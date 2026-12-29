@@ -63,7 +63,9 @@ LLAMACPP_URL=${LLAMACPP_URL:-http://127.0.0.1:8080}
 LLAMACPP_URL=${LLAMACPP_URL%/}
 LLAMACPP_MODEL=$(awk -F'=' '/^\[llamacpp\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*model_name[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print $2; exit}' "$CONFIG_FILE" 2>/dev/null || true)
 LLAMACPP_MODEL=${LLAMACPP_MODEL:-qwen3.5}
-echo "Configured backend: ${LLM_BACKEND} (llamacpp=${LLAMACPP_URL}, model=${LLAMACPP_MODEL})"
+CAMERA_HUB_ENABLED=$(awk -F'=' '/^\[camera\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*hub_enabled[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}' "$CONFIG_FILE" 2>/dev/null || true)
+CAMERA_HUB_ENABLED=${CAMERA_HUB_ENABLED:-false}
+echo "Configured backend: ${LLM_BACKEND} (llamacpp=${LLAMACPP_URL}, model=${LLAMACPP_MODEL}, camera_hub=${CAMERA_HUB_ENABLED})"
 
 # 2. Systemd services
 SERVICES=(
@@ -80,6 +82,9 @@ if [ "$LLM_BACKEND" = "llamacpp" ]; then
     SERVICES=(llama-server "${SERVICES[@]}")
 else
     SERVICES=(ollama "${SERVICES[@]}")
+fi
+if [ "$CAMERA_HUB_ENABLED" = "true" ] || [ "$CAMERA_HUB_ENABLED" = "1" ] || [ "$CAMERA_HUB_ENABLED" = "yes" ]; then
+    SERVICES+=(shatrox-camera)
 fi
 
 for svc in "${SERVICES[@]}"; do
@@ -237,47 +242,61 @@ if command -v gpioinfo >/dev/null 2>&1; then
     fi
 fi
 
-# 7. Camera capture check (upside-down 180 rotation, camera_lease-aware, valid JPEG, cleaned up)
+# 7. Camera capture check (prefers persistent camera hub when enabled; falls back to rpicam-still)
 CAM_CMD=$(command -v rpicam-still || command -v libcamera-still || true)
 CAM_OK=false
-if [ -n "$CAM_CMD" ]; then
+if [ -n "$CAM_CMD" ] || [ "$CAMERA_HUB_ENABLED" = "true" ]; then
     TMP_CAM=$(mktemp /tmp/verify-robot-cam-XXXXXX.jpg)
-    if python3 - "$CAM_CMD" "$TMP_CAM" "$RUNTIME_DIR" << 'PYEOF'
+    CAM_SOURCE=""
+    if CAM_SOURCE=$(python3 - "$CAM_CMD" "$TMP_CAM" "$RUNTIME_DIR" "$CAMERA_HUB_ENABLED" << 'PYEOF'
 import contextlib, os, subprocess, sys
-cam_cmd, tmp_cam, runtime_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+cam_cmd, tmp_cam, runtime_dir, hub_flag = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4].lower()
 for candidate in ("/usr/local/bin", os.path.join(os.path.dirname(os.path.abspath(".")), "python"), os.path.abspath("python")):
     if os.path.isdir(candidate) and candidate not in sys.path:
         sys.path.insert(0, candidate)
-try:
-    import camera_lease
-    import robot_ipc
-    robot_ipc.RUNTIME_DIR = runtime_dir
-    slot_ctx = camera_lease.camera_capture_slot(
-        timeout=8.0,
-        wait_for_stream=6.0,
-    )
-except ImportError:
-    slot_ctx = contextlib.nullcontext(True)
-with slot_ctx as acquired:
-    assert acquired, "Failed to acquire camera capture slot"
-    proc = subprocess.run(
-        [cam_cmd, "-o", tmp_cam, "-t", "350", "--width", "336", "--height", "252", "--rotation", "180", "--nopreview"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=12,
-    )
-    if proc.returncode != 0:
-        sys.exit(proc.returncode)
+import robot_ipc
+robot_ipc.RUNTIME_DIR = runtime_dir
+used = ""
+if hub_flag in ("true", "1", "yes"):
+    try:
+        import camera_hub
+        ok, meta = camera_hub.hub_capture_to_file(tmp_cam, width=336, height=252, quality=85, timeout=8.0)
+        if ok:
+            used = f"camera_hub warm={meta.get('warm')} age_ms={meta.get('age_ms')}"
+    except ImportError:
+        pass
+if not used:
+    assert cam_cmd, "Camera hub unavailable and no rpicam-still binary found"
+    try:
+        import camera_lease
+        slot_ctx = camera_lease.camera_capture_slot(
+            timeout=8.0,
+            wait_for_stream=6.0,
+        )
+    except ImportError:
+        slot_ctx = contextlib.nullcontext(True)
+    with slot_ctx as acquired:
+        assert acquired, "Failed to acquire camera capture slot"
+        proc = subprocess.run(
+            [cam_cmd, "-o", tmp_cam, "-t", "350", "--width", "336", "--height", "252", "--rotation", "180", "--nopreview"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=12,
+        )
+        if proc.returncode != 0:
+            sys.exit(proc.returncode)
+    used = cam_cmd
 data = open(tmp_cam, "rb").read()
 assert len(data) > 2000 and data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9")
+print(used)
 PYEOF
-    then
+    ); then
         CAM_OK=true
-        pass "Camera capture valid 336x252 JPEG ($CAM_CMD)"
+        pass "Camera capture valid 336x252 JPEG (${CAM_SOURCE})"
     else
         rm -f "$TMP_CAM"
         TMP_CAM=""
-        fail "Camera capture command failed or invalid JPEG ($CAM_CMD)"
+        fail "Camera capture command failed or invalid JPEG (${CAM_CMD:-camera_hub})"
     fi
 else
     warn "No rpicam-still or libcamera-still binary found"

@@ -218,14 +218,21 @@ request bodies.
 - Profiles: `low` 320x240@5 fps q45, `medium` 480x360@8 fps q55, `high`
   640x480@10 fps q65 (configured in `robot_api.py`; default from
   `[api] stream_profile`).
-- The stream uses `rpicam-vid` (`libcamera-vid` fallback) with MJPEG frames
-  over `multipart/x-mixed-replace; boundary=shatroxframe`.
-- `camera_lease.py` uses lock files under `/run/ai-robot`; when a still capture
-  requests the camera, the stream process stops, releases the lease, and the
-  app reconnects automatically after the capture. Control commands use separate
-  HTTPS requests, Emergency Stop uses a dedicated short-timeout client, and
-  backgrounding the app pauses live SSE and MJPEG streams automatically and
-  resumes live view with a visible connecting/error/retry state on return.
+- When `[camera] hub_enabled = true` (default), `shatrox-camera.service`
+  (`python/camera_hub.py`) owns Camera Module 3 persistently via `picamera2`
+  (full-FoV `2304x1296` sensor -> `640x480` main + `320x240` lores RGB888,
+  180-deg flip, TurboJPEG encode, 15 s idle auto-sleep). Android MJPEG
+  streaming, assistant captures, vision navigation, and full diagnostics all
+  share the warm hub over `/run/ai-robot/camera-hub.sock` with **zero stream
+  restarts** (`capabilities.camera_hub = true` in `/api/v1/info`).
+- Fallback (`[camera] hub_enabled = false` with `shatrox-camera` stopped):
+  `robot_api.py` falls back automatically to `rpicam-vid` + `camera_lease.py`
+  lock files under `/run/ai-robot`; when a still capture requests the camera,
+  the stream pauses and reconnects automatically afterward. Control commands
+  use separate HTTPS requests, Emergency Stop uses a dedicated short-timeout
+  client, and backgrounding the app pauses live SSE and MJPEG streams
+  automatically and resumes live view with a visible connecting/error/retry
+  state on return.
 
 ### Power sequence
 
@@ -432,6 +439,16 @@ stream_profile = medium
   `/api/v1/health` remains reachable and reports `enabled=false`; all other
   endpoints return HTTP 503 `api_disabled`. To stop the service completely:
   `sudo systemctl disable --now shatrox-api`.
+- **Rollback Camera Hub:** set `[camera] hub_enabled = false` in
+  `/etc/ai-chatbot/config.ini`, stop/disable the hub so IMX708 is released,
+  and restart the API and chatbot (or rerun `sudo ./setup.sh --force --step 08`):
+
+  ```bash
+  sudo systemctl disable --now shatrox-camera
+  sudo systemctl restart ai-chatbot shatrox-api
+  ```
+
+  (`camera_hub.py` also exits cleanly on start if `[camera] hub_enabled = false`.)
 - **Pairing problems:** confirm the phone and robot are on the same LAN and
   mDNS is not blocked; use manual address entry. Check
   `sudo journalctl -u shatrox-api -n 100 --no-pager`. If the certificate

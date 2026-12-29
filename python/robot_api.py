@@ -51,6 +51,11 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import camera_lease
 import robot_ipc
+
+try:
+    import camera_hub
+except ImportError:
+    camera_hub = None
 import system_diagnostics
 import system_tools
 
@@ -258,6 +263,7 @@ def load_api_config(config_file=DEFAULT_CONFIG_FILE):
             "model": model.strip(),
             "wake_word_enabled": _as_bool(get("wake_word", "enabled", "true"), True),
             "camera_enabled": _as_bool(get("camera", "enable", "true"), True),
+            "camera_hub_enabled": _as_bool(get("camera", "hub_enabled", "false"), False),
             "features": {
                 "diagnostics": _as_bool(get("diagnostics", "enabled", "true"), True),
                 "web_search": _as_bool(get("web_search", "enabled", "true"), True),
@@ -1362,6 +1368,11 @@ class RobotApi:
                     "pairing": True,
                     "power": True,
                     "camera_stream": bool((self.ctx.info or {}).get("camera_enabled", True)),
+                    "camera_hub": bool(
+                        camera_hub is not None
+                        and (self.ctx.info or {}).get("camera_hub_enabled", False)
+                        and camera_hub.hub_available(timeout=0.3)
+                    ),
                     "camera_stream_profiles": sorted(STREAM_PROFILES.keys()),
                     "sse_events": True,
                     "hold_drive": True,
@@ -1539,6 +1550,12 @@ class RobotApi:
     # Camera stream
     # ------------------------------------------------------------------
     def _default_camera_stream_factory(self, profile):
+        if (
+            camera_hub is not None
+            and (self.ctx.info or {}).get("camera_hub_enabled", False)
+            and camera_hub.hub_available(timeout=0.4)
+        ):
+            return camera_hub.HubStreamSession(profile)
         return CameraStreamSession(self.ctx, profile)
 
     def open_camera_stream(self, profile):

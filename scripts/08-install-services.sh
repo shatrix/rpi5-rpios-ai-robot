@@ -68,6 +68,7 @@ smart_install 0644 "$SCRIPT_DIR/python/system_diagnostics.py" /usr/local/bin/sys
 smart_install 0644 "$SCRIPT_DIR/python/web_search.py" /usr/local/bin/web_search.py
 smart_install 0644 "$SCRIPT_DIR/python/repeat_command.py" /usr/local/bin/repeat_command.py
 smart_install 0755 "$SCRIPT_DIR/python/robot_api.py" /usr/local/bin/robot_api.py
+smart_install 0755 "$SCRIPT_DIR/python/camera_hub.py" /usr/local/bin/camera_hub.py
 smart_install 0644 "$SCRIPT_DIR/python/camera_lease.py" /usr/local/bin/camera_lease.py
 smart_install 0644 "$SCRIPT_DIR/python/filler_audio.py" /usr/local/bin/filler_audio.py
 smart_install 0644 "$SCRIPT_DIR/python/stop_control.py" /usr/local/bin/stop_control.py
@@ -267,6 +268,7 @@ smart_install 644 "${SCRIPT_DIR}/services/shatrox-touch-monitor.service" /etc/sy
 smart_install 644 "${SCRIPT_DIR}/services/shatrox-volume-monitor.service" /etc/systemd/system/shatrox-volume-monitor.service
 smart_install 644 "${SCRIPT_DIR}/services/startup-sound.service" /etc/systemd/system/startup-sound.service
 smart_install 644 "${SCRIPT_DIR}/services/shatrox-motor-control.service" /etc/systemd/system/shatrox-motor-control.service
+smart_install 644 "${SCRIPT_DIR}/services/shatrox-camera.service" /etc/systemd/system/shatrox-camera.service
 smart_install 644 "${SCRIPT_DIR}/services/shatrox-api.service" /etc/systemd/system/shatrox-api.service
 
 # Install Ollama systemd drop-in (used when backend = ollama)
@@ -307,6 +309,13 @@ systemctl enable shatrox-touch-monitor.service
 systemctl enable shatrox-volume-monitor.service
 systemctl enable startup-sound.service
 systemctl enable shatrox-motor-control.service
+CAMERA_HUB_ENABLED=$(awk -F'=' '/^\[camera\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*hub_enabled[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}' /etc/ai-chatbot/config.ini 2>/dev/null || true)
+CAMERA_HUB_ENABLED=${CAMERA_HUB_ENABLED:-true}
+if [ "$CAMERA_HUB_ENABLED" = "true" ] || [ "$CAMERA_HUB_ENABLED" = "1" ] || [ "$CAMERA_HUB_ENABLED" = "yes" ]; then
+    systemctl enable shatrox-camera.service
+else
+    systemctl disable --now shatrox-camera.service 2>/dev/null || true
+fi
 systemctl enable shatrox-api.service
 
 echo "✓ Services enabled"
@@ -360,6 +369,7 @@ echo "    - shatrox-display.service (QML robot face)"
 echo "    - shatrox-touch-monitor.service (Touch detection)"
 echo "    - shatrox-volume-monitor.service (Volume display)"
 echo "    - shatrox-motor-control.service (Motor control with obstacle detection)"
+echo "    - shatrox-camera.service (Persistent Picamera2 camera hub)"
 echo "    - shatrox-api.service (Remote HTTP API for Android companion)"
 echo ""
 echo "  All services enabled to start on boot"

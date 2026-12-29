@@ -21,6 +21,11 @@ except ImportError:
     camera_capture_slot = None
 
 try:
+    import camera_hub
+except ImportError:
+    camera_hub = None
+
+try:
     import system_diagnostics
 except ImportError:
     system_diagnostics = None
@@ -779,6 +784,33 @@ def _capture_vision_frame(camera_cmd, prefix, chatbot, cancel_event=None):
     ])
     if cancel_event is not None and cancel_event.is_set():
         return None
+    # Prefer persistent Picamera2 hub when enabled (~15-30ms warm, zero FPV restart)
+    hub_enabled = False
+    try:
+        cfg = getattr(chatbot, 'config', None)
+        if cfg is not None and hasattr(cfg, 'getboolean'):
+            hub_enabled = cfg.getboolean('camera', 'hub_enabled', fallback=False)
+    except Exception:
+        hub_enabled = False
+    if camera_hub is not None and hub_enabled:
+        hub_timeout = max(1.5, min(5.0, (timeout_ms / 1000.0) + 1.5))
+        hub_ok, _ = camera_hub.hub_capture_to_file(
+            image_path,
+            width=int(cam_w),
+            height=int(cam_h),
+            quality=quality,
+            timeout=hub_timeout,
+            cancel_event=cancel_event,
+        )
+        if cancel_event is not None and cancel_event.is_set():
+            if os.path.exists(image_path):
+                try:
+                    os.remove(image_path)
+                except OSError:
+                    pass
+            return None
+        if hub_ok:
+            return image_path
     slot_cm = (
         camera_capture_slot(timeout=6.0, wait_for_stream=4.0, cancel_event=cancel_event)
         if camera_capture_slot is not None

@@ -1362,6 +1362,29 @@ def _check_camera():
 def _camera_capture_test():
     path = None
     try:
+        try:
+            import camera_hub
+            if camera_hub.is_hub_enabled():
+                hub_data, _ = camera_hub.hub_capture_bytes(
+                    width=336,
+                    height=252,
+                    quality=85,
+                    timeout=6.0,
+                )
+                if (
+                    hub_data
+                    and len(hub_data) > 2000
+                    and hub_data.startswith(b"\xff\xd8")
+                    and hub_data.endswith(b"\xff\xd9")
+                ):
+                    return {
+                        "ok": True,
+                        "bytes": len(hub_data),
+                        "source": "camera_hub",
+                        "error": None,
+                    }
+        except ImportError:
+            pass
         with tempfile.NamedTemporaryFile(prefix="pulse-camera-", suffix=".jpg", delete=False) as f:
             path = f.name
         try:
@@ -1395,7 +1418,12 @@ def _camera_capture_test():
         except Exception:
             return {"ok": False, "error": "read_failed"}
         ok = len(data) > 2000 and data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9")
-        return {"ok": ok, "bytes": len(data), "error": None if ok else "invalid_jpeg"}
+        return {
+            "ok": ok,
+            "bytes": len(data),
+            "source": "rpicam_fallback",
+            "error": None if ok else "invalid_jpeg",
+        }
     except Exception as exc:
         return {"ok": False, "error": type(exc).__name__}
     finally:

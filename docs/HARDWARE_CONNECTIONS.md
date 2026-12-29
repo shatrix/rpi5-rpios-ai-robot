@@ -83,6 +83,8 @@ Complete hardware wiring reference for the RPi5 AI Robot project.
 camera_auto_detect=1
 ```
 
+**Runtime ownership:** By default (`[camera] hub_enabled = true`), `shatrox-camera.service` (`python/camera_hub.py`) owns the CSI-2 pipeline via `picamera2` (180-degree flip, full-FoV `2304x1296` sensor mode, dual `640x480` main + `320x240` lores RGB888 streams, 15 s idle auto-sleep) and serves Android FPV, assistant captures, vision navigation, and Pulse diagnostics concurrently over `/run/ai-robot/camera-hub.sock`. When rolled back (`hub_enabled = false` and `shatrox-camera` stopped), consumers fall back to `rpicam-still`/`rpicam-vid` arbitrated by `/run/ai-robot/camera.*` lease files.
+
 ---
 
 ### 3. Microphone - USB Microphone

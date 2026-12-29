@@ -580,9 +580,11 @@ Hands-on pairing/control checks on a physical Android 17 phone:
    (`Low`/`Medium`/`High` quality) and verify frames update while driving.
    Toggle **Landscape FPV** and verify full-bleed HUD/controls respect display
    cutouts and system bars, and Exit/Back returns cleanly to portrait. Trigger
-   `CAMERA_CAPTURE` or vision search during streaming; confirm stream enters
-   `PAUSED` cleanly, still capture succeeds, app reconnects, and no orphan
-   `rpicam-vid` remains (`pgrep -a rpicam-vid`). Confirm Emergency Stop acts
+   `CAMERA_CAPTURE` or vision search during streaming; with `[camera]
+   hub_enabled = true` (`shatrox-camera.service`), confirm the still capture
+   succeeds in `< 50 ms` warm with **zero stream restart** (and with
+   `hub_enabled = false` rollback, confirm `camera_lease` pauses/reconnects
+   cleanly with no orphan `rpicam-vid`). Confirm Emergency Stop acts
    immediately while streaming, backgrounding pauses the stream, and returning
    to foreground resumes it with visible `CONNECTING`/`ERROR`/retry states.
 9. **Health (Pulse):** pull-to-refresh and tap **Full Check**; verify status
@@ -610,10 +612,18 @@ Hands-on pairing/control checks on a physical Android 17 phone:
 13. **Themes:** switch System / Light / Dark in Settings; verify all screens
     follow WCAG AA Tactile Amber brand colors in both light and dark modes and
     survive rotation/restart.
-14. **Rollback:** set `[api] enabled = false` in `/etc/ai-chatbot/config.ini`,
-    `sudo systemctl restart shatrox-api`, verify `/api/v1/health` returns 200
-    with `enabled=false` and `/api/v1/live` returns 503 `api_disabled`; restore
-    `true` and restart. For full stop: `sudo systemctl disable --now shatrox-api`.
+14. **Rollback:**
+    - **API:** set `[api] enabled = false` in `/etc/ai-chatbot/config.ini`,
+      `sudo systemctl restart shatrox-api`, verify `/api/v1/health` returns 200
+      with `enabled=false` and `/api/v1/live` returns 503 `api_disabled`; restore
+      `true` and restart. For full stop: `sudo systemctl disable --now shatrox-api`.
+    - **Camera hub:** set `[camera] hub_enabled = false` in
+      `/etc/ai-chatbot/config.ini`, run `sudo systemctl disable --now shatrox-camera`
+      and `sudo systemctl restart ai-chatbot shatrox-api` (or rerun
+      `sudo ./setup.sh --force --step 08`), verify `/api/v1/info` reports
+      `camera_hub_enabled = false`, confirm live MJPEG + `verify-robot.sh` pass
+      via `camera_lease`/`rpicam-*` with no orphan `rpicam-vid`, then restore
+      `hub_enabled = true` and rerun step 08.
 
 See [docs/ANDROID_APP.md](docs/ANDROID_APP.md) for the complete API/pairing/stream
 reference and [docs/results/ANDROID_APP_RESULTS.md](docs/results/ANDROID_APP_RESULTS.md)

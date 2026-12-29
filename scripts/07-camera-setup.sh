@@ -49,6 +49,14 @@ rm -f "$CAM_TEST"
 
 echo "✓ Camera directory ready: $CAMERA_DIR"
 
+# Install python3-picamera2 for the persistent camera hub (Phase A2)
+if ! python3 -c "import picamera2" 2>/dev/null; then
+    echo "→ Installing python3-picamera2 (no-install-recommends)..."
+    apt-get install -y --no-install-recommends python3-picamera2 || echo "⚠️  WARNING: python3-picamera2 install failed; camera will fall back to rpicam-still"
+else
+    echo "✓ python3-picamera2 installed"
+fi
+
 echo ""
 echo "  Camera configuration complete"
 echo "  Test manually: libcamera-still -o test.jpg --nopreview"

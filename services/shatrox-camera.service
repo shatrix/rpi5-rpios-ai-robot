@@ -1,0 +1,17 @@
+[Unit]
+Description=Shatrox Persistent Camera Hub Service (Picamera2)
+Documentation=https://github.com/shatrix/rpi5-rpios-ai-robot
+After=local-fs.target systemd-tmpfiles-setup.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/camera_hub.py --config /etc/ai-chatbot/config.ini
+Restart=on-failure
+RestartSec=3
+User=root
+StandardOutput=journal
+StandardError=journal
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
