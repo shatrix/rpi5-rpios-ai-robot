@@ -169,6 +169,20 @@ if (
 ):
     target_cfg.set("camera", "nav_vision_resolution", NEW_NAV_RES)
     added.append("camera.nav_vision_resolution")
+# Remove legacy 'halt' from default stop_phrases (hallucinates on floor/motor noise);
+# preserve any custom user phrase list.
+LEGACY_STOP_PHRASES = "stop | stop now | stop moving | halt | cancel | cancel search | cancel exploring"
+NEW_STOP_PHRASES = default_cfg.get(
+    "stop_control",
+    "stop_phrases",
+    fallback="stop | stop now | stop moving | cancel | cancel search | cancel exploring",
+)
+if (
+    target_cfg.has_option("stop_control", "stop_phrases")
+    and target_cfg.get("stop_control", "stop_phrases").strip() == LEGACY_STOP_PHRASES
+):
+    target_cfg.set("stop_control", "stop_phrases", NEW_STOP_PHRASES)
+    added.append("stop_control.stop_phrases")
 if added:
     with open(target_path, "w") as f:
         target_cfg.write(f)
@@ -179,6 +193,52 @@ PYEOF
 fi
 
 echo "✓ Configuration checked"
+
+# Migrate existing /etc/motor-control/config.ini idempotently (preserving user overrides)
+if [ -f /etc/motor-control/config.ini ]; then
+    python3 - /etc/motor-control/config.ini << 'PYEOF'
+import configparser, sys
+
+target_path = sys.argv[1]
+defaults = {
+    "motors": {
+        "default_speed": "70",
+        "pwm_freq_hz": "1000",
+        "min_motor_threshold": "60",
+        "ramp_rate_pct_per_s": "220",
+        "control_hz": "30",
+        "emergency_brake_ms": "150",
+        "turn_duration_90deg": "0.70",
+    },
+    "sensors": {
+        "obstacle_distance_cm": "20",
+        "median_window": "3",
+    },
+    "avoidance": {
+        "behavior": "backup_and_turn",
+        "apf_enabled": "true",
+        "caution_distance_cm": "60",
+        "apf_steer_gain": "0.75",
+    },
+}
+cfg = configparser.ConfigParser()
+cfg.read(target_path)
+added = []
+for section, pairs in defaults.items():
+    if not cfg.has_section(section):
+        cfg.add_section(section)
+    for key, value in pairs.items():
+        if not cfg.has_option(section, key):
+            cfg.set(section, key, value)
+            added.append(f"{section}.{key}")
+if added:
+    with open(target_path, "w") as f:
+        cfg.write(f)
+    print(f"  ✓ Migrated motor config keys: {', '.join(added)}")
+else:
+    print("  ⊘ Motor configuration already up to date")
+PYEOF
+fi
 
 # Generate the remote API token once (preserved across reinstalls/updates)
 echo "→ Preparing remote API token..."

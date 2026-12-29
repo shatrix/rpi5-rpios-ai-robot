@@ -1365,6 +1365,7 @@ class RobotApi:
                     "camera_stream_profiles": sorted(STREAM_PROFILES.keys()),
                     "sse_events": True,
                     "hold_drive": True,
+                    "twist_drive": True,
                 },
             }
         )
@@ -1588,6 +1589,7 @@ class RobotApi:
                 "move_backward": "Moving backward.",
                 "turn_left": "Turning left.",
                 "turn_right": "Turning right.",
+                "drive_twist": "Driving.",
                 "explore_start": "Exploration started.",
                 "explore_stop": "Exploration stopped.",
                 "stop": "Motors stopped.",
@@ -1608,8 +1610,25 @@ class RobotApi:
             ok = response.get("status") == "ok"
             return self._action_result(ok, self._motor_message("stop", response), response)
         self._ensure_not_power_pending()
+        if action == "drive_twist":
+            linear = _require_number(body, "linear", default=0.0, minimum=-1.0, maximum=1.0)
+            angular = _require_number(body, "angular", default=0.0, minimum=-1.0, maximum=1.0)
+            ttl = _require_number(body, "ttl", default=0.55, minimum=0.2, maximum=1.0)
+            command = {
+                "action": "drive_twist",
+                "linear": round(linear, 3),
+                "angular": round(angular, 3),
+                "ttl": round(ttl, 2),
+            }
+            response = self._motor_call(command, timeout=1.2)
+            ok = response.get("status") == "ok"
+            return self._action_result(ok, self._motor_message("drive_twist", response), response)
         if action not in MOTION_ACTIONS:
-            raise ApiError(400, "invalid_action", "action must be one of: " + ", ".join(MOTION_ACTIONS))
+            raise ApiError(
+                400,
+                "invalid_action",
+                "action must be one of: " + ", ".join(list(MOTION_ACTIONS) + ["drive_twist"]),
+            )
         if body.get("hold") is True:
             speed = _require_number(body, "speed", default=80.0, minimum=0, maximum=100)
             ttl = _require_number(body, "ttl", default=0.55, minimum=0.2, maximum=1.0)

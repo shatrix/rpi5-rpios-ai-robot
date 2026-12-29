@@ -724,7 +724,7 @@ class AIChatBot:
         }
         config['stop_control'] = {
             'voice_stop_enabled': 'true',
-            'stop_phrases': 'stop | stop now | stop moving | halt | cancel | cancel search | cancel exploring',
+            'stop_phrases': 'stop | stop now | stop moving | cancel | cancel search | cancel exploring',
             'stop_listener_cooldown': '1.5',
             'clap_stop_enabled': 'true',
             'clap_min_rms': '800',
@@ -2993,6 +2993,7 @@ class AIChatBot:
         """Reset always-listening stop recognizer/detector when motion stops or pauses."""
         self._stop_voice_recognizer = None
         self._stop_listener_active = False
+        self._stop_partial_hits = 0
         if self.clap_detector is not None:
             self.clap_detector.reset()
 
@@ -3098,6 +3099,7 @@ class AIChatBot:
         if not self._stop_listener_active:
             self._stop_listener_active = True
             self._stop_voice_recognizer = None
+            self._stop_partial_hits = 0
             if self.clap_detector is not None:
                 self.clap_detector.reset()
 
@@ -3108,16 +3110,28 @@ class AIChatBot:
             if recognizer is not None:
                 try:
                     audio_bytes = audio_16k.tobytes() if hasattr(audio_16k, "tobytes") else bytes(audio_16k)
-                    if recognizer.AcceptWaveform(audio_bytes):
+                    is_final = bool(recognizer.AcceptWaveform(audio_bytes))
+                    if is_final:
                         text = json.loads(recognizer.Result()).get("text", "")
                     else:
                         text = json.loads(recognizer.PartialResult()).get("partial", "")
                     if contains_stop_phrase(text, self.stop_phrases):
-                        if self._trigger_stop_control(f"voice phrase '{text.strip()}'"):
-                            return True
+                        if is_final:
+                            self._stop_partial_hits = 0
+                            if self._trigger_stop_control(f"voice phrase '{text.strip()}'"):
+                                return True
+                        else:
+                            self._stop_partial_hits = getattr(self, "_stop_partial_hits", 0) + 1
+                            if self._stop_partial_hits >= 2:
+                                self._stop_partial_hits = 0
+                                if self._trigger_stop_control(f"voice phrase '{text.strip()}'"):
+                                    return True
+                    else:
+                        self._stop_partial_hits = 0
                 except Exception as e:
                     self.log(f"Stop listener error: {e}", "WARN")
                     self._stop_voice_recognizer = None
+                    self._stop_partial_hits = 0
 
         if self.clap_stop_enabled and self.clap_detector is not None:
             try:

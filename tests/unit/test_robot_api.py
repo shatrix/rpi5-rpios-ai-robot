@@ -832,6 +832,41 @@ def test_blocked_motion_returns_ok_false(api_env):
     assert "obstacle" in body["message"].lower()
 
 
+def test_info_advertises_twist_drive_and_control_motion_forwards_twist(api_env):
+    status, _, info = api_env.request("GET", "/api/v1/info")
+    assert status == 200
+    assert info["capabilities"]["twist_drive"] is True
+
+    status, _, body = api_env.request(
+        "POST",
+        "/api/v1/control/motion",
+        body={"action": "drive_twist", "linear": 0.72, "angular": -0.35, "ttl": 0.55},
+    )
+    assert status == 200
+    assert body["ok"] is True
+    forwarded = json.loads(api_env.motor.requests[-1])
+    assert forwarded == {
+        "action": "drive_twist",
+        "linear": 0.72,
+        "angular": -0.35,
+        "ttl": 0.55,
+    }
+
+    # Out-of-range linear or angular rejected with HTTP 400
+    status, _, _ = api_env.request(
+        "POST",
+        "/api/v1/control/motion",
+        body={"action": "drive_twist", "linear": 1.5, "angular": 0.0},
+    )
+    assert status == 400
+    status, _, _ = api_env.request(
+        "POST",
+        "/api/v1/control/motion",
+        body={"action": "drive_twist", "linear": 0.0, "angular": -1.2},
+    )
+    assert status == 400
+
+
 def test_stop_sends_stop_motion_and_motor_stop(api_env):
     status, _, body = api_env.request("POST", "/api/v1/control/stop", body={})
     assert status == 200

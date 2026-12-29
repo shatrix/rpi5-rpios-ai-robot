@@ -358,6 +358,46 @@ class RobotRepositoryTest {
     }
 
     @Test
+    fun motionSendsContinuousDriveTwistAndParsesTwistCapability() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody(
+                    """{
+                        "service":"shatrox-api",
+                        "api_version":1,
+                        "robot_name":"Shatrox Test",
+                        "server_id":"server-1",
+                        "certificate_fingerprint":"$fingerprint",
+                        "capabilities":{"hold_drive":true,"twist_drive":true}
+                    }"""
+                )
+        )
+        val infoRes = repository.info(profile)
+        assertTrue(infoRes is ApiResult.Success)
+        assertTrue((infoRes as ApiResult.Success).data.capabilities.twistDrive)
+        assertEquals("/api/v1/info", server.takeRequest().path)
+
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"ok":true,"message":"Driving."}""")
+        )
+        val twistRes = repository.motion(
+            profile,
+            MotionRequest(action = "drive_twist", linear = 0.7, angular = -0.3, ttl = 0.55),
+        )
+        assertTrue(twistRes is ApiResult.Success)
+        val req = server.takeRequest()
+        val body = req.body.readUtf8()
+        assertEquals("/api/v1/control/motion", req.path)
+        assertTrue(body.contains("\"action\":\"drive_twist\""))
+        assertTrue(body.contains("\"linear\":0.7"))
+        assertTrue(body.contains("\"angular\":-0.3"))
+        assertTrue(body.contains("\"ttl\":0.55"))
+    }
+
+    @Test
     fun roamingMatchVerifiesPinnedFingerprintAndServerId() {
         val sameRobotNewIp = DiscoveredRobot(
             host = "192.0.2.55",

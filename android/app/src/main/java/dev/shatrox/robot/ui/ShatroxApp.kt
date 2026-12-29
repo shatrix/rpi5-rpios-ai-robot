@@ -280,6 +280,7 @@ fun ShatroxApp(viewModel: RobotViewModel, state: RobotUiState) {
                         onMove = viewModel::sendMotion,
                         onStartHoldDrive = viewModel::startHoldDrive,
                         onUpdateHoldDrive = viewModel::updateHoldDrive,
+                        onUpdateTwistDrive = viewModel::updateTwistDrive,
                         onStopHoldDrive = viewModel::stopHoldDrive,
                         onStop = viewModel::stopRobot,
                         onExplore = viewModel::setExplore,

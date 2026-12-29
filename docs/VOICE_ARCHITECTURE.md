@@ -95,7 +95,7 @@ Key processes:
 | `web_search.py` | Brave Search API client, secret loader, trigger parser, sanitizer, prompt/fallback helpers | Query text/count only leaves Pi; raw/prefixed key file formats; bounded timeout/results/size; in-memory TTL cache; snippets treated as untrusted data; no robot tools exposed; optional default-location weather rewrite and Celsius/Fahrenheit conversion |
 | `repeat_command.py` | Deterministic repeat-after-me parser, payload cleaner, config/CLI helper | Earliest-priority `REPEAT_COMMAND`; anchored triggers after wake/politeness prefixes, negation/ambiguous-again guards, exact payload preservation with bound; no LLM/tools/network |
 | `tts_stream.py` | `SentenceChunker` and `TTSStreamer` synthesis/playback threads | Per-sentence Piper prefetch while previous sentence plays; process-group cancel; only fully played sentences enter history |
-| `motor_controller.py` | PCA9685 motors, ultrasonic safety, motion JSON, motor Unix socket | Timed socket moves/turns ACK immediately (`async: true`); generation-checked stop timer |
+| `motor_controller.py` | PCA9685 motors (1000 Hz PWM, 30 Hz ramping, TB6612FNG short-brake), median-filtered dual ultrasonic safety + APF steering, motion JSON, motor Unix socket | Timed socket moves/turns ACK immediately (`async: true`); `hold_drive` and continuous `drive_twist(linear, angular)` dead-man watchdogs; generation-checked stop timers |
 | `system_tools.py` | Tool functions, command regex category detection, Pulse/web/repeat Stage 1 categories, motor socket client | Naturalized response text before TTS; repeat checked first when enabled so payload command words are never actions; Pulse checked last so explicit action commands keep precedence; vision cancel events |
 | `voice_metrics.py` | Privacy-aware JSONL telemetry and summarizer | `include_text=false` by default; text/secret fields redacted |
 | `qml/shatrox-display.qml` | Robot face, Q&A drawer, and pairing overlay | Boots with the Rox app-icon badge (fades into the live face); `follow_up` renders as listening (or retains the `qa_hold` answer while a post-speech Q&A hold is active); polls `pairing.json`/`pairing-qr.png` to show QR, 6-digit code, fingerprint, countdown, and success/timeout/error states |
@@ -876,7 +876,7 @@ flowchart LR
     A -->|"POST /system/power (confirm + hold)"| R
     A -.->|"auto-roam: mDNS + /24 subnet probe (pinned fp + sid)"| R
     R -->|"chatbot socket: STATUS / TEXT_QUERY / ANNOUNCE / POWER_PREP / STOP_MOTION / START_RECORDING / STOP_RECORDING / CAMERA_CAPTURE / RESET"| C["ai-chatbot"]
-    R -->|"motor socket: get_status / move / hold_drive / stop / explore / behavior"| M["motor_controller"]
+    R -->|"motor socket: get_status / move / hold_drive / drive_twist / stop / explore / behavior"| M["motor_controller"]
     R -->|"read-only Pulse collectors"| D["system_diagnostics"]
     R -->|"camera lease + rpicam-vid frames"| CAM["Camera Module 3"]
     C -->|"camera_capture_slot"| CAM

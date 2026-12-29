@@ -122,19 +122,78 @@ if [ ! -f /etc/motor-control/config.ini ]; then
 [motors]
 # Default drive speed (0-100%); calibrated constants remain fallback
 default_speed = 70
+# PCA9685 PWM frequency in Hz (24-1526; rollback to 50)
+pwm_freq_hz = 1000
+# Minimum PWM duty (%) to overcome motor stall threshold
+min_motor_threshold = 60
+# Trapezoidal slew rate in %/s (0 disables ramping)
+ramp_rate_pct_per_s = 220
+# Ramped actuator update loop rate in Hz (10-60)
+control_hz = 30
+# Active TB6612FNG short-brake duration on emergency stop in ms (0 = coast only)
+emergency_brake_ms = 150
+# Calibrated 90-degree turn duration at 100% speed (s)
+turn_duration_90deg = 0.70
 
 [sensors]
 # Obstacle detection distance (cm)
 obstacle_distance_cm = 20
+# Sliding median window per ultrasonic sensor (1-5; 1 disables)
+median_window = 3
 
 [avoidance]
 # Obstacle behavior: stop_only | backup | backup_and_turn
 behavior = backup_and_turn
+# Proportional speed-shaping and APF steering in caution zone (false = binary cutoff)
+apf_enabled = true
+caution_distance_cm = 60
+apf_steer_gain = 0.75
 EOF
     chmod 644 /etc/motor-control/config.ini
     echo "✓ Configuration created: /etc/motor-control/config.ini"
 else
-    echo "⊘ Existing configuration preserved: /etc/motor-control/config.ini"
+    python3 - /etc/motor-control/config.ini << 'PYEOF'
+import configparser, sys
+
+target_path = sys.argv[1]
+defaults = {
+    "motors": {
+        "default_speed": "70",
+        "pwm_freq_hz": "1000",
+        "min_motor_threshold": "60",
+        "ramp_rate_pct_per_s": "220",
+        "control_hz": "30",
+        "emergency_brake_ms": "150",
+        "turn_duration_90deg": "0.70",
+    },
+    "sensors": {
+        "obstacle_distance_cm": "20",
+        "median_window": "3",
+    },
+    "avoidance": {
+        "behavior": "backup_and_turn",
+        "apf_enabled": "true",
+        "caution_distance_cm": "60",
+        "apf_steer_gain": "0.75",
+    },
+}
+cfg = configparser.ConfigParser()
+cfg.read(target_path)
+added = []
+for section, pairs in defaults.items():
+    if not cfg.has_section(section):
+        cfg.add_section(section)
+    for key, value in pairs.items():
+        if not cfg.has_option(section, key):
+            cfg.set(section, key, value)
+            added.append(f"{section}.{key}")
+if added:
+    with open(target_path, "w") as f:
+        cfg.write(f)
+    print(f"✓ Migrated /etc/motor-control/config.ini keys: {', '.join(added)}")
+else:
+    print("⊘ Existing configuration up to date: /etc/motor-control/config.ini")
+PYEOF
 fi
 
 # ============================================================================

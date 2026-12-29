@@ -14,6 +14,7 @@ import json
 import math
 import signal
 import configparser
+from collections import deque
 from typing import Dict
 import robot_ipc
 
@@ -71,17 +72,27 @@ OBSTACLE_BEHAVIOR_AVOID = "backup_and_turn" # Stop + back up + turn (full avoida
 BACKUP_DURATION = 1.0      # How long to back up
 BACKUP_SPEED = 50          # Speed when backing up (0-100)
 
-# Mecanum wheel turn calibration: seconds to turn 90° at 100% speed
-MECANUM_TURN_DURATION_90DEG = 0.65  # Calibrated for 48mm Mecanum wheels
+# Mecanum wheel turn calibration: seconds to turn 90° at 100% speed (1000Hz floor calibrated)
+MECANUM_TURN_DURATION_90DEG = 0.70  # Calibrated for 48mm Mecanum wheels
 
 AVOID_TURN_DURATION = MECANUM_TURN_DURATION_90DEG  # Turn ~90° when avoiding
 AVOID_TURN_SPEED = 100     # Speed when turning to avoid (full power for tank steering)
 
 # Speed limits (0-100%)
 DEFAULT_SPEED = 70
+EXPLORE_SPEED = 50        # Calm cruise speed during explore_mode
 MAX_SPEED = 100
 MIN_SPEED = 0
 MIN_MOTOR_THRESHOLD = 60  # Minimum PWM to overcome motor stall voltage
+PWM_FREQ_HZ = 1000        # Default PCA9685 PWM frequency for DC motors (rollback: 50)
+RAMP_RATE_PCT_PER_S = 220.0  # Trapezoidal slew rate in %/s (0 disables ramping)
+CONTROL_LOOP_HZ = 30.0    # Ramped actuator update loop rate
+EMERGENCY_BRAKE_MS = 150  # Brief TB6612FNG short-brake on emergency stop (0 = coast only)
+MEDIAN_FILTER_WINDOW = 3  # Sliding median window per ultrasonic channel (1 disables)
+APF_ENABLED = True        # Proportional speed-shaping + APF steering in caution zone
+CAUTION_DISTANCE_CM = 60.0  # Caution envelope start distance (cm)
+APF_STEER_GAIN = 0.75     # Repulsive steering bias gain in caution zone
+CORNER_ESCAPE_WINDOW_S = 4.0  # Repeated block window that escalates avoidance turn angle
 
 # Motor speed compensation (left motors run slower than right)
 # Increase left motor speed by this factor to drive straight
@@ -125,31 +136,81 @@ class MotorController:
         self.obstacle_right = False  # Right sensor detected obstacle
         # Optional INI overrides (falls back to verified calibrated module constants)
         motor_cfg = _load_optional_motor_config(MOTOR_CONFIG_FILE)
-        self.obstacle_distance_cm = motor_cfg.getfloat("sensors", "obstacle_distance_cm", fallback=OBSTACLE_DISTANCE_CM)
-        self.default_speed = motor_cfg.getint("motors", "default_speed", fallback=DEFAULT_SPEED)
+        self.obstacle_distance_cm = max(
+            5.0,
+            min(200.0, motor_cfg.getfloat("sensors", "obstacle_distance_cm", fallback=OBSTACLE_DISTANCE_CM)),
+        )
+        self.median_window = max(
+            1,
+            min(5, motor_cfg.getint("sensors", "median_window", fallback=MEDIAN_FILTER_WINDOW)),
+        )
+        self.default_speed = max(
+            MIN_SPEED,
+            min(MAX_SPEED, motor_cfg.getint("motors", "default_speed", fallback=DEFAULT_SPEED)),
+        )
+        self.pwm_freq_hz = max(
+            24,
+            min(1526, motor_cfg.getint("motors", "pwm_freq_hz", fallback=PWM_FREQ_HZ)),
+        )
+        self.min_motor_threshold = max(
+            0,
+            min(90, motor_cfg.getint("motors", "min_motor_threshold", fallback=MIN_MOTOR_THRESHOLD)),
+        )
+        self.ramp_rate_pct_per_s = max(
+            0.0,
+            min(1000.0, motor_cfg.getfloat("motors", "ramp_rate_pct_per_s", fallback=RAMP_RATE_PCT_PER_S)),
+        )
+        self.control_hz = max(
+            10.0,
+            min(60.0, motor_cfg.getfloat("motors", "control_hz", fallback=CONTROL_LOOP_HZ)),
+        )
+        self.emergency_brake_ms = max(
+            0,
+            min(500, motor_cfg.getint("motors", "emergency_brake_ms", fallback=EMERGENCY_BRAKE_MS)),
+        )
+        self.turn_duration_90deg = max(
+            0.2,
+            min(3.0, motor_cfg.getfloat("motors", "turn_duration_90deg", fallback=MECANUM_TURN_DURATION_90DEG)),
+        )
         self.current_speed = self.default_speed
         self.sensor_thread = None
         self.socket_thread = None
+        self.control_thread = None
         
         # Obstacle avoidance settings
         cfg_behavior = motor_cfg.get("avoidance", "behavior", fallback=OBSTACLE_BEHAVIOR_AVOID).strip()
         if cfg_behavior not in (OBSTACLE_BEHAVIOR_STOP, OBSTACLE_BEHAVIOR_BACKUP, OBSTACLE_BEHAVIOR_AVOID):
             cfg_behavior = OBSTACLE_BEHAVIOR_AVOID
         self.obstacle_behavior = cfg_behavior
+        self.apf_enabled = motor_cfg.getboolean("avoidance", "apf_enabled", fallback=APF_ENABLED)
+        raw_caution = motor_cfg.getfloat("avoidance", "caution_distance_cm", fallback=CAUTION_DISTANCE_CM)
+        self.caution_distance_cm = max(self.obstacle_distance_cm + 5.0, min(300.0, raw_caution))
+        self.apf_steer_gain = max(
+            0.0,
+            min(2.0, motor_cfg.getfloat("avoidance", "apf_steer_gain", fallback=APF_STEER_GAIN)),
+        )
         self.is_moving_forward = False  # Track if actively moving forward
         self.avoidance_in_progress = False  # Prevent re-triggering during avoidance
         self.explore_mode = False  # When True, auto-resume forward after obstacle avoidance
         
-        # Last sensor readings (for status reporting)
+        # Last sensor readings (for status reporting) and sliding median buffers
         self.last_distance_left = MAX_SENSOR_DISTANCE
         self.last_distance_right = MAX_SENSOR_DISTANCE
+        self._left_window = deque(maxlen=self.median_window)
+        self._right_window = deque(maxlen=self.median_window)
         self._sensor_lock = threading.Lock()
         self._hw_lock = threading.RLock()
         self._motion_lock = threading.Lock()
         self._motion_generation = 0
         self._motion_generation_lock = threading.Lock()
         self._hold_timer = None
+        self._brake_release_timer = None
         self._active_avoidance_cancel = None
+        self._last_avoidance_ts = 0.0
+        self._target_left = 0.0
+        self._target_right = 0.0
+        self._current_left = 0.0
+        self._current_right = 0.0
         self._motion_action = "stopped"
         self._motion_obstacle = "none"
         self._write_motion_state("stopped", "none", force=True)
@@ -164,8 +225,8 @@ class MotorController:
         try:
             # Use Waveshare's PCA9685 class directly (uses smbus)
             self.pca = WavesharePCA9685(0x40, debug=False)
-            self.pca.setPWMFreq(50)  # 50Hz  
-            self.log("PCA9685 initialized at 50Hz (Waveshare implementation)")
+            self.pca.setPWMFreq(self.pwm_freq_hz)
+            self.log(f"PCA9685 initialized at {self.pwm_freq_hz}Hz (Waveshare implementation)")
         except Exception as e:
             self.log(f"ERROR: Failed to initialize PCA9685: {e}")
             raise
@@ -355,9 +416,66 @@ class MotorController:
         return min(left, right)
     
     
+    def _push_filtered_distance(self, window: deque, raw_value: float) -> float:
+        """Append raw reading to sliding window and return median to reject single-ping spikes."""
+        window.append(float(raw_value))
+        ordered = sorted(window)
+        return ordered[len(ordered) // 2]
+
+    def _effective_stop_distance_cm(self) -> float:
+        """Speed-scaled danger cutoff when APF is active and moving fast forward."""
+        base = getattr(self, "obstacle_distance_cm", OBSTACLE_DISTANCE_CM)
+        if not getattr(self, "apf_enabled", False) or not self.is_moving_forward:
+            return base
+        fwd_pct = max(0.0, min(self._current_left, self._current_right))
+        if fwd_pct <= 70.0:
+            return base
+        # Add up to +6 cm at 100% forward speed to compensate for momentum
+        extra = ((fwd_pct - 70.0) / 30.0) * 6.0
+        return min(self.caution_distance_cm - 5.0, base + extra)
+
+    def _apply_explore_apf(self, left_distance: float, right_distance: float):
+        """Proportional speed-shaping and repulsive APF steering during explore_mode."""
+        stop_cm = self._effective_stop_distance_cm()
+        caution_cm = getattr(self, "caution_distance_cm", CAUTION_DISTANCE_CM)
+        span = max(1.0, caution_cm - stop_cm)
+        min_d = min(left_distance, right_distance)
+        if min_d >= caution_cm:
+            # Match calm explore cruise speed in clear space (no speedup vs legacy explore)
+            left_pct = float(EXPLORE_SPEED)
+            right_pct = float(EXPLORE_SPEED)
+        else:
+            v_scale = max(0.35, min(1.0, (min_d - stop_cm) / span))
+            r_left = max(0.0, (caution_cm - left_distance) / span) if left_distance < caution_cm else 0.0
+            r_right = max(0.0, (caution_cm - right_distance) / span) if right_distance < caution_cm else 0.0
+            # ROS CCW convention on this chassis: angular > 0 turns LEFT, angular < 0 turns RIGHT.
+            # Left closer -> steer right (negative); right closer -> steer left (positive).
+            w_repulse = max(-0.55, min(0.55, self.apf_steer_gain * (r_right - r_left)))
+            left_pct, right_pct = self._mix_twist(0.35 * v_scale, w_repulse)
+        with self._hw_lock:
+            if not self.running or not self.explore_mode or not self.is_moving_forward or self.avoidance_in_progress:
+                return
+            self._set_channel_targets_locked(left_pct, right_pct)
+
+    def _ramp_compensated_duration(self, speed: int, base_duration: float) -> float:
+        """Add exact integral ramp-up compensation so ramped timed turns reach target angle."""
+        if base_duration <= 0.0:
+            return base_duration
+        rate = float(getattr(self, "ramp_rate_pct_per_s", 0.0))
+        floor = float(getattr(self, "min_motor_threshold", MIN_MOTOR_THRESHOLD))
+        spd = max(floor, float(speed))
+        if rate <= 0.0 or spd <= floor:
+            return base_duration
+        t_ramp = (spd - floor) / rate
+        lost_time = 0.5 * t_ramp * ((spd - floor) / spd)
+        return base_duration + min(lost_time, base_duration * 0.5)
+
     def obstacle_monitoring_loop(self):
         """Background thread to continuously monitor for obstacles using BOTH sensors"""
-        self.log(f"Obstacle monitoring started (dual sensors, confirm={OBSTACLE_CONFIRM_COUNT}, gap={int(INTER_SENSOR_DELAY*1000)}ms)")
+        self.log(
+            f"Obstacle monitoring started (dual sensors, median={self.median_window}, "
+            f"confirm={OBSTACLE_CONFIRM_COUNT}, apf={self.apf_enabled}, gap={int(INTER_SENSOR_DELAY*1000)}ms)"
+        )
         self.last_turn_was_left = False  # Alternate turn direction when both blocked
         left_hits = 0
         right_hits = 0
@@ -365,21 +483,26 @@ class MotorController:
         while self.running:
             try:
                 # Read left sensor, wait 50ms for acoustic echoes to decay, then read right sensor
-                left_distance = self.read_distance_left()
+                raw_left = self.read_distance_left()
+                left_distance = self._push_filtered_distance(self._left_window, raw_left)
                 self.last_distance_left = left_distance
                 if not self.running:
                     break
                 time.sleep(INTER_SENSOR_DELAY)
                 
-                right_distance = self.read_distance_right()
+                raw_right = self.read_distance_right()
+                right_distance = self._push_filtered_distance(self._right_window, raw_right)
                 self.last_distance_right = right_distance
                 
-                # Require OBSTACLE_CONFIRM_COUNT consecutive hits per sensor to reject stray echoes
-                threshold = getattr(self, "obstacle_distance_cm", OBSTACLE_DISTANCE_CM)
+                # Only use confirm=1 once the >=3-sample median window is actually full;
+                # while warming up (after startup or post-avoidance clear), require 2 hits.
+                threshold = self._effective_stop_distance_cm()
                 left_hits = (left_hits + 1) if left_distance < threshold else 0
                 right_hits = (right_hits + 1) if right_distance < threshold else 0
-                left_obstacle = left_hits >= OBSTACLE_CONFIRM_COUNT
-                right_obstacle = right_hits >= OBSTACLE_CONFIRM_COUNT
+                left_confirm = 1 if (self.median_window >= 3 and len(self._left_window) >= self.median_window) else OBSTACLE_CONFIRM_COUNT
+                right_confirm = 1 if (self.median_window >= 3 and len(self._right_window) >= self.median_window) else OBSTACLE_CONFIRM_COUNT
+                left_obstacle = left_hits >= left_confirm
+                right_obstacle = right_hits >= right_confirm
                 any_obstacle = left_obstacle or right_obstacle
                 
                 # Update obstacle flags
@@ -405,6 +528,8 @@ class MotorController:
                         self.perform_obstacle_avoidance(verify_clear=True)
                         left_hits = 0
                         right_hits = 0
+                        self._left_window.clear()
+                        self._right_window.clear()
                         self.obstacle_detected = False
                         self.obstacle_left = False
                         self.obstacle_right = False
@@ -421,6 +546,13 @@ class MotorController:
                         and right_hits == 0
                     ):
                         self._raw_move_forward_continuous(speed=50)
+                    elif (
+                        self.explore_mode
+                        and self.is_moving_forward
+                        and not self.avoidance_in_progress
+                        and self.apf_enabled
+                    ):
+                        self._apply_explore_apf(left_distance, right_distance)
                 
                 time.sleep(SENSOR_READ_INTERVAL)
                 
@@ -456,8 +588,8 @@ class MotorController:
             self._invalidate_motion_generation()
 
         try:
-            # First, always stop motors (but preserve explore_mode)
-            self._stop_motors()
+            # First, always stop motors with active short-brake (preserve explore_mode)
+            self._stop_motors(emergency=True)
             self.log(f"Avoidance: behavior={self.obstacle_behavior}")
 
             if cancel_event.is_set():
@@ -476,6 +608,18 @@ class MotorController:
 
             elif self.obstacle_behavior == OBSTACLE_BEHAVIOR_AVOID:
                 # Full avoidance: back up + turn AWAY from obstacle
+                now = time.monotonic()
+                escalated = (
+                    self._last_avoidance_ts > 0.0
+                    and (now - self._last_avoidance_ts) <= CORNER_ESCAPE_WINDOW_S
+                )
+                self._last_avoidance_ts = now
+                turn_duration = AVOID_TURN_DURATION * (1.6 if escalated else 1.0)
+                if escalated:
+                    self.log(
+                        f"Avoidance: repeated block within {CORNER_ESCAPE_WINDOW_S:.0f}s, "
+                        f"escalating turn to {turn_duration:.2f}s"
+                    )
                 self.log(f"Avoidance: backing up for {BACKUP_DURATION}s")
                 if not self._wait_avoidance(0.2, cancel_event):
                     return
@@ -487,22 +631,22 @@ class MotorController:
                 if self.obstacle_left and self.obstacle_right:
                     # Both sides blocked: alternate turn direction to avoid loops
                     if self.last_turn_was_left:
-                        self.log(f"Avoidance: BOTH blocked, turning RIGHT for {AVOID_TURN_DURATION}s")
-                        self._raw_turn_right(AVOID_TURN_SPEED, AVOID_TURN_DURATION)
+                        self.log(f"Avoidance: BOTH blocked, turning RIGHT for {turn_duration:.2f}s")
+                        self._raw_turn_right(AVOID_TURN_SPEED, turn_duration)
                         self.last_turn_was_left = False
                     else:
-                        self.log(f"Avoidance: BOTH blocked, turning LEFT for {AVOID_TURN_DURATION}s")
-                        self._raw_turn_left(AVOID_TURN_SPEED, AVOID_TURN_DURATION)
+                        self.log(f"Avoidance: BOTH blocked, turning LEFT for {turn_duration:.2f}s")
+                        self._raw_turn_left(AVOID_TURN_SPEED, turn_duration)
                         self.last_turn_was_left = True
                 elif self.obstacle_left:
                     # Left obstacle: turn RIGHT (away from obstacle)
-                    self.log(f"Avoidance: LEFT obstacle, turning RIGHT for {AVOID_TURN_DURATION}s")
-                    self._raw_turn_right(AVOID_TURN_SPEED, AVOID_TURN_DURATION)
+                    self.log(f"Avoidance: LEFT obstacle, turning RIGHT for {turn_duration:.2f}s")
+                    self._raw_turn_right(AVOID_TURN_SPEED, turn_duration)
                     self.last_turn_was_left = False
                 else:
                     # Right obstacle: turn LEFT (away from obstacle)
-                    self.log(f"Avoidance: RIGHT obstacle, turning LEFT for {AVOID_TURN_DURATION}s")
-                    self._raw_turn_left(AVOID_TURN_SPEED, AVOID_TURN_DURATION)
+                    self.log(f"Avoidance: RIGHT obstacle, turning LEFT for {turn_duration:.2f}s")
+                    self._raw_turn_left(AVOID_TURN_SPEED, turn_duration)
                     self.last_turn_was_left = True
 
                 if not cancel_event.is_set():
@@ -555,10 +699,7 @@ class MotorController:
             if cancel_event is not None and cancel_event.is_set():
                 return
             self._write_motion_state(action="moving_backward")
-            self.set_motor_speed(0, speed)
-            self.set_motor_speed(1, speed)
-            self.set_motor_direction(0, 'backward')
-            self.set_motor_direction(1, 'backward')
+            self._set_channel_targets_locked(-float(speed), -float(speed))
         self._wait_avoidance(duration, cancel_event)
         self._stop_motors()  # Don't clear explore_mode
 
@@ -578,10 +719,7 @@ class MotorController:
             self.is_moving_forward = True
             self._write_motion_state(action="exploring")
             self.log(f"FORWARD at {speed}% (explore resume)")
-            self.set_motor_speed(0, speed)
-            self.set_motor_speed(1, speed)
-            self.set_motor_direction(0, 'forward')
-            self.set_motor_direction(1, 'forward')
+            self._set_channel_targets_locked(float(speed), float(speed))
 
     def _raw_turn_left(self, speed: int, duration: float):
         """Internal: turn left without clearing explore_mode (for avoidance)
@@ -595,11 +733,8 @@ class MotorController:
             if cancel_event is not None and cancel_event.is_set():
                 return
             self._write_motion_state(action="turning_left")
-            self.set_motor_speed(0, speed)
-            self.set_motor_speed(1, speed)
-            self.set_motor_direction(0, 'forward')   # Left forward
-            self.set_motor_direction(1, 'backward')  # Right backward
-        self._wait_avoidance(duration, cancel_event)
+            self._set_channel_targets_locked(float(speed), -float(speed))
+        self._wait_avoidance(self._ramp_compensated_duration(speed, duration), cancel_event)
         self._stop_motors()
 
     def _raw_turn_right(self, speed: int, duration: float):
@@ -614,11 +749,8 @@ class MotorController:
             if cancel_event is not None and cancel_event.is_set():
                 return
             self._write_motion_state(action="turning_right")
-            self.set_motor_speed(0, speed)
-            self.set_motor_speed(1, speed)
-            self.set_motor_direction(0, 'backward')  # Left backward
-            self.set_motor_direction(1, 'forward')   # Right forward
-        self._wait_avoidance(duration, cancel_event)
+            self._set_channel_targets_locked(-float(speed), float(speed))
+        self._wait_avoidance(self._ramp_compensated_duration(speed, duration), cancel_event)
         self._stop_motors()
     
     
@@ -626,7 +758,7 @@ class MotorController:
         """
         Set motor direction using Waveshare TB6612FNG logic
         motor: 0=left(A), 1=right(B)
-        direction: 'forward', 'backward', or 'stop'
+        direction: 'forward', 'backward', 'brake', or 'stop'
         """
         with self._hw_lock:
             if motor == 0:  # Motor A (left)
@@ -636,7 +768,10 @@ class MotorController:
                 elif direction == 'backward':
                     self.pca.setLevel(self.AIN1, 1)
                     self.pca.setLevel(self.AIN2, 0)
-                else:  # stop
+                elif direction == 'brake':
+                    self.pca.setLevel(self.AIN1, 1)
+                    self.pca.setLevel(self.AIN2, 1)
+                else:  # stop (coast)
                     self.pca.setLevel(self.AIN1, 0)
                     self.pca.setLevel(self.AIN2, 0)
             else:  # Motor B (right)
@@ -646,15 +781,18 @@ class MotorController:
                 elif direction == 'backward':
                     self.pca.setLevel(self.BIN1, 1)
                     self.pca.setLevel(self.BIN2, 0)
-                else:  # stop
+                elif direction == 'brake':
+                    self.pca.setLevel(self.BIN1, 1)
+                    self.pca.setLevel(self.BIN2, 1)
+                else:  # stop (coast)
                     self.pca.setLevel(self.BIN1, 0)
                     self.pca.setLevel(self.BIN2, 0)
 
-    def set_motor_speed(self, motor, speed):
+    def set_motor_speed(self, motor, speed, apply_threshold: bool = True):
         """
         Set motor speed using PWM duty cycle (0-100%)
         motor: 0=left(A), 1=right(B)
-        speed: 0-100, but minimum threshold applied to overcome stall voltage
+        speed: 0-100, with optional minimum stall threshold applied
         Left motor gets compensated to balance asymmetric motor speeds.
         """
         if speed > 100:
@@ -662,27 +800,212 @@ class MotorController:
         if speed < 0:
             speed = 0
 
-        # Apply minimum threshold to overcome motor stall voltage
-        # (motors need ~40% PWM to start spinning reliably)
-        if speed > 0 and speed < MIN_MOTOR_THRESHOLD:
-            speed = MIN_MOTOR_THRESHOLD
+        threshold = getattr(self, "min_motor_threshold", MIN_MOTOR_THRESHOLD)
+        if apply_threshold and speed > 0 and speed < threshold:
+            speed = threshold
 
         with self._hw_lock:
             if motor == 0:  # Motor A (Left) - apply compensation for slower left side
                 compensated_speed = min(100, int(speed * LEFT_SPEED_COMPENSATION))
                 self.pca.setDutycycle(self.PWMA, compensated_speed)
             else:  # Motor B (Right)
-                self.pca.setDutycycle(self.PWMB, speed)
+                self.pca.setDutycycle(self.PWMB, int(speed))
 
-    def _stop_motors(self):
-        """Internal: Stop motors without clearing explore_mode (for avoidance routines)"""
+    def _cancel_brake_timer_locked(self):
+        """Cancel any pending short-brake release timer (caller holds _hw_lock)."""
+        timer = getattr(self, "_brake_release_timer", None)
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+            self._brake_release_timer = None
+
+    def _normalize_target_pct(self, signed_speed: float) -> float:
+        """Clamp signed speed to [-100, 100] and enforce min_motor_threshold on non-zero targets."""
+        mag = min(100.0, abs(float(signed_speed)))
+        if mag < 0.5:
+            return 0.0
+        threshold = float(getattr(self, "min_motor_threshold", MIN_MOTOR_THRESHOLD))
+        if mag < threshold:
+            mag = threshold
+        return mag if signed_speed > 0 else -mag
+
+    def _write_hw_signed_locked(self, left_signed: float, right_signed: float, apply_threshold: bool = False):
+        """Write signed [-100, 100] left/right commands to PCA9685 (caller holds _hw_lock)."""
+        for motor, val in ((0, left_signed), (1, right_signed)):
+            mag = min(100.0, abs(float(val)))
+            if mag < 0.5:
+                self.set_motor_speed(motor, 0, apply_threshold=False)
+                self.set_motor_direction(motor, 'stop')
+            else:
+                self.set_motor_speed(motor, int(round(mag)), apply_threshold=apply_threshold)
+                self.set_motor_direction(motor, 'forward' if val > 0 else 'backward')
+
+    def _ramping_active(self) -> bool:
+        """True when background 30Hz ramp loop is running with positive slew rate."""
+        return (
+            getattr(self, "ramp_rate_pct_per_s", 0.0) > 0.0
+            and self.control_thread is not None
+            and self.control_thread.is_alive()
+        )
+
+    def _set_channel_targets_locked(self, left_signed: float, right_signed: float, immediate: bool = False):
+        """Set signed [-100, 100] left/right targets; apply immediately if ramp loop is inactive."""
+        self._cancel_brake_timer_locked()
+        left_norm = self._normalize_target_pct(left_signed)
+        right_norm = self._normalize_target_pct(right_signed)
+        self._target_left = left_norm
+        self._target_right = right_norm
+        if immediate or not self._ramping_active():
+            self._current_left = left_norm
+            self._current_right = right_norm
+            self._write_hw_signed_locked(left_norm, right_norm, apply_threshold=True)
+
+    def _ramp_step(self, dt: float) -> bool:
+        """Advance current signed speeds toward target by slew limit; returns True if hardware updated."""
+        rate = getattr(self, "ramp_rate_pct_per_s", 0.0)
         with self._hw_lock:
+            if rate <= 0.0:
+                if self._current_left == self._target_left and self._current_right == self._target_right:
+                    return False
+                self._current_left = self._target_left
+                self._current_right = self._target_right
+                self._write_hw_signed_locked(self._current_left, self._current_right, apply_threshold=True)
+                return True
+            max_delta = rate * max(0.0, float(dt))
+            deadband = float(getattr(self, "min_motor_threshold", MIN_MOTOR_THRESHOLD))
+            cutoff = deadband * 0.75
+            changed = False
+            for attr_cur, attr_tgt in (("_current_left", "_target_left"), ("_current_right", "_target_right")):
+                cur = getattr(self, attr_cur)
+                tgt = getattr(self, attr_tgt)
+                diff = tgt - cur
+                if abs(diff) <= 1e-6:
+                    continue
+                if abs(cur) < 0.5 and abs(tgt) >= 0.5:
+                    # Skip the stalled-coil deadband on start to prevent pre-spin PWM whine
+                    start_mag = min(abs(tgt), max(deadband, max_delta))
+                    nxt = start_mag if tgt > 0 else -start_mag
+                elif (cur > 0 and tgt < 0) or (cur < 0 and tgt > 0):
+                    # Reversing: ramp down to zero first, snapping past stall cutoff
+                    if abs(cur) <= max_delta or (abs(cur) - max_delta) < cutoff:
+                        nxt = 0.0
+                    else:
+                        nxt = cur - max_delta if cur > 0 else cur + max_delta
+                elif abs(tgt) < 0.5:
+                    # Decelerating to rest: snap to zero once below running stall cutoff
+                    if abs(cur) <= max_delta or (abs(cur) - max_delta) < cutoff:
+                        nxt = 0.0
+                    else:
+                        nxt = cur - max_delta if cur > 0 else cur + max_delta
+                elif abs(diff) <= max_delta:
+                    nxt = tgt
+                else:
+                    nxt = cur + (max_delta if diff > 0 else -max_delta)
+                setattr(self, attr_cur, nxt)
+                changed = True
+            if changed:
+                self._write_hw_signed_locked(self._current_left, self._current_right, apply_threshold=False)
+            return changed
+
+    def _control_loop(self):
+        """Background 30Hz trapezoidal ramp control loop."""
+        period = 1.0 / max(10.0, getattr(self, "control_hz", CONTROL_LOOP_HZ))
+        last = time.monotonic()
+        while self.running:
+            time.sleep(period)
+            now = time.monotonic()
+            dt = min(0.2, max(0.001, now - last))
+            last = now
+            try:
+                self._ramp_step(dt)
+            except Exception as e:
+                self.log(f"Control loop error: {e}", "ERROR")
+
+    def _mix_twist(self, linear: float, angular: float):
+        """Mix ROS-style (linear, angular) in [-1, 1] into chassis-signed (left_pct, right_pct).
+
+        On this chassis wiring: turn_left = Ch0 fwd (+), Ch1 bwd (-); turn_right = Ch0 bwd (-), Ch1 fwd (+).
+        Therefore with ROS CCW convention (angular > 0 = turn left):
+            ch_left = linear + angular
+            ch_right = linear - angular
+        Normalized proportionally when max(|L|, |R|) > 1.0 so arc curvature is preserved.
+        """
+        lin = max(-1.0, min(1.0, float(linear)))
+        ang = max(-1.0, min(1.0, float(angular)))
+        raw_left = lin + ang
+        raw_right = lin - ang
+        peak = max(abs(raw_left), abs(raw_right))
+        if peak > 1.0:
+            raw_left /= peak
+            raw_right /= peak
+
+        threshold = float(getattr(self, "min_motor_threshold", MIN_MOTOR_THRESHOLD))
+
+        def _scale(val: float) -> float:
+            mag = abs(val)
+            if mag < 0.05:
+                return 0.0
+            eff = threshold + (100.0 - threshold) * ((mag - 0.05) / 0.95)
+            eff = max(threshold, min(100.0, eff))
+            return eff if val > 0 else -eff
+
+        return _scale(raw_left), _scale(raw_right)
+
+    def _stop_motors(self, emergency: bool = False):
+        """Internal: Stop motors without clearing explore_mode (for avoidance routines).
+
+        When emergency=True and motors were energized, briefly applies TB6612FNG
+        short-brake (IN1=1, IN2=1, PWM=0) before releasing to coast.
+        """
+        with self._hw_lock:
+            self._cancel_brake_timer_locked()
+            was_moving = (
+                abs(self._current_left) >= 0.5
+                or abs(self._current_right) >= 0.5
+                or abs(self._target_left) >= 0.5
+                or abs(self._target_right) >= 0.5
+            )
+            self._target_left = 0.0
+            self._target_right = 0.0
+            self._current_left = 0.0
+            self._current_right = 0.0
             self._write_motion_state(action="stopped")
             try:
-                self.set_motor_speed(0, 0)  # Left
-                self.set_motor_speed(1, 0)  # Right
-                self.set_motor_direction(0, 'stop')
-                self.set_motor_direction(1, 'stop')
+                self.set_motor_speed(0, 0, apply_threshold=False)
+                self.set_motor_speed(1, 0, apply_threshold=False)
+                brake_ms = getattr(self, "emergency_brake_ms", 0)
+                if emergency and was_moving and brake_ms > 0:
+                    self.set_motor_direction(0, 'brake')
+                    self.set_motor_direction(1, 'brake')
+                    with self._motion_generation_lock:
+                        brake_gen = self._motion_generation
+
+                    def _release_brake():
+                        with self._hw_lock:
+                            with self._motion_generation_lock:
+                                cur_gen = self._motion_generation
+                            if (
+                                cur_gen != brake_gen
+                                or abs(self._target_left) >= 0.5
+                                or abs(self._target_right) >= 0.5
+                            ):
+                                return
+                            self._brake_release_timer = None
+                            try:
+                                self.set_motor_direction(0, 'stop')
+                                self.set_motor_direction(1, 'stop')
+                            except Exception:
+                                pass
+
+                    timer = threading.Timer(brake_ms / 1000.0, _release_brake)
+                    timer.daemon = True
+                    self._brake_release_timer = timer
+                    timer.start()
+                else:
+                    self.set_motor_direction(0, 'stop')
+                    self.set_motor_direction(1, 'stop')
             except Exception as e:
                 self.log(f"Stop motors error: {e}", "ERROR")
 
@@ -744,10 +1067,7 @@ class MotorController:
             self.is_moving_forward = True
             self._write_motion_state(action="exploring" if self.explore_mode else "moving_forward")
             self.log(f"FORWARD at {speed}%")
-            self.set_motor_speed(0, speed)
-            self.set_motor_speed(1, speed)
-            self.set_motor_direction(0, 'forward')
-            self.set_motor_direction(1, 'forward')
+            self._set_channel_targets_locked(float(speed), float(speed))
         self._schedule_timed_stop(generation, duration, "FORWARD")
         return True
 
@@ -765,10 +1085,7 @@ class MotorController:
                 return True
             self._write_motion_state(action="moving_backward")
             self.log(f"BACKWARD at {speed}%")
-            self.set_motor_speed(0, speed)
-            self.set_motor_speed(1, speed)
-            self.set_motor_direction(0, 'backward')
-            self.set_motor_direction(1, 'backward')
+            self._set_channel_targets_locked(-float(speed), -float(speed))
         self._schedule_timed_stop(generation, duration, "BACKWARD")
         return True
 
@@ -776,8 +1093,9 @@ class MotorController:
         """Start non-blocking left turn (socket command path)."""
         speed = 100 if speed is None else speed
         speed = max(MIN_SPEED, min(MAX_SPEED, speed))
-        base_duration = (angle / 90.0) * MECANUM_TURN_DURATION_90DEG
-        duration = base_duration * (100.0 / max(speed, MIN_MOTOR_THRESHOLD))
+        threshold = max(1, getattr(self, "min_motor_threshold", MIN_MOTOR_THRESHOLD))
+        base_duration = (angle / 90.0) * getattr(self, "turn_duration_90deg", MECANUM_TURN_DURATION_90DEG)
+        duration = self._ramp_compensated_duration(speed, base_duration * (100.0 / max(speed, threshold)))
         with self._hw_lock:
             self._cancel_hold_timer_locked()
             generation = self._next_motion_generation()
@@ -787,11 +1105,8 @@ class MotorController:
                 self._stop_motors()
                 return True
             self._write_motion_state(action="turning_left")
-            self.log(f"TURN LEFT ~{angle}° at {speed}% duration:{duration:.1f}s")
-            self.set_motor_speed(0, speed)
-            self.set_motor_speed(1, speed)
-            self.set_motor_direction(0, 'forward')
-            self.set_motor_direction(1, 'backward')
+            self.log(f"TURN LEFT ~{angle}° at {speed}% duration:{duration:.2f}s")
+            self._set_channel_targets_locked(float(speed), -float(speed))
         self._schedule_timed_stop(generation, duration, "TURN LEFT")
         return True
 
@@ -799,8 +1114,9 @@ class MotorController:
         """Start non-blocking right turn (socket command path)."""
         speed = 100 if speed is None else speed
         speed = max(MIN_SPEED, min(MAX_SPEED, speed))
-        base_duration = (angle / 90.0) * MECANUM_TURN_DURATION_90DEG
-        duration = base_duration * (100.0 / max(speed, MIN_MOTOR_THRESHOLD))
+        threshold = max(1, getattr(self, "min_motor_threshold", MIN_MOTOR_THRESHOLD))
+        base_duration = (angle / 90.0) * getattr(self, "turn_duration_90deg", MECANUM_TURN_DURATION_90DEG)
+        duration = self._ramp_compensated_duration(speed, base_duration * (100.0 / max(speed, threshold)))
         with self._hw_lock:
             self._cancel_hold_timer_locked()
             generation = self._next_motion_generation()
@@ -810,30 +1126,27 @@ class MotorController:
                 self._stop_motors()
                 return True
             self._write_motion_state(action="turning_right")
-            self.log(f"TURN RIGHT ~{angle}° at {speed}% duration:{duration:.1f}s")
-            self.set_motor_speed(0, speed)
-            self.set_motor_speed(1, speed)
-            self.set_motor_direction(0, 'backward')
-            self.set_motor_direction(1, 'forward')
+            self.log(f"TURN RIGHT ~{angle}° at {speed}% duration:{duration:.2f}s")
+            self._set_channel_targets_locked(-float(speed), float(speed))
         self._schedule_timed_stop(generation, duration, "TURN RIGHT")
         return True
 
     def start_hold_drive(self, direction: str, speed: int = None, ttl: float = 0.55) -> bool:
         """Drive continuously while a dead-man heartbeat refreshes within ttl seconds."""
         direction_map = {
-            "forward": ("moving_forward", "forward", "forward"),
-            "move_forward": ("moving_forward", "forward", "forward"),
-            "backward": ("moving_backward", "backward", "backward"),
-            "move_backward": ("moving_backward", "backward", "backward"),
-            "left": ("turning_left", "forward", "backward"),
-            "turn_left": ("turning_left", "forward", "backward"),
-            "right": ("turning_right", "backward", "forward"),
-            "turn_right": ("turning_right", "backward", "forward"),
+            "forward": ("moving_forward", 1.0, 1.0),
+            "move_forward": ("moving_forward", 1.0, 1.0),
+            "backward": ("moving_backward", -1.0, -1.0),
+            "move_backward": ("moving_backward", -1.0, -1.0),
+            "left": ("turning_left", 1.0, -1.0),
+            "turn_left": ("turning_left", 1.0, -1.0),
+            "right": ("turning_right", -1.0, 1.0),
+            "turn_right": ("turning_right", -1.0, 1.0),
         }
         spec = direction_map.get(str(direction or "").strip().lower())
         if spec is None:
             raise ValueError(f"Invalid hold_drive direction: {direction}")
-        motion_state, left_dir, right_dir = spec
+        motion_state, left_sign, right_sign = spec
         if motion_state == "moving_forward" and self.obstacle_detected:
             self.log("Cannot hold-drive forward: obstacle detected", "WARNING")
             return False
@@ -852,10 +1165,7 @@ class MotorController:
                 return True
             self.is_moving_forward = (motion_state == "moving_forward")
             self._write_motion_state(action=motion_state)
-            self.set_motor_speed(0, speed)
-            self.set_motor_speed(1, speed)
-            self.set_motor_direction(0, left_dir)
-            self.set_motor_direction(1, right_dir)
+            self._set_channel_targets_locked(left_sign * speed, right_sign * speed)
 
             def _expire():
                 with self._hw_lock:
@@ -874,6 +1184,74 @@ class MotorController:
             timer.start()
         return True
 
+    def start_drive_twist(self, linear: float, angular: float, ttl: float = 0.55) -> bool:
+        """Drive continuously with ROS-style Twist(linear, angular) and dead-man TTL auto-stop.
+
+        linear  in [-1.0, 1.0]: +1 forward, -1 backward
+        angular in [-1.0, 1.0]: +1 turn left (CCW), -1 turn right (CW)
+        """
+        lin = max(-1.0, min(1.0, float(linear)))
+        ang = max(-1.0, min(1.0, float(angular)))
+        ttl = max(0.2, min(1.0, float(ttl)))
+
+        if abs(lin) < 0.02 and abs(ang) < 0.02:
+            with self._hw_lock:
+                self._cancel_hold_timer_locked()
+                self._next_motion_generation()
+                self.is_moving_forward = False
+                self.explore_mode = False
+                self._stop_motors(emergency=False)
+            return True
+
+        if lin > 0.05 and self.obstacle_detected:
+            self.log("Cannot drive_twist forward: obstacle detected", "WARNING")
+            return False
+
+        # Proportional speed-shaping in caution zone when driving forward manually
+        if lin > 0.05 and getattr(self, "apf_enabled", False):
+            stop_cm = self._effective_stop_distance_cm()
+            caution_cm = getattr(self, "caution_distance_cm", CAUTION_DISTANCE_CM)
+            min_d = min(self.last_distance_left, self.last_distance_right)
+            if min_d < caution_cm:
+                span = max(1.0, caution_cm - stop_cm)
+                v_scale = max(0.15, min(1.0, (min_d - stop_cm) / span))
+                lin *= v_scale
+
+        left_pct, right_pct = self._mix_twist(lin, ang)
+        if abs(lin) >= abs(ang):
+            motion_state = "moving_forward" if lin >= 0 else "moving_backward"
+        else:
+            motion_state = "turning_left" if ang >= 0 else "turning_right"
+
+        with self._hw_lock:
+            self._cancel_hold_timer_locked()
+            generation = self._next_motion_generation()
+            self.explore_mode = False
+            if abs(left_pct) < 0.5 and abs(right_pct) < 0.5:
+                self.is_moving_forward = False
+                self._stop_motors(emergency=False)
+                return True
+            self.is_moving_forward = (lin > 0.05)
+            self._write_motion_state(action=motion_state)
+            self._set_channel_targets_locked(left_pct, right_pct)
+
+            def _expire():
+                with self._hw_lock:
+                    with self._motion_generation_lock:
+                        current = self._motion_generation
+                    if current != generation:
+                        return
+                    self._hold_timer = None
+                    self.is_moving_forward = False
+                    self.explore_mode = False
+                    self._stop_motors(emergency=False)
+
+            timer = threading.Timer(ttl, _expire)
+            timer.daemon = True
+            self._hold_timer = timer
+            timer.start()
+        return True
+
     def stop(self):
         """Stop all motors immediately (clears explore mode and aborts avoidance)"""
         self.log("STOP")
@@ -884,7 +1262,7 @@ class MotorController:
             self._invalidate_motion_generation()
             self.explore_mode = False  # Clear explore mode on explicit stop
             self.is_moving_forward = False  # Clear forward movement flag
-            self._stop_motors()
+            self._stop_motors(emergency=True)
 
     def move_forward(self, speed: int = None, duration: float = 0):
         """
@@ -908,10 +1286,7 @@ class MotorController:
             self.is_moving_forward = True
             self._write_motion_state(action="exploring" if self.explore_mode else "moving_forward")
             self.log(f"FORWARD at {speed}%")
-            self.set_motor_speed(0, speed)  # Left speed first
-            self.set_motor_speed(1, speed)  # Right speed first
-            self.set_motor_direction(0, 'forward')  # Left direction
-            self.set_motor_direction(1, 'forward')  # Right direction
+            self._set_channel_targets_locked(float(speed), float(speed))
 
         if duration > 0:
             time.sleep(duration)
@@ -935,10 +1310,7 @@ class MotorController:
                 return True
             self._write_motion_state(action="moving_backward")
             self.log(f"BACKWARD at {speed}%")
-            self.set_motor_speed(0, speed)  # Left speed first
-            self.set_motor_speed(1, speed)  # Right speed first
-            self.set_motor_direction(0, 'backward')  # Left direction
-            self.set_motor_direction(1, 'backward')  # Right direction
+            self._set_channel_targets_locked(-float(speed), -float(speed))
 
         if duration > 0:
             time.sleep(duration)
@@ -956,10 +1328,11 @@ class MotorController:
         speed = max(MIN_SPEED, min(MAX_SPEED, speed))
 
         # Mecanum wheels: duration scales with speed (slower = more time needed)
-        # Base calibration: MECANUM_TURN_DURATION_90DEG seconds per 90° at 100% speed
-        base_duration = (angle / 90.0) * MECANUM_TURN_DURATION_90DEG
+        # Base calibration: turn_duration_90deg seconds per 90° at 100% speed
+        threshold = max(1, getattr(self, "min_motor_threshold", MIN_MOTOR_THRESHOLD))
+        base_duration = (angle / 90.0) * getattr(self, "turn_duration_90deg", MECANUM_TURN_DURATION_90DEG)
         # Scale duration inversely with speed (100% = 1x, 50% = 2x time needed)
-        duration = base_duration * (100.0 / max(speed, MIN_MOTOR_THRESHOLD))
+        duration = self._ramp_compensated_duration(speed, base_duration * (100.0 / max(speed, threshold)))
 
         with self._hw_lock:
             self._next_motion_generation()
@@ -969,11 +1342,8 @@ class MotorController:
                 self._stop_motors()
                 return True
             self._write_motion_state(action="turning_left")
-            self.log(f"TURN LEFT ~{angle}° at {speed}% duration:{duration:.1f}s")
-            self.set_motor_speed(0, speed)
-            self.set_motor_speed(1, speed)
-            self.set_motor_direction(0, 'forward')   # Left forward
-            self.set_motor_direction(1, 'backward')  # Right backward
+            self.log(f"TURN LEFT ~{angle}° at {speed}% duration:{duration:.2f}s")
+            self._set_channel_targets_locked(float(speed), -float(speed))
 
         time.sleep(duration)
         self.stop()
@@ -990,10 +1360,11 @@ class MotorController:
         speed = max(MIN_SPEED, min(MAX_SPEED, speed))
 
         # Mecanum wheels: duration scales with speed (slower = more time needed)
-        # Base calibration: MECANUM_TURN_DURATION_90DEG seconds per 90° at 100% speed
-        base_duration = (angle / 90.0) * MECANUM_TURN_DURATION_90DEG
+        # Base calibration: turn_duration_90deg seconds per 90° at 100% speed
+        threshold = max(1, getattr(self, "min_motor_threshold", MIN_MOTOR_THRESHOLD))
+        base_duration = (angle / 90.0) * getattr(self, "turn_duration_90deg", MECANUM_TURN_DURATION_90DEG)
         # Scale duration inversely with speed (100% = 1x, 50% = 2x time needed)
-        duration = base_duration * (100.0 / max(speed, MIN_MOTOR_THRESHOLD))
+        duration = self._ramp_compensated_duration(speed, base_duration * (100.0 / max(speed, threshold)))
 
         with self._hw_lock:
             self._next_motion_generation()
@@ -1003,11 +1374,8 @@ class MotorController:
                 self._stop_motors()
                 return True
             self._write_motion_state(action="turning_right")
-            self.log(f"TURN RIGHT ~{angle}° at {speed}% duration:{duration:.1f}s")
-            self.set_motor_speed(0, speed)
-            self.set_motor_speed(1, speed)
-            self.set_motor_direction(0, 'backward')  # Left backward
-            self.set_motor_direction(1, 'forward')   # Right forward
+            self.log(f"TURN RIGHT ~{angle}° at {speed}% duration:{duration:.2f}s")
+            self._set_channel_targets_locked(-float(speed), float(speed))
 
         time.sleep(duration)
         self.stop()
@@ -1104,6 +1472,20 @@ class MotorController:
                     "async": True,
                 }
 
+            elif action == "drive_twist":
+                linear = self._parse_finite_number(command.get("linear", 0.0), "linear", -1.0, 1.0)
+                angular = self._parse_finite_number(command.get("angular", 0.0), "angular", -1.0, 1.0)
+                ttl = self._parse_finite_number(command.get("ttl", 0.55), "ttl", 0.2, 1.0)
+                success = self.start_drive_twist(linear, angular, ttl)
+                return {
+                    "status": "ok" if success else "blocked",
+                    "action": "drive_twist",
+                    "linear": round(linear, 3),
+                    "angular": round(angular, 3),
+                    "ttl": ttl,
+                    "async": True,
+                }
+
             elif action == "stop":
                 self.stop()
                 return {"status": "ok", "action": "stop"}
@@ -1182,7 +1564,12 @@ class MotorController:
                     "obstacle_behavior": self.obstacle_behavior,
                     "is_moving_forward": self.is_moving_forward,
                     "avoidance_in_progress": self.avoidance_in_progress,
-                    "explore_mode": self.explore_mode
+                    "explore_mode": self.explore_mode,
+                    "pwm_freq_hz": self.pwm_freq_hz,
+                    "min_motor_threshold": self.min_motor_threshold,
+                    "ramp_rate_pct_per_s": self.ramp_rate_pct_per_s,
+                    "apf_enabled": self.apf_enabled,
+                    "caution_distance_cm": self.caution_distance_cm,
                 }
             
             else:
@@ -1252,6 +1639,15 @@ class MotorController:
         self.log("Starting motor control service...")
         self.running = True
         
+        # Start 30Hz ramped actuator loop (when slew rate > 0)
+        if self.ramp_rate_pct_per_s > 0.0:
+            self.control_thread = threading.Thread(
+                target=self._control_loop,
+                daemon=True,
+                name="MotorControlLoop"
+            )
+            self.control_thread.start()
+
         # Start obstacle monitoring thread
         self.sensor_thread = threading.Thread(
             target=self.obstacle_monitoring_loop,
@@ -1280,6 +1676,9 @@ class MotorController:
         self.stop()
         
         # Wait for threads
+        if self.control_thread and self.control_thread.is_alive():
+            self.control_thread.join(timeout=2)
+
         if self.sensor_thread and self.sensor_thread.is_alive():
             self.sensor_thread.join(timeout=2)
         

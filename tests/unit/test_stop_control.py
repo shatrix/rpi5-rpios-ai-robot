@@ -11,7 +11,6 @@ def test_parse_stop_phrases_pipe_comma_newline():
         "stop",
         "stop now",
         "stop moving",
-        "halt",
         "cancel",
         "cancel search",
         "cancel exploring",
@@ -95,3 +94,56 @@ def test_clap_detector_can_be_disabled():
     assert detector.process(clap, now=0.16) is False
     detector.process(quiet, now=0.24)
     assert detector.process(clap, now=0.34) is False
+
+
+def test_voice_stop_requires_two_consecutive_partials_or_final(chatbot_module, monkeypatch):
+    import threading
+
+    bot = chatbot_module.AIChatBot.__new__(chatbot_module.AIChatBot)
+    bot.voice_stop_enabled = True
+    bot.clap_stop_enabled = False
+    bot.clap_detector = None
+    bot.stop_phrases = ["stop", "cancel"]
+    bot._wake_pause_lock = threading.Lock()
+    bot._wake_pause_count = 0
+    bot.is_recording = False
+    bot.tts_cooldown_until = 0.0
+    bot._stop_listener_cooldown_until = 0.0
+    bot._stop_listener_active = False
+    bot._stop_voice_recognizer = None
+    bot._stop_partial_hits = 0
+    monkeypatch.setattr(bot, "is_motion_active", lambda: True)
+    triggered = []
+    monkeypatch.setattr(bot, "_trigger_stop_control", lambda reason: triggered.append(reason) or True)
+
+    class FakeRec:
+        def __init__(self, steps):
+            self._steps = iter(steps)
+            self._cur = (False, "")
+
+        def AcceptWaveform(self, _data):
+            self._cur = next(self._steps)
+            return self._cur[0]
+
+        def Result(self):
+            return f'{{"text": "{self._cur[1]}"}}'
+
+        def PartialResult(self):
+            return f'{{"partial": "{self._cur[1]}"}}'
+
+    # Single noisy partial followed by clear does NOT trigger; 2 consecutive partials DO trigger.
+    rec = FakeRec([(False, "stop"), (False, ""), (False, "stop"), (False, "stop")])
+    monkeypatch.setattr(bot, "_create_stop_recognizer", lambda: rec)
+
+    assert bot.process_stop_controls(b"\x00\x00") is False
+    assert triggered == []
+    assert bot.process_stop_controls(b"\x00\x00") is False
+    assert bot.process_stop_controls(b"\x00\x00") is False
+    assert bot.process_stop_controls(b"\x00\x00") is True
+    assert triggered == ["voice phrase 'stop'"]
+
+    # Finalized utterance triggers immediately on 1 frame.
+    triggered.clear()
+    bot._stop_voice_recognizer = FakeRec([(True, "cancel")])
+    assert bot.process_stop_controls(b"\x00\x00") is True
+    assert triggered == ["voice phrase 'cancel'"]

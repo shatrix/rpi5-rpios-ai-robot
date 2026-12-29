@@ -16,7 +16,6 @@ DEFAULT_STOP_PHRASES = [
     "stop",
     "stop now",
     "stop moving",
-    "halt",
     "cancel",
     "cancel search",
     "cancel exploring",

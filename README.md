@@ -351,7 +351,7 @@ Remote API secrets live outside `/run/ai-robot`: `/etc/ai-chatbot/api-tls/` (`ce
 | `ANNOUNCE: <text>` | Queue a short system announcement through the existing Piper TTS path with wake word paused and no conversation history; used for pairing/power speech |
 | `POWER_PREP` | Quietly cancel active turn/TTS/vision/explore and stop motors before a confirmed shutdown/reboot; returns `OK` or `STOP_FAILED` |
 
-Motor socket JSON actions (`move_forward`, `move_backward`, `turn_left`, `turn_right`, `hold_drive`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`) are documented under [Socket API](#socket-api).
+Motor socket JSON actions (`move_forward`, `move_backward`, `turn_left`, `turn_right`, `hold_drive`, `drive_twist`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`) are documented under [Socket API](#socket-api).
 
 Logs use `/var/log/robot-ai.log`, `/var/log/shatrox-motor.log`, `/run/ai-robot/display.log`, `/var/log/rpi5-ai-robot-setup.log`, and journald.
 
@@ -564,7 +564,7 @@ Configured under `[stop_control]` (active only while motors are moving, explorin
 | Key | Default | Description |
 |-----|---------|-------------|
 | `voice_stop_enabled` | `true` | Listen for stop phrases without requiring the wake word |
-| `stop_phrases` | `stop \| stop now \| stop moving \| halt \| cancel \| ...` | Pipe/comma-delimited phrases |
+| `stop_phrases` | `stop \| stop now \| stop moving \| cancel \| ...` | Pipe/comma-delimited phrases |
 | `stop_listener_cooldown` | `1.5` | Minimum seconds between stop triggers |
 | `clap_stop_enabled` | `true` | Double-clap emergency stop (verified on RPi 5; disable if false triggers occur) |
 | `clap_min_rms` / `clap_noise_factor` / `clap_rise_factor` / `clap_high_ratio_min` | `800` / `6.0` / `2.0` / `0.45` | Clap onset detection thresholds |
@@ -760,9 +760,9 @@ print(send_motor_command({"action": "get_distance"}))
 send_motor_command({"action": "stop"})
 ```
 
-Supported actions: `move_forward`, `move_backward`, `turn_left`, `turn_right`, `hold_drive`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`.
+Supported actions: `move_forward`, `move_backward`, `turn_left`, `turn_right`, `hold_drive`, `drive_twist`, `stop`, `get_distance`, `get_sensors`, `test_motors`, `set_obstacle_behavior`, `get_obstacle_behavior`, `explore_start`, `explore_stop`, `get_status`.
 
-Timed move/turn responses return immediately with `"async": true`; the motor controller finishes motion after the requested duration using a generation-checked timer, and `stop` invalidates any pending timer. `hold_drive` accepts `direction`, `speed`, and `ttl` (`0.2..1.0` s, default `0.55` s) for dead-man press-and-hold driving that stops automatically if heartbeats stop arriving. The 10 Hz ultrasonic monitor and obstacle avoidance remain active in both modes.
+Timed move/turn responses return immediately with `"async": true`; the motor controller finishes motion after the requested duration using a generation-checked timer, and `stop` invalidates any pending timer. `hold_drive` accepts `direction`, `speed`, and `ttl` (`0.2..1.0` s, default `0.55` s), while `drive_twist` accepts continuous `linear` (`-1.0..1.0`), `angular` (`-1.0..1.0`, positive = left/CCW), and `ttl` (`0.2..1.0` s) for smooth curved driving from the Android analog stick with dead-man auto-stop. The controller defaults to 1000 Hz PCA9685 PWM, 30 Hz trapezoidal ramping (`ramp_rate_pct_per_s = 220`), brief TB6612FNG short-brake on emergency stop (`emergency_brake_ms = 150`), 3-sample median ultrasonic filtering, and 3-zone proportional/APF obstacle steering in explore mode (all configurable in `/etc/motor-control/config.ini` with rollback to `pwm_freq_hz = 50`, `ramp_rate_pct_per_s = 0`, `apf_enabled = false`).
 
 ### Obstacle Avoidance
 

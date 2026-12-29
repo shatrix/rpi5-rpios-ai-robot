@@ -192,7 +192,7 @@ request bodies.
 | POST | `/diagnostics/full` | yes | Full read-only diagnostic including temporary camera capture |
 | GET | `/camera/latest` | yes | Latest JPEG snapshot |
 | GET | `/camera/stream?profile=low\|medium\|high` | yes | MJPEG teleop stream with camera lease/preemption |
-| POST | `/control/motion` | yes | `{action, speed?, duration?, angle?, hold?, ttl?}` timed move/turn or dead-man hold drive (`hold: true`, `ttl: 0.2..1.0` s) |
+| POST | `/control/motion` | yes | `{action, speed?, duration?, angle?, hold?, linear?, angular?, ttl?}` timed move/turn, dead-man `hold_drive` (`hold: true`), or continuous `drive_twist` (`linear`/`angular` `-1..1`, `ttl: 0.2..1.0` s) |
 | POST | `/control/stop` | yes | Emergency stop (`STOP_MOTION` + motor stop fallback) |
 | POST | `/control/explore` | yes | `{enabled: bool}` explore start/stop |
 | POST | `/control/obstacle-behavior` | yes | `{behavior: stop_only\|backup\|backup_and_turn}` |
@@ -256,8 +256,10 @@ controls while waiting.
   `Medium`/`High` quality selector), floating L/R sonar proximity HUD, compact
   `60`/`80`/`100%` speed + `Hold`/`Step` mode + `Tune` modal bottom sheet
   (step duration, turn angle, obstacle avoidance), D-Pad for Hold and Step
-  modes plus Hold-mode Virtual Analog Thumbstick with dead-man press-and-hold
-  driving (`~550 ms` Pi auto-stop watchdog) and center `STOP` puck, bottom quick dock (`Explore`,
+  modes plus Hold-mode Virtual Analog Thumbstick sending continuous
+  `drive_twist(linear, angular)` when `/api/v1/info` advertises
+  `capabilities.twist_drive = true` (falling back to 4-way `hold_drive`
+  otherwise, `~550 ms` Pi auto-stop watchdog) and center `STOP` puck, bottom quick dock (`Explore`,
   press-and-hold `Mic PTT`, `Volume` bottom sheet), plus auto/toggled
   full-bleed **Landscape FPV** controller.
 - **Assistant:** conversation bubble feed (with `PULSE`/`VISION`/`SHATROX`

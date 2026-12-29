@@ -378,3 +378,285 @@ def test_raw_explore_resume_refuses_after_stop_or_cancel(motor_module, monkeypat
     mc._raw_move_forward_continuous(50)
     assert mc.is_moving_forward is False
     assert mc.pca.duties == duties_before
+
+
+def test_phase_a1_pwm_freq_and_config_overrides(motor_module, tmp_path, monkeypatch):
+    mc_default = _make_controller(motor_module, monkeypatch)
+    assert mc_default.pca.freq == 1000
+    assert mc_default.pwm_freq_hz == 1000
+    assert mc_default.apf_enabled is True
+    assert mc_default.median_window == 3
+
+    cfg = """
+[motors]
+default_speed = 65
+pwm_freq_hz = 50
+min_motor_threshold = 40
+ramp_rate_pct_per_s = 0
+emergency_brake_ms = 0
+
+[sensors]
+obstacle_distance_cm = 22
+median_window = 1
+
+[avoidance]
+behavior = backup_and_turn
+apf_enabled = false
+caution_distance_cm = 55
+apf_steer_gain = 0.5
+"""
+    mc = _make_controller(motor_module, monkeypatch, config_text=cfg, tmp_path=tmp_path)
+    assert mc.pca.freq == 50
+    assert mc.min_motor_threshold == 40
+    assert mc.ramp_rate_pct_per_s == 0.0
+    assert mc.emergency_brake_ms == 0
+    assert mc.median_window == 1
+    assert mc.apf_enabled is False
+    assert mc.caution_distance_cm == 55.0
+    assert mc.apf_steer_gain == 0.5
+
+    monkeypatch.setattr(mc, "read_distance_left", lambda: 120.0)
+    monkeypatch.setattr(mc, "read_distance_right", lambda: 120.0)
+    status = mc.handle_command(json.dumps({"action": "get_status"}))
+    assert status["pwm_freq_hz"] == 50
+    assert status["apf_enabled"] is False
+    assert status["caution_distance_cm"] == 55.0
+    assert status["ramp_rate_pct_per_s"] == 0.0
+
+
+def test_phase_a1_trapezoidal_ramping_and_emergency_short_brake(motor_module, monkeypatch):
+    mc = _make_controller(motor_module, monkeypatch)
+    mc.ramp_rate_pct_per_s = 200.0
+    mc.emergency_brake_ms = 40
+
+    # Simulate an active control loop via deterministic _ramp_step(dt) calls
+    mc._target_left = 90.0
+    mc._target_right = 90.0
+    mc._current_left = 0.0
+    mc._current_right = 0.0
+
+    # Tick 1 from rest skips stalled deadband -> jumps to min_motor_threshold (60%)
+    assert mc._ramp_step(0.1) is True
+    assert mc._current_right == 60.0
+    assert mc.pca.duties[mc.PWMB] == 60
+    assert mc.pca.levels[mc.BIN1] == 0 and mc.pca.levels[mc.BIN2] == 1
+
+    # Tick 2 ramps smoothly +20% (200%/s * 0.1s) -> 80%
+    assert mc._ramp_step(0.1) is True
+    assert mc._current_right == 80.0
+    assert mc.pca.duties[mc.PWMB] == 80
+
+    # Reversing target ramps down through zero (snapping cleanly below stall cutoff), then reverses
+    mc._target_left = -80.0
+    mc._target_right = -80.0
+    assert mc._ramp_step(0.1) is True
+    assert mc._current_right == 60.0
+    assert mc._ramp_step(0.1) is True
+    assert mc._current_right == 0.0
+    assert mc.pca.duties[mc.PWMB] == 0
+    assert mc._ramp_step(0.1) is True
+    assert mc._current_right == -60.0
+    assert mc.pca.levels[mc.BIN1] == 1 and mc.pca.levels[mc.BIN2] == 0
+
+    # Emergency stop bypasses ramp with brief TB6612FNG short-brake then coast release
+    mc.stop()
+    assert mc._target_left == 0.0 and mc._current_left == 0.0
+    assert mc.pca.duties[mc.PWMA] == 0 and mc.pca.duties[mc.PWMB] == 0
+    assert mc.pca.levels[mc.AIN1] == 1 and mc.pca.levels[mc.AIN2] == 1
+    assert mc.pca.levels[mc.BIN1] == 1 and mc.pca.levels[mc.BIN2] == 1
+
+    deadline = time.monotonic() + 0.5
+    while time.monotonic() < deadline and (
+        mc.pca.levels[mc.AIN1] != 0 or mc.pca.levels[mc.BIN1] != 0
+    ):
+        time.sleep(0.01)
+    assert mc.pca.levels[mc.AIN1] == 0 and mc.pca.levels[mc.AIN2] == 0
+    assert mc.pca.levels[mc.BIN1] == 0 and mc.pca.levels[mc.BIN2] == 0
+
+
+def test_phase_a1_drive_twist_polarity_mixing_ttl_and_obstacles(motor_module, monkeypatch):
+    mc = _make_controller(motor_module, monkeypatch)
+    mc.last_distance_left = 150.0
+    mc.last_distance_right = 150.0
+
+    # ROS CCW turn left (angular > 0): matches hardware turn_left (Ch0 fwd, Ch1 bwd)
+    resp = mc.handle_command(json.dumps({
+        "action": "drive_twist",
+        "linear": 0.0,
+        "angular": 1.0,
+        "ttl": 0.25,
+    }))
+    assert resp["status"] == "ok"
+    assert mc.is_moving_forward is False
+    assert mc.pca.levels[mc.AIN1] == 0 and mc.pca.levels[mc.AIN2] == 1  # Ch0 fwd
+    assert mc.pca.levels[mc.BIN1] == 1 and mc.pca.levels[mc.BIN2] == 0  # Ch1 bwd
+    assert mc.pca.duties[mc.PWMA] == 100
+    assert mc.pca.duties[mc.PWMB] == 100
+
+    # Forward-left arc (linear=0.7, angular=0.3): Ch0 > Ch1, both forward
+    resp = mc.handle_command(json.dumps({
+        "action": "drive_twist",
+        "linear": 0.7,
+        "angular": 0.3,
+        "ttl": 0.25,
+    }))
+    assert resp["status"] == "ok"
+    assert mc.is_moving_forward is True
+    assert mc._target_left > mc._target_right > 0
+
+    # Wait for TTL auto-stop
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline and mc.pca.duties[mc.PWMB] > 0:
+        time.sleep(0.02)
+    assert mc.pca.duties[mc.PWMA] == 0 and mc.pca.duties[mc.PWMB] == 0
+    assert mc.is_moving_forward is False
+
+    # Forward blocked on obstacle, but in-place spin/reverse still permitted
+    mc.obstacle_detected = True
+    blocked = mc.handle_command(json.dumps({
+        "action": "drive_twist",
+        "linear": 0.8,
+        "angular": 0.0,
+        "ttl": 0.2,
+    }))
+    assert blocked["status"] == "blocked"
+    rev = mc.handle_command(json.dumps({
+        "action": "drive_twist",
+        "linear": -0.6,
+        "angular": 0.0,
+        "ttl": 0.2,
+    }))
+    assert rev["status"] == "ok"
+    mc.stop()
+
+    # Caution-zone forward speed scaling reduces linear speed vs clear path
+    mc.obstacle_detected = False
+    mc.last_distance_left = 150.0
+    mc.last_distance_right = 150.0
+    mc.start_drive_twist(1.0, 0.0, ttl=0.5)
+    clear_target = mc._target_right
+    mc.last_distance_left = 30.0
+    mc.last_distance_right = 30.0
+    mc.start_drive_twist(1.0, 0.0, ttl=0.5)
+    caution_target = mc._target_right
+    assert caution_target < clear_target
+    mc.stop()
+
+    # Validation rejects out-of-range / NaN
+    for bad in (
+        {"action": "drive_twist", "linear": 1.5, "angular": 0.0},
+        {"action": "drive_twist", "linear": 0.0, "angular": float("nan")},
+        {"action": "drive_twist", "linear": 0.2, "angular": 0.0, "ttl": 5.0},
+    ):
+        assert mc.handle_command(json.dumps(bad, allow_nan=True))["status"] == "error"
+
+
+def test_phase_a1_median_filter_apf_steering_and_corner_escalation(motor_module, monkeypatch):
+    mc = _make_controller(motor_module, monkeypatch)
+    monkeypatch.setattr(motor_module.time, "sleep", lambda _: None)
+
+    # 3-sample median rejects single-ping spike, accepts 2nd consecutive close hit
+    assert mc._push_filtered_distance(mc._left_window, 120.0) == 120.0
+    assert mc._push_filtered_distance(mc._left_window, 120.0) == 120.0
+    assert mc._push_filtered_distance(mc._left_window, 8.0) == 120.0
+    assert mc._push_filtered_distance(mc._left_window, 8.0) == 8.0
+
+    # Explore APF in clear space uses calm EXPLORE_SPEED (not inflated 85% duty)
+    mc.running = True
+    mc.explore_mode = True
+    mc.is_moving_forward = True
+    mc._apply_explore_apf(120.0, 120.0)
+    assert mc._target_left == 60.0 and mc._target_right == 60.0
+
+    # Explore APF steers away from closer side (left closer -> angular < 0 -> Ch0 < Ch1)
+    mc._apply_explore_apf(30.0, 120.0)
+    assert mc._target_right > mc._target_left
+
+    # Right closer -> angular > 0 -> Ch0 > Ch1
+    mc._apply_explore_apf(120.0, 30.0)
+    assert mc._target_left > mc._target_right
+
+    # Ramp turn compensation adds time when ramping > floor, zero when ramp disabled
+    mc.ramp_rate_pct_per_s = 220.0
+    mc.min_motor_threshold = 60
+    comp = mc._ramp_compensated_duration(100, 0.65)
+    assert 0.66 < comp < 0.75
+    mc.ramp_rate_pct_per_s = 0.0
+    assert mc._ramp_compensated_duration(100, 0.65) == 0.65
+
+    # Corner-escape turn escalation when blocked twice within 4 s
+    turn_durations = []
+    monkeypatch.setattr(mc, "_raw_move_backward", lambda s, d: None)
+    monkeypatch.setattr(mc, "_raw_turn_right", lambda s, d: turn_durations.append(d))
+    monkeypatch.setattr(mc, "_raw_move_forward_continuous", lambda speed=50: None)
+    mc.obstacle_behavior = motor_module.OBSTACLE_BEHAVIOR_AVOID
+    mc.obstacle_left = True
+    mc.obstacle_right = False
+    mc.explore_mode = False
+    mc._last_avoidance_ts = 0.0
+    mc.perform_obstacle_avoidance()
+    mc.perform_obstacle_avoidance()
+    assert len(turn_durations) == 2
+    assert turn_durations[1] > turn_durations[0] * 1.4
+
+
+def test_phase_a1_single_stray_echo_on_empty_window_does_not_trigger_avoidance(motor_module, monkeypatch):
+    mc = _make_controller(motor_module, monkeypatch)
+    monkeypatch.setattr(motor_module, "INTER_SENSOR_DELAY", 0.002)
+    monkeypatch.setattr(motor_module, "SENSOR_READ_INTERVAL", 0.002)
+
+    avoid_calls = []
+    monkeypatch.setattr(mc, "perform_obstacle_avoidance", lambda verify_clear=False: avoid_calls.append(True))
+
+    # One stray close echo right after startup (window empty -> len 1), followed by clear pings
+    left_seq = iter([8.0, 120.0, 120.0, 120.0])
+    def read_left():
+        try:
+            return next(left_seq)
+        except StopIteration:
+            mc.running = False
+            return 120.0
+
+    monkeypatch.setattr(mc, "read_distance_left", read_left)
+    monkeypatch.setattr(mc, "read_distance_right", lambda: 120.0)
+
+    mc.running = True
+    mc.is_moving_forward = True
+    mc.obstacle_monitoring_loop()
+    assert avoid_calls == []
+
+
+def test_phase_a1_motor_config_migration_preserves_overrides(tmp_path):
+    import subprocess
+
+    script = (Path(__file__).resolve().parents[2] / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    match = re.search(
+        r"python3 - /etc/motor-control/config\.ini << 'PYEOF'\n(.*?)\nPYEOF",
+        script,
+        re.DOTALL,
+    )
+    assert match, "motor config migration snippet not found in step 08"
+    snippet = match.group(1)
+
+    ini = tmp_path / "config.ini"
+    ini.write_text("[motors]\ndefault_speed = 65\npwm_freq_hz = 50\n\n[sensors]\nobstacle_distance_cm = 25\n\n[avoidance]\nbehavior = backup\napf_enabled = false\n", encoding="utf-8")
+    proc = subprocess.run(["python3", "-c", snippet, str(ini)], capture_output=True, text=True, check=True)
+    assert "Migrated motor config keys" in proc.stdout
+
+    cfg = configparser.ConfigParser()
+    cfg.read(ini)
+    # Preserved explicit user values / rollbacks
+    assert cfg.getint("motors", "default_speed") == 65
+    assert cfg.getint("motors", "pwm_freq_hz") == 50
+    assert cfg.getfloat("sensors", "obstacle_distance_cm") == 25.0
+    assert cfg.get("avoidance", "behavior") == "backup"
+    assert cfg.getboolean("avoidance", "apf_enabled") is False
+    # Added missing Phase A1 keys
+    assert cfg.getint("motors", "min_motor_threshold") == 60
+    assert cfg.getint("motors", "ramp_rate_pct_per_s") == 220
+    assert cfg.getint("motors", "control_hz") == 30
+    assert cfg.getint("motors", "emergency_brake_ms") == 150
+    assert cfg.getfloat("motors", "turn_duration_90deg") == 0.70
+    assert cfg.getint("sensors", "median_window") == 3
+    assert cfg.getfloat("avoidance", "caution_distance_cm") == 60.0
+    assert cfg.getfloat("avoidance", "apf_steer_gain") == 0.75

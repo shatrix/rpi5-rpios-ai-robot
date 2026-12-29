@@ -149,6 +149,12 @@ class RobotViewModel(
     private var holdDriveAction: String? = null
     @Volatile
     private var holdDriveSpeed: Int = 80
+    @Volatile
+    private var twistDriveActive: Boolean = false
+    @Volatile
+    private var twistLinear: Double = 0.0
+    @Volatile
+    private var twistAngular: Double = 0.0
     private var lastSyncedQuestion: String = ""
     private var lastSyncedAnswer: String = ""
     private var appForeground: Boolean = true
@@ -987,24 +993,82 @@ class RobotViewModel(
             return
         }
         val clampedSpeed = speed.coerceIn(40, 100)
+        twistDriveActive = false
         holdDriveAction = action
         holdDriveSpeed = clampedSpeed
         _uiState.update { it.copy(activeHoldDirection = action) }
+        ensureHoldDriveLoop(profile)
+    }
+
+    fun updateHoldDrive(action: String, speed: Int) {
+        if (holdDriveJob?.isActive != true) {
+            startHoldDrive(action, speed)
+            return
+        }
+        twistDriveActive = false
+        holdDriveAction = action
+        holdDriveSpeed = speed.coerceIn(40, 100)
+        if (_uiState.value.activeHoldDirection != action) {
+            _uiState.update { it.copy(activeHoldDirection = action) }
+        }
+    }
+
+    fun updateTwistDrive(linear: Double, angular: Double) {
+        val profile = _uiState.value.profile
+        if (!profile.configured) {
+            emitMessage("Pair a robot first.")
+            return
+        }
+        val lin = linear.coerceIn(-1.0, 1.0)
+        val ang = angular.coerceIn(-1.0, 1.0)
+        if (kotlin.math.abs(lin) < 0.02 && kotlin.math.abs(ang) < 0.02) {
+            stopHoldDrive()
+            return
+        }
+        val supportsTwist = _uiState.value.info?.capabilities?.twistDrive == true
+        val label = if (kotlin.math.abs(lin) >= kotlin.math.abs(ang)) {
+            if (lin >= 0.0) "move_forward" else "move_backward"
+        } else {
+            if (ang >= 0.0) "turn_left" else "turn_right"
+        }
+        if (!supportsTwist) {
+            val mag = kotlin.math.hypot(lin, ang).coerceIn(0.0, 1.0)
+            val fallbackSpeed = (45 + 55 * mag).toInt().coerceIn(45, 100)
+            updateHoldDrive(label, fallbackSpeed)
+            return
+        }
+        twistDriveActive = true
+        twistLinear = lin
+        twistAngular = ang
+        holdDriveAction = label
+        if (_uiState.value.activeHoldDirection != label) {
+            _uiState.update { it.copy(activeHoldDirection = label) }
+        }
+        ensureHoldDriveLoop(profile)
+    }
+
+    private fun ensureHoldDriveLoop(profile: RobotProfile) {
         if (holdDriveJob?.isActive == true) return
         holdDriveJob = viewModelScope.launch {
             var lastErrorMs = 0L
             while (isActive) {
-                val currentAction = holdDriveAction ?: break
-                val currentSpeed = holdDriveSpeed
-                val res = repository.motion(
-                    profile,
+                val request = if (twistDriveActive) {
+                    MotionRequest(
+                        action = "drive_twist",
+                        linear = twistLinear,
+                        angular = twistAngular,
+                        ttl = 0.55,
+                    )
+                } else {
+                    val currentAction = holdDriveAction ?: break
                     MotionRequest(
                         action = currentAction,
-                        speed = currentSpeed,
+                        speed = holdDriveSpeed,
                         hold = true,
                         ttl = 0.55,
-                    ),
-                )
+                    )
+                }
+                val res = repository.motion(profile, request)
                 when (res) {
                     is ApiResult.Success -> {
                         if (!res.data.ok) {
@@ -1023,20 +1087,8 @@ class RobotViewModel(
                         }
                     }
                 }
-                delay(220L)
+                delay(if (twistDriveActive) 180L else 220L)
             }
-        }
-    }
-
-    fun updateHoldDrive(action: String, speed: Int) {
-        if (holdDriveJob?.isActive != true) {
-            startHoldDrive(action, speed)
-            return
-        }
-        holdDriveAction = action
-        holdDriveSpeed = speed.coerceIn(40, 100)
-        if (_uiState.value.activeHoldDirection != action) {
-            _uiState.update { it.copy(activeHoldDirection = action) }
         }
     }
 
@@ -1045,8 +1097,11 @@ class RobotViewModel(
     }
 
     private fun cancelHoldDrive(sendStop: Boolean) {
-        val wasActive = holdDriveJob?.isActive == true || holdDriveAction != null
+        val wasActive = holdDriveJob?.isActive == true || holdDriveAction != null || twistDriveActive
         holdDriveAction = null
+        twistDriveActive = false
+        twistLinear = 0.0
+        twistAngular = 0.0
         holdDriveJob?.cancel()
         holdDriveJob = null
         if (_uiState.value.activeHoldDirection != null) {

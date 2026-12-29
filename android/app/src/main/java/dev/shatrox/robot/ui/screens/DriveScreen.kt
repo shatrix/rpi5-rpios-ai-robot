@@ -126,6 +126,7 @@ fun DriveScreen(
     onMove: (action: String, speed: Int, duration: Double, angle: Double) -> Unit,
     onStartHoldDrive: (action: String, speed: Int) -> Unit,
     onUpdateHoldDrive: (action: String, speed: Int) -> Unit,
+    onUpdateTwistDrive: (linear: Double, angular: Double) -> Unit = { _, _ -> },
     onStopHoldDrive: () -> Unit,
     onStop: () -> Unit,
     onExplore: (Boolean) -> Unit,
@@ -272,6 +273,7 @@ fun DriveScreen(
             onSetStreamProfile = onSetStreamProfile,
             onStartHoldDrive = { act, sp -> hapticClick(); onStartHoldDrive(act, sp) },
             onUpdateHoldDrive = onUpdateHoldDrive,
+            onUpdateTwistDrive = onUpdateTwistDrive,
             onStopHoldDrive = onStopHoldDrive,
             onStop = { hapticStrong(); onStop() },
             onCapture = { hapticClick(); onCapture() },
@@ -467,9 +469,7 @@ fun DriveScreen(
                     ) {
                         VirtualAnalogStick(
                             maxSpeed = speed,
-                            onDriveVector = { action, dynSpeed ->
-                                onUpdateHoldDrive(action, dynSpeed)
-                            },
+                            onTwistVector = onUpdateTwistDrive,
                             onStart = { hapticClick() },
                             onRelease = { onStopHoldDrive() },
                             modifier = Modifier.size(196.dp),
@@ -1162,7 +1162,7 @@ private fun DPadDirectionButton(
 @Composable
 private fun VirtualAnalogStick(
     maxSpeed: Int,
-    onDriveVector: (action: String, speed: Int) -> Unit,
+    onTwistVector: (linear: Double, angular: Double) -> Unit,
     onStart: () -> Unit,
     onRelease: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1171,7 +1171,7 @@ private fun VirtualAnalogStick(
     var thumbOffset by remember { mutableStateOf(Offset.Zero) }
     var active by remember { mutableStateOf(false) }
     val currentMaxSpeed by rememberUpdatedState(maxSpeed)
-    val currentOnDriveVector by rememberUpdatedState(onDriveVector)
+    val currentOnTwistVector by rememberUpdatedState(onTwistVector)
     val currentOnStart by rememberUpdatedState(onStart)
     val currentOnRelease by rememberUpdatedState(onRelease)
 
@@ -1208,6 +1208,7 @@ private fun VirtualAnalogStick(
                         onDrag = { change, dragAmount ->
                             change.consume()
                             val maxR = size.width * 0.34f
+                            if (maxR <= 0f) return@detectDragGestures
                             val raw = thumbOffset + dragAmount
                             val dist = hypot(raw.x, raw.y)
                             val clamped = if (dist > maxR && dist > 0f) {
@@ -1217,19 +1218,15 @@ private fun VirtualAnalogStick(
                             }
                             thumbOffset = clamped
                             val normMag = (hypot(clamped.x, clamped.y) / maxR).coerceIn(0f, 1f)
-                            if (normMag < 0.22f) {
+                            if (normMag < 0.20f) {
                                 stopIfNeeded()
                             } else {
-                                val action = if (abs(clamped.y) >= abs(clamped.x)) {
-                                    if (clamped.y < 0f) "move_forward" else "move_backward"
-                                } else {
-                                    if (clamped.x < 0f) "turn_left" else "turn_right"
-                                }
-                                val topSpeed = currentMaxSpeed
-                                val dynSpeed = (45 + (topSpeed - 45) * normMag)
-                                    .roundToInt().coerceIn(45, topSpeed)
+                                val speedScale = (currentMaxSpeed.coerceIn(40, 100) / 100.0)
+                                // ROS CCW convention: up (-y) = +linear, left (-x) = +angular
+                                val linear = ((-clamped.y / maxR).toDouble() * speedScale).coerceIn(-1.0, 1.0)
+                                val angular = ((-clamped.x / maxR).toDouble() * speedScale).coerceIn(-1.0, 1.0)
                                 driving = true
-                                currentOnDriveVector(action, dynSpeed)
+                                currentOnTwistVector(linear, angular)
                             }
                         },
                     )
@@ -1341,6 +1338,7 @@ private fun LandscapeFpvCockpit(
     onSetStreamProfile: (String) -> Unit,
     onStartHoldDrive: (action: String, speed: Int) -> Unit,
     onUpdateHoldDrive: (action: String, speed: Int) -> Unit,
+    onUpdateTwistDrive: (linear: Double, angular: Double) -> Unit = { _, _ -> },
     onStopHoldDrive: () -> Unit,
     onStop: () -> Unit,
     onCapture: () -> Unit,
@@ -1600,7 +1598,7 @@ private fun LandscapeFpvCockpit(
         ) {
             VirtualAnalogStick(
                 maxSpeed = speed,
-                onDriveVector = onUpdateHoldDrive,
+                onTwistVector = onUpdateTwistDrive,
                 onStart = {},
                 onRelease = onStopHoldDrive,
                 modifier = Modifier.size(184.dp),

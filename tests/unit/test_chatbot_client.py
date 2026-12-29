@@ -303,6 +303,8 @@ def test_process_stop_controls_voice_phrase_triggers_emergency_stop(
 
     monkeypatch.setattr(chatbot_module, "KaldiRecognizer", FakeRecognizer)
 
+    # Single partial frame is ignored; 2nd consecutive matching partial triggers stop
+    assert bot.process_stop_controls(FakeAudio()) is False
     assert bot.process_stop_controls(FakeAudio()) is True
     bot._stop_control_thread.join(timeout=2.0)
     assert stopped == [True]

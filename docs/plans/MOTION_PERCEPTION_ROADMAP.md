@@ -1,7 +1,7 @@
 # Motion, Obstacle Avoidance, and World-Awareness Roadmap
 
-Status: **planned / not implemented**
-Date: 2026-12-27
+Status: **Phase A1 implemented and floor-validated (2026-12-29); Phases A2-A3 and Tiers 2-3 planned / not implemented**
+Date: 2026-12-27 (updated 2026-12-29 with Phase A1 implementation and floor validation)
 Target hardware: Raspberry Pi 5 (4 GB RAM, `aarch64`), Waveshare Motor Driver HAT (`PCA9685` @ `0x40` + `TB6612FNG`), 4x DC motors with 48 mm Mecanum wheels (wired as 2 parallel differential channels), 2x 3.3 V `HC-SR04-P` ultrasonic sensors, Raspberry Pi Camera Module 3 (`IMX708`, upside-down CSI-2).
 
 Related docs:
@@ -12,15 +12,15 @@ Related docs:
 
 ---
 
-## 1. Current Stack Audit (Verified Limitations)
+## 1. Pre-Phase-A1 Stack Audit (Baseline Limitations)
 
-Audit against current repo code (`python/motor_controller.py`, `python/system_tools.py`, `python/camera_lease.py`, `docs/HARDWARE_CONNECTIONS.md`):
+Baseline audit recorded before Phase A1 (`python/motor_controller.py`, `python/system_tools.py`, `python/camera_lease.py`, `docs/HARDWARE_CONNECTIONS.md`):
 
 ### 1.1 Movement and Actuation
 - **50 Hz PWM on brushed DC motors:** `motor_controller.py` sets `pca.setPWMFreq(50)` (servo default). The `TB6612FNG` supports up to 100 kHz PWM and the `PCA9685` supports up to ~1526 Hz. Running DC motors at 50 Hz causes audible buzz, low-speed cogging/torque ripple, and forces a high `MIN_MOTOR_THRESHOLD = 60` stall floor.
 - **Discrete 4-direction commands, no velocity mixing:** `hold_drive` and voice motion commands only drive `forward`, `backward`, `left`, or `right` at equal magnitude. There is no continuous `(linear_v, angular_w)` differential mixer (ROS `Twist` style), so neither the Android analog stick nor obstacle avoidance can steer in smooth arcs.
 - **Step-function PWM (no motion profiling):** Motor commands jump `0 -> speed -> 0` instantaneously with coast stop (`AIN1=0, AIN2=0`). On a top-heavy chassis (especially with a future ~200 g USB speakerphone crown in Head V2), abrupt torque steps cause chassis pitch, wheel slip on tile/rug transitions, and inconsistent turns.
-- **Purely open-loop kinematics:** Turns are timed (`MECANUM_TURN_DURATION_90DEG = 0.65` s at 100%) and straight driving relies on fixed `LEFT_SPEED_COMPENSATION = 1.2`. As the 7.2 V / 2S LiPo motor pack discharges or floor friction changes, heading drift and turn angle error grow.
+- **Purely open-loop kinematics:** Turns are timed (`MECANUM_TURN_DURATION_90DEG = 0.70` s at 100%, recalibrated from `0.65` s in Phase A1) and straight driving relies on fixed `LEFT_SPEED_COMPENSATION = 1.2`. As the 7.2 V / 2S LiPo motor pack discharges or floor friction changes, heading drift and turn angle error grow.
 - **No stall or stuck detection:** If a wheel catches on a rug edge, cable, or chair leg outside the ultrasonic cones, `explore_mode` continues driving indefinitely.
 
 ### 1.2 Obstacle Detection and Avoidance
@@ -95,7 +95,7 @@ All Tier 1 work runs on the existing RPi 5 (4 GB) hardware with zero physical ch
   - Use soft ramp-down for normal stops and active `TB6612FNG` short-brake (`AIN1=1, AIN2=1` / `BIN1=1, BIN2=1`) exclusively for emergency stops (`stop`, obstacle hard cutoff, `STOP_MOTION`, K1).
 - **Continuous Differential Velocity Mixer (`drive_twist`):**
   - Add JSON socket action `drive_twist`: `{"action": "drive_twist", "linear": -1.0..1.0, "angular": -1.0..1.0, "ttl": 0.2..1.0}`.
-  - Mix `left = clamp(linear - angular)` and `right = clamp(linear + angular)` with existing left-side compensation and dead-man TTL watchdog.
+  - Mix `ch_left = linear + angular` and `ch_right = linear - angular` (normalized when `max(|L|, |R|) > 1.0`, matching verified chassis turn polarity where `angular > 0` = turn left/CCW) with existing left-side compensation and dead-man TTL watchdog.
   - Keep existing `hold_drive` and timed `move_*`/`turn_*` actions backward compatible.
   - Wire the Android companion app's analog stick (in `Drive` tab) to send continuous `linear`/`angular` values via `POST /api/v1/control/motion` (negotiated via `/api/v1/info` capability `twist_drive: true`).
 

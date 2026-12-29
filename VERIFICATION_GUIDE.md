@@ -567,11 +567,12 @@ Hands-on pairing/control checks on a physical Android 17 phone:
    latest camera snapshot (tap for pinch-to-zoom viewer), and last Q&A card.
 7. **Drive and Assistant:**
    - **Drive:** test TopAppBar and center **STOP**, `60/80/100%` speed presets,
-     **Hold** mode dead-man driving (`hold_drive` D-Pad and Virtual Analog
-     Thumbstick; confirm motors stop silently on release and within ~550 ms if
-     heartbeats stop), **Step** mode (D-Pad only, no stick toggle), **Tune**
-     sheet (step duration, turn angle, obstacle behavior), **Volume** sheet,
-     **Explore**, and press-and-hold **Mic PTT**.
+     **Hold** mode dead-man driving (`hold_drive` D-Pad and continuous
+     `drive_twist` Virtual Analog Thumbstick for smooth curves; confirm motors
+     stop silently on release and within ~550 ms if heartbeats stop), **Step**
+     mode (D-Pad only, no stick toggle), **Tune** sheet (step duration, turn
+     angle, obstacle behavior), **Volume** sheet, **Explore** (with 3-zone APF
+     caution steering), and press-and-hold **Mic PTT**.
    - **Assistant:** verify conversation bubble thread, quick command chips,
      typed commands (`what time is it`, `find my phone`, `check your vitals`),
      press-and-hold **Mic PTT**, and **Reset** conversation.

@@ -135,6 +135,7 @@ data class RobotCapabilities(
     @SerialName("camera_stream_profiles") val cameraStreamProfiles: List<String> = emptyList(),
     @SerialName("sse_events") val sseEvents: Boolean = false,
     @SerialName("hold_drive") val holdDrive: Boolean = false,
+    @SerialName("twist_drive") val twistDrive: Boolean = false,
 )
 
 @Serializable
@@ -289,6 +290,8 @@ data class MotionRequest(
     val duration: Double? = null,
     val angle: Double? = null,
     val hold: Boolean? = null,
+    val linear: Double? = null,
+    val angular: Double? = null,
     val ttl: Double? = null,
 )
 
