@@ -132,8 +132,9 @@ fun ShatroxApp(viewModel: RobotViewModel, state: RobotUiState) {
         currentTab == MainTab.Drive &&
         (landscapeFpv || config.orientation == Configuration.ORIENTATION_LANDSCAPE)
 
-    BackHandler(enabled = showSettings || landscapeFpv) {
-        if (landscapeFpv) {
+    // DriveScreen owns Back while in landscape FPV; outside Drive only Settings needs handling.
+    BackHandler(enabled = showSettings || (landscapeFpv && currentTab != MainTab.Drive)) {
+        if (landscapeFpv && currentTab != MainTab.Drive) {
             landscapeFpv = false
         } else if (showSettings) {
             showSettings = false
@@ -152,7 +153,17 @@ fun ShatroxApp(viewModel: RobotViewModel, state: RobotUiState) {
         MainTab.Home -> if (connected) "LIVE · SSE" else "OFFLINE · RETRYING"
         MainTab.Drive -> {
             val q = state.preferences.streamProfile.uppercase(Locale.US)
-            if (state.preferences.liveViewEnabled) "LIVE · $q" else "STANDBY · $q"
+            if (!state.preferences.liveViewEnabled) {
+                "STANDBY · $q"
+            } else {
+                when (state.liveStream.status) {
+                    LiveStreamStatus.STREAMING -> "LIVE · $q"
+                    LiveStreamStatus.CONNECTING -> "CONNECTING · $q"
+                    LiveStreamStatus.PAUSED -> "PAUSED · $q"
+                    LiveStreamStatus.ERROR -> "STREAM ERROR · $q"
+                    LiveStreamStatus.IDLE -> "STANDBY · $q"
+                }
+            }
         }
         MainTab.Assistant -> {
             val st = prettyState(state.live?.state?.state ?: "wake_listening").uppercase(Locale.US)

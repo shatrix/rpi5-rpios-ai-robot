@@ -25,6 +25,7 @@ import java.net.NetworkInterface
 import java.net.Socket
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class LocalIpv4Interface(
     val name: String,
@@ -145,7 +146,7 @@ internal object LocalSubnetDiscovery {
             } catch (_: Exception) {
                 return@withContext null
             }
-            if (health.status != "ok" || health.service != "shatrox-api") {
+            if (health.status != "ok" || health.service != "shatrox-api" || !health.enabled) {
                 return@withContext null
             }
             DiscoveredRobot(
@@ -191,6 +192,7 @@ class MdnsDiscovery(context: Context) {
         val nsd = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
         val serviceType = "_shatrox._tcp."
         val lock = Any()
+        val closed = AtomicBoolean(false)
         // Keyed by endpoint "host:port" so mDNS + hotspot subnet probes merge cleanly.
         val found = LinkedHashMap<String, DiscoveredRobot>()
         val serviceKeyByName = HashMap<String, String>()
@@ -226,7 +228,7 @@ class MdnsDiscovery(context: Context) {
         fun resolveNext() {
             val manager = nsd ?: return
             val service = synchronized(lock) {
-                if (resolving || pending.isEmpty()) return
+                if (closed.get() || resolving || pending.isEmpty()) return
                 resolving = true
                 pending.removeFirst()
             }
@@ -274,6 +276,7 @@ class MdnsDiscovery(context: Context) {
                 })
             } catch (_: Exception) {
                 synchronized(lock) { resolving = false }
+                resolveNext()
             }
         }
 
@@ -281,6 +284,7 @@ class MdnsDiscovery(context: Context) {
             override fun onDiscoveryStarted(regType: String) = Unit
 
             override fun onServiceFound(service: NsdServiceInfo) {
+                if (closed.get()) return
                 val type = service.serviceType
                 if (type != null && type != serviceType && type != "_shatrox._tcp") return
                 synchronized(lock) { pending.addLast(service) }
@@ -333,6 +337,7 @@ class MdnsDiscovery(context: Context) {
         }
 
         awaitClose {
+            closed.set(true)
             subnetJob.cancel()
             if (nsd != null && nsdStarted) {
                 try {

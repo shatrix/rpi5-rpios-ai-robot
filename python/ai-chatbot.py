@@ -1117,13 +1117,30 @@ class AIChatBot:
         if self.is_motion_active() or self.wake_word_paused:
             self._metric_event("follow_up_skipped", reason="busy_or_moving")
             return False
+        now_wall = time.time()
+        now_mono = time.monotonic()
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         with self.recording_lock:
             if self.is_recording or self.state not in (State.WAKE_LISTENING, State.IDLE):
                 self._metric_event("follow_up_skipped", reason="not_idle")
                 return False
-            self._begin_turn("follow_up")
+            turn_id = self._begin_turn("follow_up")
             self.recording_source = 'follow_up'
             self._last_recording_source = 'follow_up'
+            # Initialize every timing/audio field before exposing is_recording so the
+            # wake loop cannot observe stale state from the previous turn.
+            self.silero_vad = None
+            self._vad_remainder = b""
+            self.vad_trigger_count = 0
+            self.last_speech_time = now_wall
+            self._last_speech_mono = None
+            self.speech_started = False
+            self.wake_detected_time = now_wall
+            self.audio_buffer = []
+            self.recording_start_time = now_wall
+            self._listen_start_mono = now_mono
+            self.recording_duration = float(self.config['wake_word'].get('max_recording_time', 10))
+            self.current_audio_file = os.path.join(RECORDINGS_DIR, f"recording_{timestamp}.wav")
             self.is_recording = True
         # Perform state/display/VAD initialization outside recording_lock
         self.set_state(State.FOLLOW_UP)
@@ -1140,19 +1157,19 @@ class AIChatBot:
         with self.recording_lock:
             if self.recording_source != 'follow_up' or not self.is_recording:
                 return False
+            if not self._turn_is_current(turn_id):
+                return False
+            # Refresh timing after VAD init so the 5 s window starts complete.
+            now_wall = time.time()
             self.silero_vad = vad_instance
             self._vad_remainder = b""
             self.vad_trigger_count = 0
-            self.last_speech_time = time.time()
+            self.last_speech_time = now_wall
             self._last_speech_mono = None
             self.speech_started = False
-            self.wake_detected_time = time.time()
-            self.audio_buffer = []
-            self.recording_start_time = time.time()
+            self.wake_detected_time = now_wall
+            self.recording_start_time = now_wall
             self._listen_start_mono = time.monotonic()
-            self.recording_duration = float(self.config['wake_word'].get('max_recording_time', 10))
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-            self.current_audio_file = os.path.join(RECORDINGS_DIR, f"recording_{timestamp}.wav")
         self._metric_event("follow_up_started", timeout_s=self.follow_up_timeout)
         self.log(f"Follow-up listening window ({self.follow_up_timeout:.1f}s, no wake word)")
         return True
@@ -1351,16 +1368,17 @@ class AIChatBot:
             self.last_speech_time = None
             self.speech_started = False
 
-            # Copy buffer and audio path so we can process outside lock
+            # Copy buffer and active turn id atomically with clearing is_recording so a
+            # new K1/wake turn cannot take over this old audio under its own turn id.
             audio_data = list(self.audio_buffer)
             audio_file = self.current_audio_file
             self.audio_buffer = []
             self._last_recording_source = recording_source
             listen_start = getattr(self, '_listen_start_mono', None)
             self._listen_start_mono = None
+            with self._turn_lock:
+                turn_id = self.current_turn_id if self._turn_active else None
 
-        with self._turn_lock:
-            turn_id = self.current_turn_id if self._turn_active else None
         if turn_id is None:
             turn_id = self._ensure_turn(recording_source or "recording")
 

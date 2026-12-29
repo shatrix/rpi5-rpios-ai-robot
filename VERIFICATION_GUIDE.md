@@ -488,8 +488,9 @@ capture request staleness, stream lease yielding, capture-slot priority,
 `TEXT_QUERY`, `ANNOUNCE`, and `POWER_PREP` in
 `tests/unit/test_chatbot_client.py`. Android JVM tests live under
 `android/app/src/test` (`PairingQrTest`, `CertificatePinningTest`,
-`RobotRepositoryTest`) and instrumented Compose tests in
-`android/app/src/androidTest/java/dev/shatrox/robot/UiScreensTest.kt`.
+`DiscoverySubnetTest`, `RobotRepositoryTest` - 23 unit tests) and instrumented
+Compose tests in `android/app/src/androidTest/java/dev/shatrox/robot/UiScreensTest.kt`
+(7 screen tests covering Onboarding, Home, Drive, Assistant, Health, and Settings).
 
 Local checks:
 
@@ -548,7 +549,7 @@ Hands-on pairing/control checks on a physical Android 17 phone:
    or enter the six digit code in the app.`
 3. **QR pairing:** scan the robot QR with the app; confirm certificate pins,
    pairing completes, robot speaks `Your phone is now paired.`, screen briefly
-   shows `PHONE PAIRED`, and the app opens Monitor showing the robot name.
+   shows `PHONE PAIRED`, and the app opens **Home** showing the robot name.
 4. **Manual code pairing (second device or camera denied):** confirm the app
    shows the same 64-bit `XXXX-XXXX-XXXX-XXXX` safety fingerprint as the robot
    screen, enter the
@@ -561,36 +562,54 @@ Hands-on pairing/control checks on a physical Android 17 phone:
    SHA-256 hashes and device metadata are stored (no plaintext token). Confirm
    insecure/certificate-mismatched connections fail and app shows a
    fingerprint-mismatch error rather than connecting.
-6. **Monitor:** verify assistant state, motion/obstacle, service health,
-   sensor distances, volume, camera snapshot, and **Capture & describe** update.
-7. **Control:** test **EMERGENCY STOP** from Control and top bar, drive pad
-   forward/back/left/right with speed/duration/angle, explore start/stop,
-   obstacle behavior, volume slider/Mute/50%, typed assistant commands
-   (`what time is it`, `find my phone`, `check your vitals`), listen start/stop,
-   and reset conversation.
-8. **Live camera while driving:** enable **Live view while driving** on
-   Control; verify MJPEG frames update (`rpicam-vid` Low/Medium/High quality)
-   while drive commands work. Trigger `CAMERA_CAPTURE` or vision search during
-   streaming; confirm stream pauses/ends cleanly, still capture succeeds, app
-   reconnects, and no orphan `rpicam-vid` remains (`pgrep -a rpicam-vid`).
-   Confirm Emergency Stop acts immediately while streaming and backgrounding
-   the app stops the stream.
-9. **Diagnostics:** run Refresh and **Full diagnostic**; verify warnings-first
-   summary, vitals/storage/network/IP/services/devices/system cards, and
-   temporary camera capture cleanup.
-10. **Power:** in Settings open **Shut down robot** / **Reboot robot**; verify
-    the confirmation dialog requires hold-to-confirm, robot speaks `Shutting
-    down in 3 seconds.` / `Rebooting in 3 seconds.`, motors stop first, app
-    disables controls and shows reconnecting/offline state, and reboot
-    reconnects after the Pi returns. Test `power_prep_failed` by stopping motor
-    and chatbot services briefly (API returns 503 without powering off).
-11. **Unpair:** tap **Unpair this phone**; confirm the app clears the pairing
+6. **Home:** verify the live animated robot face, dual-arc front sonar radar,
+   quick actions (`Capture`, `Explore`, `Come here`, `Listen`),
+   latest camera snapshot (tap for pinch-to-zoom viewer), and last Q&A card.
+7. **Drive and Assistant:**
+   - **Drive:** test TopAppBar and center **STOP**, `60/80/100%` speed presets,
+     **Hold** mode dead-man driving (`hold_drive` D-Pad and Virtual Analog
+     Thumbstick; confirm motors stop silently on release and within ~550 ms if
+     heartbeats stop), **Step** mode (D-Pad only, no stick toggle), **Tune**
+     sheet (step duration, turn angle, obstacle behavior), **Volume** sheet,
+     **Explore**, and press-and-hold **Mic PTT**.
+   - **Assistant:** verify conversation bubble thread, quick command chips,
+     typed commands (`what time is it`, `find my phone`, `check your vitals`),
+     press-and-hold **Mic PTT**, and **Reset** conversation.
+8. **Live camera and Landscape FPV:** enable the Drive MJPEG viewport
+   (`Low`/`Medium`/`High` quality) and verify frames update while driving.
+   Toggle **Landscape FPV** and verify full-bleed HUD/controls respect display
+   cutouts and system bars, and Exit/Back returns cleanly to portrait. Trigger
+   `CAMERA_CAPTURE` or vision search during streaming; confirm stream enters
+   `PAUSED` cleanly, still capture succeeds, app reconnects, and no orphan
+   `rpicam-vid` remains (`pgrep -a rpicam-vid`). Confirm Emergency Stop acts
+   immediately while streaming, backgrounding pauses the stream, and returning
+   to foreground resumes it with visible `CONNECTING`/`ERROR`/retry states.
+9. **Health (Pulse):** pull-to-refresh and tap **Full Check**; verify status
+   banner, 2x2 telemetry gauges (CPU thermal, memory, storage, 5V power/uptime),
+   8-service grid, collapsible Network/Hardware/System accordions (showing
+   `n/a`/`Unknown` rather than fabricated defaults when telemetry is absent),
+   and temporary camera capture cleanup.
+10. **Away-from-home hotspot auto-roaming:** add a phone hotspot on the Pi with
+    `sudo add-wifi.sh "<HotspotSSID>"` (default priority `-10`, 2.4/5 GHz,
+    WPA2/WPA3). Away from home Wi-Fi, enable the hotspot and confirm the Pi
+    connects, `MdnsAdvertiser` rebinds `_shatrox._tcp.local`, and the app
+    auto-roams via mDNS + `/24` local-subnet probe (verifying the pinned
+    fingerprint + `server_id`) with no re-pairing. Confirm Settings **Find on
+    network** and **Switch address** also work manually.
+11. **Power:** in Settings open **Shut down robot** / **Reboot robot**; verify
+    power buttons disable while an action is busy, the confirmation dialog
+    requires hold-to-confirm, robot speaks `Shutting down in 3 seconds.` /
+    `Rebooting in 3 seconds.`, motors stop first, app disables controls and
+    shows reconnecting/offline state, and reboot reconnects after the Pi
+    returns. Test `power_prep_failed` by stopping motor and chatbot services
+    briefly (API returns 503 without powering off).
+12. **Unpair:** tap **Unpair phone**; confirm the app clears the pairing
     and the robot rejects that device token (HTTP 401). Verify **Forget robot
     locally** clears only phone data and leaves server tokens intact.
-12. **Themes:** switch System / Light / Dark in Settings; verify all screens
-    follow Tactile Amber brand colors in both light and dark modes and survive
-    rotation/restart.
-13. **Rollback:** set `[api] enabled = false` in `/etc/ai-chatbot/config.ini`,
+13. **Themes:** switch System / Light / Dark in Settings; verify all screens
+    follow WCAG AA Tactile Amber brand colors in both light and dark modes and
+    survive rotation/restart.
+14. **Rollback:** set `[api] enabled = false` in `/etc/ai-chatbot/config.ini`,
     `sudo systemctl restart shatrox-api`, verify `/api/v1/health` returns 200
     with `enabled=false` and `/api/v1/live` returns 503 `api_disabled`; restore
     `true` and restart. For full stop: `sudo systemctl disable --now shatrox-api`.

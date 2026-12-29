@@ -134,7 +134,7 @@ fun HealthScreen(
                                     text = if (report == null) {
                                         "Pull down to fetch telemetry"
                                     } else {
-                                        "$warnings warnings · ${report.collectorTimingsMs.size.coerceAtLeast(6)} checks OK"
+                                        "$warnings warnings · ${report.collectorTimingsMs.size} checks collected"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = c.textMuted,
@@ -316,11 +316,13 @@ fun HealthScreen(
 
             // 4. Collapsible Accordions: Network & IP, Hardware & Sensors, System Info
             item {
-                val iface = ip?.interfaceName ?: network?.interfaceName ?: "wlan0"
-                val onlineLbl = if (network?.online == true) {
-                    "Online ${formatNumber(network.probeLatencyMs, 0, " ms")}"
-                } else {
-                    "Offline"
+                val iface = ip?.interfaceName?.takeIf { it.isNotBlank() }
+                    ?: network?.interfaceName?.takeIf { it.isNotBlank() }
+                    ?: "n/a"
+                val onlineLbl = when (network?.online) {
+                    true -> "Online ${formatNumber(network.probeLatencyMs, 0, " ms")}"
+                    false -> "Offline"
+                    null -> "Unknown"
                 }
                 val ipAddr = ip?.ipv4?.let { addr -> ip.prefixlen?.let { "$addr/$it" } ?: addr } ?: "n/a"
                 AccordionCard(
@@ -364,9 +366,9 @@ fun HealthScreen(
             }
 
             item {
-                val model = sysInfo?.model ?: "Raspberry Pi 5"
-                val os = sysInfo?.os ?: "Debian"
-                val arch = sysInfo?.architecture ?: "aarch64"
+                val model = sysInfo?.model?.takeIf { it.isNotBlank() } ?: "n/a"
+                val os = sysInfo?.os?.takeIf { it.isNotBlank() } ?: "n/a"
+                val arch = sysInfo?.architecture?.takeIf { it.isNotBlank() } ?: "n/a"
                 AccordionCard(
                     title = "System Info",
                     summary = "$model · $os · $arch",

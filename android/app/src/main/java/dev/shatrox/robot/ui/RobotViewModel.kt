@@ -40,6 +40,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 
 enum class PairingPhase {
@@ -152,6 +153,7 @@ class RobotViewModel(
     private var lastSyncedAnswer: String = ""
     private var appForeground: Boolean = true
     private val activeActionCount = AtomicInteger(0)
+    private val profileGeneration = AtomicLong(0L)
     private var lastPhotoKey: Pair<String, Long?>? = null
     private var lastProfileKey: String? = null
     private val pendingDeviceId: String = UUID.randomUUID().toString()
@@ -193,6 +195,7 @@ class RobotViewModel(
     }
 
     private fun onProfileChanged(profile: RobotProfile) {
+        profileGeneration.incrementAndGet()
         liveJob?.cancel()
         liveJob = null
         stopAutoRoam()
@@ -214,6 +217,7 @@ class RobotViewModel(
                 photo = null,
                 photoError = null,
                 photoBusy = false,
+                testingConnection = false,
                 connectionTest = null,
                 assistantMessages = emptyList(),
                 activeHoldDirection = null,
@@ -496,7 +500,7 @@ class RobotViewModel(
                                 phase = PairingPhase.WAITING,
                                 candidate = updated,
                                 robotName = updated.robotName,
-                                safetyCode = response.safetyCode.ifBlank { updated.safetyCode },
+                                safetyCode = updated.safetyCode,
                                 code = "",
                                 fingerprintConfirmed = false,
                                 error = null,
@@ -774,13 +778,18 @@ class RobotViewModel(
 
     private suspend fun refreshLiveInternal(profile: RobotProfile, silent: Boolean) {
         if (!profile.configured) return
+        val generation = profileGeneration.get()
         liveMutex.withLock {
             if (!silent) {
                 _uiState.update { it.copy(liveLoading = true) }
             }
             when (val result = repository.live(profile)) {
-                is ApiResult.Success -> applyLive(profile, result.data)
+                is ApiResult.Success -> {
+                    if (generation != profileGeneration.get()) return@withLock
+                    applyLive(profile, result.data)
+                }
                 is ApiResult.Failure -> {
+                    if (generation != profileGeneration.get()) return@withLock
                     _uiState.update {
                         it.copy(liveError = result.message, liveLoading = false)
                     }
@@ -800,6 +809,7 @@ class RobotViewModel(
 
     private suspend fun refreshPhotoInternal(profile: RobotProfile, force: Boolean = false) {
         if (!profile.configured) return
+        val generation = profileGeneration.get()
         photoMutex.withLock {
             if (!force && _uiState.value.photo != null) return
             _uiState.update { it.copy(photoBusy = true) }
@@ -812,6 +822,7 @@ class RobotViewModel(
                             null
                         }
                     }
+                    if (generation != profileGeneration.get()) return@withLock
                     if (bitmap != null) {
                         _uiState.update {
                             it.copy(
@@ -827,6 +838,7 @@ class RobotViewModel(
                     }
                 }
                 is ApiResult.Failure -> {
+                    if (generation != profileGeneration.get()) return@withLock
                     _uiState.update { it.copy(photoError = result.message, photoBusy = false) }
                 }
             }
@@ -844,10 +856,12 @@ class RobotViewModel(
 
     private suspend fun refreshDiagnosticsInternal(profile: RobotProfile) {
         if (!profile.configured) return
+        val generation = profileGeneration.get()
         diagnosticsMutex.withLock {
             _uiState.update { it.copy(diagnosticsLoading = true, diagnosticsError = null) }
             when (val result = repository.diagnostics(profile)) {
                 is ApiResult.Success -> {
+                    if (generation != profileGeneration.get()) return@withLock
                     _uiState.update {
                         it.copy(
                             diagnostics = result.data,
@@ -857,6 +871,7 @@ class RobotViewModel(
                     }
                 }
                 is ApiResult.Failure -> {
+                    if (generation != profileGeneration.get()) return@withLock
                     _uiState.update {
                         it.copy(diagnosticsLoading = false, diagnosticsError = result.message)
                     }
@@ -871,11 +886,13 @@ class RobotViewModel(
             emitMessage("Pair a robot first.")
             return
         }
+        val generation = profileGeneration.get()
         viewModelScope.launch {
             diagnosticsMutex.withLock {
                 _uiState.update { it.copy(diagnosticsLoading = true, diagnosticsError = null) }
                 when (val result = repository.fullDiagnostics(profile)) {
                     is ApiResult.Success -> {
+                        if (generation != profileGeneration.get()) return@withLock
                         val report = result.data
                         _uiState.update {
                             it.copy(
@@ -892,6 +909,7 @@ class RobotViewModel(
                         emitMessage("Full diagnostic complete. $warningText")
                     }
                     is ApiResult.Failure -> {
+                        if (generation != profileGeneration.get()) return@withLock
                         _uiState.update {
                             it.copy(diagnosticsLoading = false, diagnosticsError = result.message)
                         }
@@ -925,21 +943,28 @@ class RobotViewModel(
             emitMessage("Pair a robot first.")
             return
         }
+        val generation = profileGeneration.get()
         viewModelScope.launch {
             withActionBusy {
                 when (val result = block(profile)) {
                     is ApiResult.Success -> {
-                        val response = result.data
-                        val message = response.message.ifBlank {
-                            if (response.ok) "Done." else "Action failed."
+                        if (generation == profileGeneration.get()) {
+                            val response = result.data
+                            val message = response.message.ifBlank {
+                                if (response.ok) "Done." else "Action failed."
+                            }
+                            emitMessage(message)
+                            if (response.ok) {
+                                afterSuccess?.invoke(profile)
+                                if (generation == profileGeneration.get()) {
+                                    refreshLiveInternal(profile, silent = true)
+                                }
+                            }
                         }
-                        emitMessage(message)
-                        if (response.ok) {
-                            afterSuccess?.invoke(profile)
-                        }
-                        refreshLiveInternal(profile, silent = true)
                     }
-                    is ApiResult.Failure -> emitMessage(result.message)
+                    is ApiResult.Failure -> {
+                        if (generation == profileGeneration.get()) emitMessage(result.message)
+                    }
                 }
             }
         }
@@ -1354,10 +1379,12 @@ class RobotViewModel(
             emitMessage("Enter a valid port (default 8081).")
             return
         }
+        val generation = profileGeneration.get()
         viewModelScope.launch {
             _uiState.update { it.copy(testingConnection = true, connectionTest = null) }
             val candidate = profile.copy(host = host, port = port)
             val result = repository.testConnection(candidate)
+            if (generation != profileGeneration.get()) return@launch
             _uiState.update {
                 it.copy(
                     testingConnection = false,
@@ -1385,9 +1412,11 @@ class RobotViewModel(
             emitMessage("Pair a robot first.")
             return
         }
+        val generation = profileGeneration.get()
         viewModelScope.launch {
             _uiState.update { it.copy(testingConnection = true, connectionTest = null) }
             val result = repository.testConnection(profile)
+            if (generation != profileGeneration.get()) return@launch
             _uiState.update {
                 it.copy(
                     testingConnection = false,

@@ -68,6 +68,7 @@ ApplicationWindow {
         if (rawState === "shutdown") return "shutdown"
         if (isLaughing) return "laugh"
         if (rawState === "happy_speaking") return "happy_speaking"
+        if (holdingQA && (currentAnswer !== "" || currentQuestion !== "")) return "qa_hold"
         if (rawState === "wake_detected" || rawState === "listening" || rawState === "follow_up") return "listening"
         if (rawState === "thinking_filler") return "thinking_filler"
         if (rawState === "transcribing" || rawState === "answering") return "thinking"

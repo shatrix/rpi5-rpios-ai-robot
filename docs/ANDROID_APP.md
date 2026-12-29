@@ -9,19 +9,28 @@ validation evidence.
 
 ## 1. Overview
 
-The companion app lets an Android phone on the same local Wi-Fi network:
+The companion app lets an Android phone on the same local Wi-Fi network or
+phone hotspot:
 
-- discover the robot via mDNS/DNS-SD or a manually entered address;
+- discover the robot via mDNS/DNS-SD, a bounded `/24` local-subnet probe
+  (for phone hotspots where Android `NsdManager` does not query), or a manually
+  entered address, with automatic IP roaming when switching between home Wi-Fi
+  and a phone hotspot;
 - pair securely over certificate-pinned HTTPS with a robot-screen QR code or
-  one-time 6-digit code and spoken robot prompts;
-- monitor live state, question/answer, motion, obstacle sensors, volume and
-  camera snapshots;
-- control movement, emergency stop, explore mode, obstacle behavior, speaker
-  volume, camera capture, typed assistant commands and listening;
+  one-time 6-digit code, a 64-bit safety fingerprint, and spoken robot prompts;
+- monitor live state, animated robot face, dual-arc front sonar radar,
+  question/answer, motion, obstacle sensors, volume, and camera snapshots;
+- drive with press-and-hold dead-man control (`hold_drive` with ~550 ms
+  auto-stop watchdog) via D-Pad or Virtual Analog Stick, or Step D-Pad mode,
+  plus emergency stop, explore mode, obstacle behavior, speaker volume, camera
+  capture, typed assistant commands, and press-and-hold Robot Mic PTT;
 - run read-only Pulse diagnostics and a full diagnostic pass;
-- view a low-latency MJPEG camera stream while driving;
+- view a low-latency MJPEG camera stream in portrait or full-bleed Landscape
+  FPV while driving, with foreground/background pause/resume and camera lease
+  preemption;
 - shut down or reboot the robot with an explicit hold-to-confirm action;
-- switch between light and dark Shatrox brand themes.
+- switch between WCAG AA light and dark Shatrox Tactile Instrument brand
+  themes.
 
 The app is sideloaded only. There are no cloud services, Play Services, or
 external analytics. The robot API uses the existing local Unix sockets,
@@ -32,7 +41,8 @@ runtime IPC files, camera capture paths, and Pulse collectors.
 ```mermaid
 flowchart LR
     APP["Android app<br/>Kotlin + Compose + Material 3"]
-    MDNS["mDNS _shatrox._tcp<br/>name, id, fp, port"]
+    MDNS["mDNS _shatrox._tcp<br/>auto-rebind on IPv4 change"]
+    PROBE["Local /24 subnet probe<br/>hotspot auto-roaming"]
     API["shatrox-api.service<br/>HTTPS + REST + SSE + MJPEG"]
     PAIR["Pairing manager<br/>6-digit code, QR PNG, hashed tokens"]
     CAM["Camera lease manager<br/>rpicam-vid stream + still captures"]
@@ -40,6 +50,8 @@ flowchart LR
     IPC["Existing /run/ai-robot IPC<br/>and Pulse collectors"]
 
     APP -->|"NsdManager discovery"| MDNS
+    APP -->|"port 8081 probe (pinned fp + sid)"| PROBE
+    PROBE --> API
     APP <-->|"pinned HTTPS REST/SSE/MJPEG"| API
     API -->|"advertises"| MDNS
     API --> PAIR
@@ -78,7 +90,8 @@ flowchart LR
 - Build: Gradle 8.13, AGP 8.13.2, Kotlin 2.0.21, JDK 21 for builds,
   `minSdk = 26`, `compileSdk = 36`, `targetSdk = 36`.
 - Single Gradle module with package layers: `data/` (DTOs, Retrofit API,
-  certificate pinning, repository, settings store, mDNS discovery, QR parser),
+  certificate pinning with 8 s streaming read timeout, repository, settings
+  store, mDNS + `/24` local-subnet discovery/auto-roaming, QR parser),
   `ui/` (theme, components, screens, ViewModel), `app/` (`MainActivity`,
   `ShatroxApplication`).
 - Dependencies: Jetpack Compose, Material 3, Lifecycle/ViewModel, Retrofit +
@@ -116,7 +129,7 @@ The robot screen and speech guide the user:
    limits return HTTP 429; a busy robot or already-active pairing window
    returns HTTP 409 (`robot_busy` or `pairing_already_active`) without
    overwriting the active pairing session.
-7. **Unpair:** Settings has **Unpair this phone**, which calls
+7. **Unpair:** Settings has **Unpair phone**, which calls
    `POST /api/v1/pair/self`, revokes that device token on the robot (closing
    any active SSE or MJPEG stream using that token), and clears the local
    profile. **Forget robot locally** clears only phone data for offline
@@ -211,7 +224,8 @@ request bodies.
   requests the camera, the stream process stops, releases the lease, and the
   app reconnects automatically after the capture. Control commands use separate
   HTTPS requests, Emergency Stop uses a dedicated short-timeout client, and
-  backgrounding the app pauses live SSE and MJPEG streams automatically.
+  backgrounding the app pauses live SSE and MJPEG streams automatically and
+  resumes live view with a visible connecting/error/retry state on return.
 
 ### Power sequence
 
@@ -241,9 +255,9 @@ controls while waiting.
 - **Drive:** zero-scroll FPV cockpit with pinned MJPEG viewport (`Off`/`Low`/
   `Medium`/`High` quality selector), floating L/R sonar proximity HUD, compact
   `60`/`80`/`100%` speed + `Hold`/`Step` mode + `Tune` modal bottom sheet
-  (step duration, turn angle, obstacle avoidance), D-Pad and Virtual Analog
-  Thumbstick switch with dead-man press-and-hold driving (`~550 ms` Pi
-  auto-stop watchdog) and center `STOP` puck, bottom quick dock (`Explore`,
+  (step duration, turn angle, obstacle avoidance), D-Pad for Hold and Step
+  modes plus Hold-mode Virtual Analog Thumbstick with dead-man press-and-hold
+  driving (`~550 ms` Pi auto-stop watchdog) and center `STOP` puck, bottom quick dock (`Explore`,
   press-and-hold `Mic PTT`, `Volume` bottom sheet), plus auto/toggled
   full-bleed **Landscape FPV** controller.
 - **Assistant:** conversation bubble feed (with `PULSE`/`VISION`/`SHATROX`
@@ -253,7 +267,7 @@ controls while waiting.
   telemetry gauges (CPU Thermal, Memory, Storage, 5V Power & Uptime), 8-service
   2-column matrix, and collapsible Network/Hardware/System accordion cards.
 - **Settings:** connection card with 64-bit safety fingerprint copy, Test
-  connection, Unpair this phone, Forget locally, Theme (`System`/`Light`/
+  connection, Unpair phone, Forget locally, Theme (`System`/`Light`/
   `Dark` WCAG AA brand themes), default stream quality, default drive mode
   (`Hold`/`Step`), live view and haptic toggles, and hold-to-confirm Robot
   power danger zone.
@@ -261,7 +275,7 @@ controls while waiting.
   `design/android-ui-v2/shatrox-android-v2.figcraft` (generated reproducibly
   by `design/android-ui-v2/build_ui_kit.py`).
 - **Branding:** dark (`#000000` / `#171511` / `#F5B82E`) and WCAG AA light
-  (`#F4EFE6` / `#FDFBF7` / `#9A6B12`) Tactile Instrument themes use the
+  (`#F4EFE6` / `#FDFBF7` / `#8F6210`) Tactile Instrument themes use the
   Shatrox brand palette from `brand/README.md`, bundled Sora and IBM Plex Mono
   fonts (tabular numerals) with OFL licenses, and canonical Rox assets. Dynamic
   Material You colors are disabled to preserve the brand.
@@ -276,7 +290,7 @@ The README hero is the 1024x500 landscape campaign banner
 [`images/android/shatrox-android-feature-graphic.png`](../images/android/shatrox-android-feature-graphic.png);
 a 1080x1920 portrait poster is also available at
 [`images/android/shatrox-android-hero.png`](../images/android/shatrox-android-hero.png).
-Both are built with ArtCraft FigCraft from the clean dark Monitor screen and
+Both are built with ArtCraft FigCraft from the clean dark Home screen and
 the Shatrox brand lockup/palette. Editable source:
 `design/android-campaign/android-campaign.figcraft`; reproducible generator:
 `design/android-campaign/build_campaign.py` (`python3 design/android-campaign/build_campaign.py`,
@@ -423,8 +437,15 @@ stream_profile = medium
 - **TLS errors:** the app reports certificate fingerprint mismatch and refuses
   to connect; do not disable pinning.
 - **Camera stream:** 409/busy means another capture or vision task owns the
-  camera; the app retries. Check `ls -l /run/ai-robot/camera.*` lock files and
+  camera; the app shows a `PAUSED` state and retries automatically (or tap to
+  retry). Streaming OkHttp clients use an 8 s read timeout so dropped Wi-Fi
+  transitions to `ERROR`/reconnect rather than hanging on a stale frame. Check
+  `ls -l /run/ai-robot/camera.*` lock files and
   `sudo journalctl -u shatrox-api -n 100 --no-pager`.
+- **Discovery / hotspot roaming:** `LocalSubnetDiscovery` probes port `8081`
+  across local `/24` interfaces (prioritizing hotspot interfaces) and ignores
+  robots reporting `enabled=false`. If auto-roam does not find the robot after
+  switching networks, use Settings **Find on network** or **Switch address**.
 - **Power:** if `power_prep_failed` is returned, the robot could not confirm
   motors stopped; check `shatrox-motor-control` and `ai-chatbot` services
   before retrying. Use physical K8 or the existing voice shutdown as fallback.

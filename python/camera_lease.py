@@ -91,6 +91,44 @@ def _remove_capture_request():
         pass
 
 
+def _remove_stale_capture_request(snapshot):
+    """Remove a stale request only if it is unchanged and no capture owns the lock.
+
+    Returns True when the file was removed. A fresh request from a newly started
+    capture serializes on camera.capture.lock and is never deleted by the stream.
+    """
+    path = _path(CAPTURE_REQUEST_NAME)
+    lock_path = _path(CAPTURE_LOCK_NAME)
+    try:
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, OSError):
+            return False
+        try:
+            expected_stat, expected_raw = snapshot
+            st = os.stat(path)
+            stat_key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+            with open(path, "rb") as handle:
+                raw = handle.read(128)
+            if stat_key != expected_stat or raw != expected_raw:
+                return False
+            os.unlink(path)
+            return True
+        except OSError:
+            return False
+        finally:
+            _release_flock(lock_fd)
+    finally:
+        try:
+            os.close(lock_fd)
+        except OSError:
+            pass
+
+
 def _capture_lock_is_unheld():
     """Return True if camera.capture.lock is not currently held by any process."""
     lock_path = _path(CAPTURE_LOCK_NAME)
@@ -121,15 +159,17 @@ def capture_request_pending(max_age=MAX_CAPTURE_REQUEST_AGE):
         st = os.stat(path)
     except OSError:
         return False
-    age = time.time() - st.st_mtime
-    if age > max_age:
-        _remove_capture_request()
-        return False
     try:
-        with open(path, "r", encoding="ascii", errors="ignore") as handle:
-            parts = handle.read(128).strip().split()
+        with open(path, "rb") as handle:
+            raw = handle.read(128)
     except OSError:
         return False
+    snapshot = ((st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size), raw)
+    age = time.time() - st.st_mtime
+    if age > max_age:
+        # Failed removal means a concurrent capture may have replaced/claimed it.
+        return not _remove_stale_capture_request(snapshot)
+    parts = raw.decode("ascii", errors="ignore").strip().split()
     if parts:
         try:
             pid = int(parts[0])
@@ -139,13 +179,11 @@ def capture_request_pending(max_age=MAX_CAPTURE_REQUEST_AGE):
             try:
                 os.kill(pid, 0)
             except ProcessLookupError:
-                _remove_capture_request()
-                return False
+                return not _remove_stale_capture_request(snapshot)
             except OSError:
                 pass
         if "locked" in parts[2:] and _capture_lock_is_unheld():
-            _remove_capture_request()
-            return False
+            return not _remove_stale_capture_request(snapshot)
     return True
 
 

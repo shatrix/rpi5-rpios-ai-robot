@@ -161,3 +161,27 @@ def test_camera_capture_slot_honors_cancel_event_when_blocked(isolated_runtime):
         assert time.monotonic() - t0 < 1.0
     finally:
         lease.release()
+
+
+def test_stale_capture_request_preserved_while_new_capture_holds_lock(isolated_runtime):
+    import fcntl
+    import os
+
+    camera_lease._write_capture_request()
+    marker = camera_lease._path(camera_lease.CAPTURE_REQUEST_NAME)
+    old = time.time() - camera_lease.MAX_CAPTURE_REQUEST_AGE - 5
+    os.utime(marker, (old, old))
+
+    lock_path = camera_lease._path(camera_lease.CAPTURE_LOCK_NAME)
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Stream must keep yielding while a fresh capture owns the capture lock.
+        assert camera_lease.capture_request_pending() is True
+        assert os.path.exists(marker)
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+    # Once the lock is released, the unchanged stale file can be cleaned up safely.
+    assert camera_lease.capture_request_pending() is False
+    assert not os.path.exists(marker)

@@ -43,16 +43,28 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         --remove)
+            if [ $# -lt 2 ]; then
+                echo "ERROR: --remove requires a profile name." >&2
+                exit 2
+            fi
             ACTION="remove"
-            TARGET="${2:-}"
+            TARGET="$2"
             shift 2
             ;;
         --priority)
-            PRIORITY="${2:-}"
+            if [ $# -lt 2 ]; then
+                echo "ERROR: --priority requires a value." >&2
+                exit 2
+            fi
+            PRIORITY="$2"
             shift 2
             ;;
         --name)
-            PROFILE_NAME="${2:-}"
+            if [ $# -lt 2 ]; then
+                echo "ERROR: --name requires a value." >&2
+                exit 2
+            fi
+            PROFILE_NAME="$2"
             shift 2
             ;;
         -h|--help)
@@ -115,8 +127,16 @@ fi
 read -r -s -p "Wi-Fi / Hotspot password for '${SSID}' (leave empty for open network): " PASSWORD
 echo ""
 
-# Replace existing profile with same name cleanly
-if nmcli -t -f NAME connection show | grep -Fxq "$PROFILE_NAME"; then
+if [ -n "$PASSWORD" ]; then
+    if [ "${#PASSWORD}" -lt 8 ] || [ "${#PASSWORD}" -gt 63 ]; then
+        echo "ERROR: WPA/WPA2 password must be 8 to 63 characters." >&2
+        unset PASSWORD
+        exit 2
+    fi
+fi
+
+# Replace existing profile with same name cleanly (only after validating inputs)
+if nmcli -t -f NAME connection show | grep -Fx "$PROFILE_NAME" >/dev/null; then
     nmcli connection delete id "$PROFILE_NAME" >/dev/null
 fi
 

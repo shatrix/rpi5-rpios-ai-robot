@@ -386,6 +386,7 @@ fun SettingsScreen(
                 ) {
                     OutlinedButton(
                         onClick = { pendingPower = PendingPowerAction.REBOOT },
+                        enabled = !state.actionBusy,
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.2.dp, c.orange),
                         modifier = Modifier.weight(1f).height(44.dp).testTag("rebootRobotButton"),
@@ -394,6 +395,7 @@ fun SettingsScreen(
                     }
                     Button(
                         onClick = { pendingPower = PendingPowerAction.SHUTDOWN },
+                        enabled = !state.actionBusy,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = c.orange, contentColor = c.onOrange),
                         modifier = Modifier.weight(1f).height(44.dp).testTag("shutdownRobotButton"),
@@ -530,6 +532,7 @@ fun SettingsScreen(
                     Text(action.description, style = MaterialTheme.typography.bodyMedium, color = c.textMuted)
                     HoldToConfirmButton(
                         text = action.holdLabel,
+                        enabled = !state.actionBusy,
                         onConfirmed = {
                             pendingPower = null
                             when (action) {

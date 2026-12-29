@@ -354,3 +354,27 @@ def test_hold_drive_auto_stops_on_ttl_and_respects_obstacles(motor_module, monke
     assert mc.pca.duties[mc.PWMA] == 0
     assert mc.pca.duties[mc.PWMB] == 0
     assert mc._hold_timer is None
+
+
+def test_raw_explore_resume_refuses_after_stop_or_cancel(motor_module, monkeypatch):
+    mc = _make_controller(motor_module, monkeypatch)
+    mc.running = True
+    mc.explore_mode = True
+    mc._raw_move_forward_continuous(50)
+    assert mc.is_moving_forward is True
+
+    mc.stop()
+    duties_before = dict(mc.pca.duties)
+    mc._raw_move_forward_continuous(50)
+    assert mc.is_moving_forward is False
+    assert mc.pca.duties == duties_before
+
+    # Cancellation event set while explore_mode still true must also block resume.
+    mc.running = True
+    mc.explore_mode = True
+    cancel = threading.Event()
+    cancel.set()
+    mc._active_avoidance_cancel = cancel
+    mc._raw_move_forward_continuous(50)
+    assert mc.is_moving_forward is False
+    assert mc.pca.duties == duties_before

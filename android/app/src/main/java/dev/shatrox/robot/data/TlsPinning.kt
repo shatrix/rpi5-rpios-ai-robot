@@ -140,7 +140,9 @@ object CertificatePinning {
             }
         when {
             streaming -> {
-                builder.readTimeout(0, TimeUnit.MILLISECONDS)
+                // SSE heartbeats arrive <=1.5 s and MJPEG continuously; a stalled socket must
+                // time out instead of freezing live state/reconnect handling indefinitely.
+                builder.readTimeout(8, TimeUnit.SECONDS)
                     .writeTimeout(10, TimeUnit.SECONDS)
                     .callTimeout(0, TimeUnit.MILLISECONDS)
             }

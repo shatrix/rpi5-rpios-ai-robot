@@ -98,10 +98,10 @@ Key processes:
 | `motor_controller.py` | PCA9685 motors, ultrasonic safety, motion JSON, motor Unix socket | Timed socket moves/turns ACK immediately (`async: true`); generation-checked stop timer |
 | `system_tools.py` | Tool functions, command regex category detection, Pulse/web/repeat Stage 1 categories, motor socket client | Naturalized response text before TTS; repeat checked first when enabled so payload command words are never actions; Pulse checked last so explicit action commands keep precedence; vision cancel events |
 | `voice_metrics.py` | Privacy-aware JSONL telemetry and summarizer | `include_text=false` by default; text/secret fields redacted |
-| `qml/shatrox-display.qml` | Robot face, Q&A drawer, and pairing overlay | Boots with the Rox app-icon badge (fades into the live face); `follow_up` renders as listening; polls `pairing.json`/`pairing-qr.png` to show QR, 6-digit code, fingerprint, countdown, and success/timeout/error states |
+| `qml/shatrox-display.qml` | Robot face, Q&A drawer, and pairing overlay | Boots with the Rox app-icon badge (fades into the live face); `follow_up` renders as listening (or retains the `qa_hold` answer while a post-speech Q&A hold is active); polls `pairing.json`/`pairing-qr.png` to show QR, 6-digit code, fingerprint, countdown, and success/timeout/error states |
 | `robot_api.py` | `shatrox-api.service` HTTPS API, mDNS advertisement, pairing/token manager, SSE live stream, diagnostics proxy, camera stream lease, confirmed power | TLS-only; per-device tokens stored hashed; pairing app-driven with robot screen/speech; access logs omit tokens/codes/bodies |
 | `camera_lease.py` | Cross-process camera arbitration and JPEG frame parser | Single camera owner: `rpicam-vid` MJPEG stream yields to `rpicam-still` captures and vice versa |
-| `android/` (`dev.shatrox.robot`) | Kotlin/Compose companion app | Discovery, TLS-pinned pairing/QR scanner, Monitor/Control/Diagnostics/Settings, MJPEG live view, power dialogs, light/dark Tactile Amber themes |
+| `android/` (`dev.shatrox.robot`) | Kotlin/Compose companion app | mDNS + `/24` hotspot discovery/auto-roaming, TLS-pinned pairing/QR scanner (64-bit safety code), Home/Drive/Assistant/Health/Settings, Hold/Step + Landscape FPV MJPEG, power dialogs, WCAG AA light/dark Tactile Amber themes |
 
 ## 2. Turn State Machine
 
@@ -852,7 +852,7 @@ sequenceDiagram
     participant S as QML robot screen
     participant T as Token store
 
-    A->>R: mDNS discovery (_shatrox._tcp) or manual address
+    A->>R: mDNS discovery (_shatrox._tcp) or /24 local-subnet probe or manual address
     U->>A: Tap Pair
     A->>R: TLS probe + POST /api/v1/pair/request (pinned cert)
     R->>C: STATUS check idle/wake_listening
@@ -869,20 +869,21 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    A["Android app<br/>Monitor / Control / Diagnostics / Settings"] -->|"GET /live + /events (SSE) + polling fallback"| R["robot_api HTTPS"]
+    A["Android app<br/>Home / Drive / Assistant / Health / Settings"] -->|"GET /live + /events (SSE) + polling fallback"| R["robot_api HTTPS"]
     A -->|"POST /control/*"| R
     A -->|"GET /camera/latest"| R
-    A -->|"GET /camera/stream (MJPEG, live while driving)"| R
+    A -->|"GET /camera/stream (MJPEG, Drive / Landscape FPV)"| R
     A -->|"POST /system/power (confirm + hold)"| R
+    A -.->|"auto-roam: mDNS + /24 subnet probe (pinned fp + sid)"| R
     R -->|"chatbot socket: STATUS / TEXT_QUERY / ANNOUNCE / POWER_PREP / STOP_MOTION / START_RECORDING / STOP_RECORDING / CAMERA_CAPTURE / RESET"| C["ai-chatbot"]
-    R -->|"motor socket: get_status / move / stop / explore / behavior"| M["motor_controller"]
+    R -->|"motor socket: get_status / move / hold_drive / stop / explore / behavior"| M["motor_controller"]
     R -->|"read-only Pulse collectors"| D["system_diagnostics"]
     R -->|"camera lease + rpicam-vid frames"| CAM["Camera Module 3"]
     C -->|"camera_capture_slot"| CAM
     D -->|"camera_capture_slot (full diagnostic)"| CAM
     V["vision navigation captures"] -->|"camera_capture_slot"| CAM
     R -->|"MJPEG frames"| ST["Android stream client"]
-    ST -->|"conflated newest-frame decode + backoff reconnect"| A
+    ST -->|"conflated newest-frame decode + 8 s read timeout + backoff reconnect"| A
     R -->|"202 accepted: POWER_PREP + motor stop + 3 s spoken warning"| PWR["shutdown -h now / systemctl reboot"]
 ```
 
@@ -903,5 +904,10 @@ flowchart LR
   `POWER_PREP`, stops motors with fallback, returns 202, and speaks the
   3-second warning before invoking the OS power action. If neither stop path
   can be confirmed, it returns 503 `power_prep_failed` and does not power off.
-- **Themes:** the app ships dark and light Shatrox Tactile Amber themes with a
-  System/Light/Dark setting; dynamic Material You colors are disabled.
+- **Themes and roaming:** the app ships WCAG AA dark and light Shatrox Tactile
+  Amber themes with a System/Light/Dark setting; dynamic Material You colors
+  are disabled. `MdnsAdvertiser` rebinds `_shatrox._tcp.local` when the Pi's
+  primary IPv4 changes (home Wi-Fi <-> phone hotspot configured via
+  `add-wifi.sh`), and the app auto-roams via mDNS plus a bounded `/24`
+  local-subnet probe after verifying the pinned certificate fingerprint and
+  `server_id`.

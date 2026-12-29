@@ -1,9 +1,13 @@
 # Shatrox Android Companion App and Remote API Plan
 
-Status: **implemented and validated** (2026-12-25; local + RPi 5 + physical
-Android 17 device validation recorded in
+Status: **implemented and validated** (v1 baseline 2026-12-25; v2 UI/UX,
+`hold_drive`, 64-bit safety codes, and phone hotspot auto-roaming validated
+2026-12-27 to 2026-12-29 in
 [results/ANDROID_APP_RESULTS.md](../results/ANDROID_APP_RESULTS.md))
-Recorded: 2026-12-25 (updated with light/dark mode v1 support)
+Recorded: 2026-12-25 (historical v1 plan; see [ANDROID_APP.md](../ANDROID_APP.md)
+for the current v2 screen map `Home`/`Drive`/`Assistant`/`Health`/`Settings`,
+Landscape FPV, WCAG AA `#8F6210` light theme, `hold_drive`, and hotspot
+auto-roaming)
 
 This document is the full implementation plan for the Shatrox Android
 companion app and the Raspberry Pi remote API that backs it. It follows the
@@ -318,7 +322,7 @@ sequenceDiagram
   storage, network/IP, services, devices, system info, optional sanitized
   report share.
 - **Settings:** single saved robot profile, connection test, certificate
-  fingerprint/identity, Unpair this phone, appearance (System / Light / Dark),
+  fingerprint/identity, Unpair phone, appearance (System / Light / Dark),
   preferences (live view defaults, stream quality, haptics), Robot power
   (shutdown/reboot with hold-to-confirm), About/licenses, troubleshooting/help.
 - Global top bar: connection status + robot name + persistent STOP action.

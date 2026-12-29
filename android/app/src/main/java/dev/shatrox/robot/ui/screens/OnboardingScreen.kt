@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -99,6 +101,8 @@ fun OnboardingScreen(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -107,6 +111,32 @@ fun OnboardingScreen(
         PairingStepBar(activeStep = activeStep)
 
         when (pairing.phase) {
+            PairingPhase.SUCCESS -> {
+                TactileCard(radius = 18.dp, contentPadding = 24.dp) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "Paired",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = c.green,
+                        )
+                        Text(
+                            text = pairing.message.orEmpty().ifBlank { "Your phone is now paired." },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.text,
+                            textAlign = TextAlign.Center,
+                        )
+                        CircularProgressIndicator(
+                            color = c.primary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
             PairingPhase.WAITING, PairingPhase.COMPLETING -> {
                 VerifyAndPairView(
                     state = state,
@@ -432,7 +462,7 @@ private fun VerifyAndPairView(
                         fontWeight = FontWeight.Medium,
                         fontSize = 18.sp,
                         lineHeight = 25.sp,
-                        color = c.amberBright,
+                        color = c.primary,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.testTag("pairingSafetyCode"),
                     )
@@ -516,8 +546,8 @@ private fun VerifyAndPairView(
             colors = ButtonDefaults.buttonColors(
                 containerColor = c.primary,
                 contentColor = c.onPrimary,
-                disabledContainerColor = c.cardElevated,
-                disabledContentColor = c.textDim,
+                disabledContainerColor = if (completing) c.primary else c.cardElevated,
+                disabledContentColor = if (completing) c.onPrimary else c.textDim,
             ),
             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("submitPairingCodeButton"),
         ) {

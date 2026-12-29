@@ -1779,7 +1779,7 @@
     "fontFamily": "Sora",
     "fontStyle": "Regular",
     "fontSize": 11,
-    "fill": "#70685B",
+    "fill": "#8B8273",
     "lineHeight": "125%",
     "textAlign": "left"
    },
@@ -2066,7 +2066,7 @@
    "props": {
     "cornerRadius": 2,
     "opacity": 0.5,
-    "fill": "#70685B"
+    "fill": "#8B8273"
    }
   }
  },
@@ -3948,7 +3948,7 @@
    "props": {
     "cornerRadius": 2,
     "opacity": 0.5,
-    "fill": "#70685B"
+    "fill": "#8B8273"
    }
   }
  },
@@ -5138,7 +5138,7 @@
     "fontFamily": "Sora",
     "fontStyle": "Regular",
     "fontSize": 13,
-    "fill": "#70685B",
+    "fill": "#8B8273",
     "lineHeight": "125%",
     "textAlign": "left"
    },
@@ -5512,7 +5512,7 @@
    "props": {
     "cornerRadius": 2,
     "opacity": 0.5,
-    "fill": "#70685B"
+    "fill": "#8B8273"
    }
   }
  },
@@ -7384,7 +7384,7 @@
    "props": {
     "cornerRadius": 2,
     "opacity": 0.5,
-    "fill": "#70685B"
+    "fill": "#8B8273"
    }
   }
  },
@@ -7525,7 +7525,7 @@
    "name": "rect",
    "props": {
     "cornerRadius": 1,
-    "fill": "#1B7F4C"
+    "fill": "#177847"
    }
   }
  },
@@ -7625,7 +7625,7 @@
    "parent": 433,
    "name": "conn-dot",
    "props": {
-    "fill": "#1B7F4C"
+    "fill": "#177847"
    }
   }
  },
@@ -7660,7 +7660,7 @@
     "cornerRadius": 16,
     "fill": "#FCE4D8",
     "strokes": [
-     "#D9531E"
+     "#B03F11"
     ],
     "strokeWeight": 1.4
    }
@@ -7677,7 +7677,7 @@
    "name": "stop-sq",
    "props": {
     "cornerRadius": 2,
-    "fill": "#D9531E"
+    "fill": "#B03F11"
    }
   }
  },
@@ -7692,7 +7692,7 @@
     "fontFamily": "IBM Plex Mono",
     "fontStyle": "Medium",
     "fontSize": 11,
-    "fill": "#D9531E",
+    "fill": "#B03F11",
     "lineHeight": "125%",
     "textAlign": "left"
    },
@@ -7939,7 +7939,7 @@
    "name": "rect",
    "props": {
     "cornerRadius": 12,
-    "fill": "#F6E8C4",
+    "fill": "#FAEEC9",
     "strokes": [
      "#D8BC7A"
     ],
@@ -7958,7 +7958,7 @@
    "parent": 433,
    "name": "ellipse",
    "props": {
-    "fill": "#9A6B12"
+    "fill": "#8F6210"
    }
   }
  },
@@ -8042,7 +8042,7 @@
     "fontFamily": "IBM Plex Mono",
     "fontStyle": "Medium",
     "fontSize": 11,
-    "fill": "#1B7F4C",
+    "fill": "#177847",
     "lineHeight": "125%",
     "textAlign": "left"
    },
@@ -8145,7 +8145,7 @@
     "fontFamily": "IBM Plex Mono",
     "fontStyle": "Medium",
     "fontSize": 10,
-    "fill": "#1B7F4C",
+    "fill": "#177847",
     "lineHeight": "125%",
     "textAlign": "center"
    },
@@ -8198,7 +8198,7 @@
    "props": {
     "fill": "none",
     "strokes": [
-     "#1B7F4C"
+     "#177847"
     ],
     "strokeWeight": 4.5
    }
@@ -8215,7 +8215,7 @@
    "props": {
     "fill": "none",
     "strokes": [
-     "#1B7F4C"
+     "#177847"
     ],
     "strokeWeight": 4.5
    }
@@ -8233,7 +8233,7 @@
     "fill": "none",
     "opacity": 0.55,
     "strokes": [
-     "#D9531E"
+     "#B03F11"
     ],
     "strokeWeight": 1.5
    }
@@ -8252,7 +8252,7 @@
     "cornerRadius": 6,
     "fill": "#EFE8D9",
     "strokes": [
-     "#9A6B12"
+     "#8F6210"
     ],
     "strokeWeight": 1.5
    }
@@ -8269,7 +8269,7 @@
    "name": "rect",
    "props": {
     "cornerRadius": 2,
-    "fill": "#9A6B12"
+    "fill": "#8F6210"
    }
   }
  },
@@ -8395,7 +8395,7 @@
    "name": "rect",
    "props": {
     "cornerRadius": 14,
-    "fill": "#F6E8C4",
+    "fill": "#FAEEC9",
     "strokes": [
      "#D8BC7A"
     ],
@@ -8416,7 +8416,7 @@
     "cornerRadius": 4,
     "fill": "none",
     "strokes": [
-     "#9A6B12"
+     "#8F6210"
     ],
     "strokeWeight": 1.8
    }
@@ -8435,7 +8435,7 @@
    "props": {
     "fill": "none",
     "strokes": [
-     "#9A6B12"
+     "#8F6210"
     ],
     "strokeWeight": 1.8
    }
@@ -8452,7 +8452,7 @@
     "fontFamily": "Sora",
     "fontStyle": "SemiBold",
     "fontSize": 11,
-    "fill": "#9A6B12",
+    "fill": "#8F6210",
     "lineHeight": "125%",
     "textAlign": "center"
    },
@@ -9042,7 +9042,7 @@
    "name": "rect",
    "props": {
     "cornerRadius": 14,
-    "fill": "#9A6B12"
+    "fill": "#8F6210"
    }
   }
  },
@@ -9113,7 +9113,7 @@
     "fontFamily": "IBM Plex Mono",
     "fontStyle": "Medium",
     "fontSize": 10,
-    "fill": "#9A6B12",
+    "fill": "#8F6210",
     "lineHeight": "125%",
     "textAlign": "right"
    },
@@ -9168,7 +9168,7 @@
     "fontFamily": "Sora",
     "fontStyle": "Regular",
     "fontSize": 11,
-    "fill": "#857B6A",
+    "fill": "#6F6658",
     "lineHeight": "125%",
     "textAlign": "left"
    },
@@ -9216,7 +9216,7 @@
    "name": "nav-pill-Home",
    "props": {
     "cornerRadius": 15,
-    "fill": "#F6E8C4"
+    "fill": "#FAEEC9"
    }
   }
  },
@@ -9233,7 +9233,7 @@
     "cornerRadius": 5,
     "fill": "none",
     "strokes": [
-     "#9A6B12"
+     "#8F6210"
     ],
     "strokeWeight": 2
    }
@@ -9250,7 +9250,7 @@
    "name": "rect",
    "props": {
     "cornerRadius": 1.5,
-    "fill": "#9A6B12"
+    "fill": "#8F6210"
    }
   }
  },
@@ -9455,7 +9455,7 @@
    "props": {
     "cornerRadius": 2,
     "opacity": 0.5,
-    "fill": "#857B6A"
+    "fill": "#6F6658"
    }
   }
  },
@@ -9596,7 +9596,7 @@
    "name": "rect",
    "props": {
     "cornerRadius": 1,
-    "fill": "#1B7F4C"
+    "fill": "#177847"
    }
   }
  },
@@ -9696,7 +9696,7 @@
    "parent": 554,
    "name": "conn-dot",
    "props": {
-    "fill": "#1B7F4C"
+    "fill": "#177847"
    }
   }
  },
@@ -9731,7 +9731,7 @@
     "cornerRadius": 16,
     "fill": "#FCE4D8",
     "strokes": [
-     "#D9531E"
+     "#B03F11"
     ],
     "strokeWeight": 1.4
    }
@@ -9748,7 +9748,7 @@
    "name": "stop-sq",
    "props": {
     "cornerRadius": 2,
-    "fill": "#D9531E"
+    "fill": "#B03F11"
    }
   }
  },
@@ -9763,7 +9763,7 @@
     "fontFamily": "IBM Plex Mono",
     "fontStyle": "Medium",
     "fontSize": 11,
-    "fill": "#D9531E",
+    "fill": "#B03F11",
     "lineHeight": "125%",
     "textAlign": "left"
    },
@@ -10167,7 +10167,7 @@
    "parent": 554,
    "name": "ellipse",
    "props": {
-    "fill": "#1B7F4C"
+    "fill": "#177847"
    }
   }
  },
@@ -10460,7 +10460,7 @@
    "name": "rect",
    "props": {
     "cornerRadius": 10,
-    "fill": "#9A6B12"
+    "fill": "#8F6210"
    }
   }
  },
@@ -10532,7 +10532,7 @@
    "name": "rect",
    "props": {
     "cornerRadius": 10,
-    "fill": "#F6E8C4",
+    "fill": "#FAEEC9",
     "strokes": [
      "#D8BC7A"
     ],
@@ -10721,7 +10721,7 @@
    "name": "rect",
    "props": {
     "cornerRadius": 18,
-    "fill": "#9A6B12",
+    "fill": "#8F6210",
     "strokes": [
      "#F5B82E"
     ],
@@ -10865,7 +10865,7 @@
    "parent": 554,
    "name": "ellipse",
    "props": {
-    "fill": "#D9531E",
+    "fill": "#B03F11",
     "strokes": [
      "#FFAA78"
     ],
@@ -10958,7 +10958,7 @@
    "name": "rect",
    "props": {
     "cornerRadius": 14,
-    "fill": "#F6E8C4",
+    "fill": "#FAEEC9",
     "strokes": [
      "#D8BC7A"
     ],
@@ -10995,7 +10995,7 @@
     "fontFamily": "IBM Plex Mono",
     "fontStyle": "Medium",
     "fontSize": 11,
-    "fill": "#9A6B12",
+    "fill": "#8F6210",
     "lineHeight": "125%",
     "textAlign": "left"
    },
@@ -11151,7 +11151,7 @@
    "name": "nav-pill-Drive",
    "props": {
     "cornerRadius": 15,
-    "fill": "#F6E8C4"
+    "fill": "#FAEEC9"
    }
   }
  },
@@ -11168,7 +11168,7 @@
    "props": {
     "fill": "none",
     "strokes": [
-     "#9A6B12"
+     "#8F6210"
     ],
     "strokeWeight": 1.8
    }
@@ -11185,7 +11185,7 @@
    "props": {
     "fill": "none",
     "strokes": [
-     "#9A6B12"
+     "#8F6210"
     ],
     "strokeWeight": 2
    }
@@ -11337,7 +11337,7 @@
    "props": {
     "cornerRadius": 2,
     "opacity": 0.5,
-    "fill": "#857B6A"
+    "fill": "#6F6658"
    }
   }
  },
@@ -12381,7 +12381,7 @@
     "fontFamily": "IBM Plex Mono",
     "fontStyle": "Regular",
     "fontSize": 10.5,
-    "fill": "#70685B",
+    "fill": "#8B8273",
     "lineHeight": "125%",
     "textAlign": "center"
    },
@@ -12401,7 +12401,7 @@
    "props": {
     "cornerRadius": 2,
     "opacity": 0.5,
-    "fill": "#70685B"
+    "fill": "#8B8273"
    }
   }
  },
@@ -12653,7 +12653,7 @@
     "fontFamily": "IBM Plex Mono",
     "fontStyle": "Medium",
     "fontSize": 10.5,
-    "fill": "#70685B",
+    "fill": "#8B8273",
     "lineHeight": "125%",
     "textAlign": "left"
    },
@@ -13426,7 +13426,7 @@
     "fontFamily": "Sora",
     "fontStyle": "Regular",
     "fontSize": 11,
-    "fill": "#70685B",
+    "fill": "#8B8273",
     "lineHeight": "125%",
     "textAlign": "center"
    },
@@ -13465,7 +13465,7 @@
    "props": {
     "cornerRadius": 2,
     "opacity": 0.5,
-    "fill": "#70685B"
+    "fill": "#8B8273"
    }
   }
  },

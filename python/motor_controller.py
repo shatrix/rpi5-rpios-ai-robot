@@ -551,6 +551,9 @@ class MotorController:
         if cancel_event is not None and cancel_event.is_set():
             return
         with self._hw_lock:
+            # Re-check under the hardware lock: stop() may have fired while we waited.
+            if cancel_event is not None and cancel_event.is_set():
+                return
             self._write_motion_state(action="moving_backward")
             self.set_motor_speed(0, speed)
             self.set_motor_speed(1, speed)
@@ -562,8 +565,18 @@ class MotorController:
     def _raw_move_forward_continuous(self, speed: int):
         """Internal: start continuous forward without obstacle check (for explore resume)"""
         with self._hw_lock:
+            # stop()/explore_stop()/shutdown() clear explore_mode or cancel_event under this
+            # lock; never energize motors if cancellation won the race.
+            cancel_event = self._active_avoidance_cancel
+            if (
+                not self.running
+                or not self.explore_mode
+                or (cancel_event is not None and cancel_event.is_set())
+            ):
+                self.is_moving_forward = False
+                return
             self.is_moving_forward = True
-            self._write_motion_state(action="exploring" if self.explore_mode else "moving_forward")
+            self._write_motion_state(action="exploring")
             self.log(f"FORWARD at {speed}% (explore resume)")
             self.set_motor_speed(0, speed)
             self.set_motor_speed(1, speed)
@@ -578,6 +591,9 @@ class MotorController:
         if cancel_event is not None and cancel_event.is_set():
             return
         with self._hw_lock:
+            # Re-check under the hardware lock: stop() may have fired while we waited.
+            if cancel_event is not None and cancel_event.is_set():
+                return
             self._write_motion_state(action="turning_left")
             self.set_motor_speed(0, speed)
             self.set_motor_speed(1, speed)
@@ -594,6 +610,9 @@ class MotorController:
         if cancel_event is not None and cancel_event.is_set():
             return
         with self._hw_lock:
+            # Re-check under the hardware lock: stop() may have fired while we waited.
+            if cancel_event is not None and cancel_event.is_set():
+                return
             self._write_motion_state(action="turning_right")
             self.set_motor_speed(0, speed)
             self.set_motor_speed(1, speed)

@@ -28,13 +28,13 @@ val WarmMist = Color(0xFFF4EFE6)
 val MutedSand = Color(0xFF9C9486)
 val DeepAmber = Color(0xFF5C4A20)
 val HudGray = Color(0xFF8E8472)
-val BurntAmber = Color(0xFF9A6B12)
+val BurntAmber = Color(0xFF8F6210)
 val SurfaceCardDark = Color(0xFF171511)
 val SurfaceHighDark = Color(0xFF221F18)
 val HairlineDark = Color(0xFF2E2A21)
 val SemanticGreenDark = Color(0xFF4CC38A)
-val SemanticGreenLight = Color(0xFF1B7F4C)
-val SignalOrangeLight = Color(0xFFD9531E)
+val SemanticGreenLight = Color(0xFF177847)
+val SignalOrangeLight = Color(0xFFB03F11)
 
 @Immutable
 data class ShatroxColors(
@@ -78,7 +78,7 @@ private val DarkShatroxColors = ShatroxColors(
     onOrange = WarmInk,
     text = WarmMist,
     textMuted = MutedSand,
-    textDim = Color(0xFF6B6458),
+    textDim = Color(0xFF8B8273),
 )
 
 private val LightShatroxColors = ShatroxColors(
@@ -100,7 +100,7 @@ private val LightShatroxColors = ShatroxColors(
     onOrange = Color(0xFFFDFBF7),
     text = Color(0xFF14120E),
     textMuted = Color(0xFF5C5446),
-    textDim = Color(0xFF8C8272),
+    textDim = Color(0xFF6F6658),
 )
 
 val LocalShatroxColors = staticCompositionLocalOf { DarkShatroxColors }

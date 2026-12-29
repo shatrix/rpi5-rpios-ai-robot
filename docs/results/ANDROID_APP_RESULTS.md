@@ -1,7 +1,8 @@
 # Android Companion App and Remote API Results
 
 Status: **implemented and validated on RPi 5 and a physical Android 17 phone**
-Recorded: 2026-12-25
+Recorded: 2026-12-25 (updated 2026-12-29 with v2 UI/UX, `hold_drive`, hotspot
+auto-roaming, and hardening validation)
 
 Plan: [plans/ANDROID_APP_PLAN.md](../plans/ANDROID_APP_PLAN.md)
 Reference: [ANDROID_APP.md](../ANDROID_APP.md)
@@ -133,3 +134,54 @@ systemd units on the Pi.
     codes, query strings, or bodies). SSE snapshot polling uses a short status
     cache to avoid excessive `STATUS` chatter.
 - Rollback/backup remains on the Pi; no repository-wide commits were made.
+
+## 5. v2 UI/UX, Hold-Drive, Hotspot Auto-Roaming, and Hardening Validation (2026-12-27 to 2026-12-29)
+
+Subsequent milestones hardened the HTTPS API/TLS/pairing stack, added dead-man
+`hold_drive` + silent stop, redesigned the Android UI to v2 (`Home`, `Drive`,
+`Assistant`, `Health`, `Settings`, `Landscape FPV`, WCAG AA light/dark themes),
+and added phone hotspot auto-roaming (`MdnsAdvertiser` IPv4 rebind +
+`LocalSubnetDiscovery` `/24` probe + `scripts-helpers/add-wifi.sh`):
+
+- **Python & Pi automated suite:** `pytest -q` **316 passed** (including
+  stalled-TLS handshake protection, cross-process token-store `flock`,
+  revocation stream disconnect, 64-bit safety codes, `hold_drive` dead-man TTL
+  auto-stop, `_hw_lock` explore-resume cancellation, and stale camera-lease
+  request protection). `py_compile`, `bash -n`, and `git diff --check` clean.
+- **Android JVM & UI tests:**
+  - `:app:testDebugUnitTest`: **23/23 passed** across 4 test classes:
+    `CertificatePinningTest` (3), `DiscoverySubnetTest` (4), `PairingQrTest`
+    (3), and `RobotRepositoryTest` (13).
+  - `:app:lintDebug` and `:app:assembleDebug` clean.
+  - Instrumented Compose UI tests (`UiScreensTest`): expanded from 4 to **7**
+    screen tests covering Onboarding (discovery + pairing waiting/code), Home,
+    Drive, Assistant, Health, and Settings.
+- **Security & reliability hardening verified in code/tests:**
+  - 64-bit safety fingerprint (`XXXX-XXXX-XXXX-XXXX`) derived locally from the
+    pinned certificate (never server-supplied `/pair/request` text).
+  - Streaming OkHttp clients use an `8 s` read timeout (`callTimeout(0)`) so
+    dropped Wi-Fi recovers cleanly instead of hanging live state or MJPEG.
+  - Profile-generation guards prevent stale live/photo/diagnostics/action
+    responses from overwriting a newly paired or unpaired profile.
+  - Drive lifecycle `ON_START`/`ON_STOP` pauses and resumes MJPEG with visible
+    `CONNECTING`/`PAUSED`/`ERROR`/retry states; Step mode is D-Pad-only while
+    Hold mode supports D-Pad and Virtual Analog Thumbstick with `rememberUpdatedState`
+    and gesture-cancel cleanup; Landscape FPV respects `safeDrawing` insets and
+    restores system-bar icon appearance on exit.
+  - Light/dark theme tokens verified mathematically for WCAG AA contrast
+    (Light `primary #8F6210` on `card #FDFBF7` = `5.18:1`, on `bg #F4EFE6` =
+    `4.67:1`, on `primaryDim #FAEEC9` = `4.62:1`; `green #177847` = `5.33:1`;
+    `orange #B03F11` = `5.70:1`; `textDim #6F6658` = `5.47:1`/`4.93:1`);
+    FigCraft v2 source (`design/android-ui-v2/`) regenerated to match.
+- **Live RPi 5 verification (2026-12-29):**
+  - Deployed updated Python runtime, QML display (`qa_hold` precedence over
+    `follow_up`), and `add-wifi.sh`; SHA-256 hashes verified 1:1 against repo; all
+    9 systemd services active.
+  - `sudo bash scripts-helpers/verify-robot.sh`: **PASS=20 WARN=0 FAIL=0**
+    (including 64-bit safety code, API TLS/token `0600` perms, authenticated
+    `/info`, camera capture, and live `llama-server` text/tool/vision SLA).
+  - Phone hotspot roaming (`add-wifi.sh` + `MdnsAdvertiser` rebind +
+    `LocalSubnetDiscovery` `/24` probe) and dead-man `hold_drive`/silent stop
+    are covered by Python/JVM unit tests and Android build/UI checks; full
+    live away-from-home hotspot handover and on-floor motor hold-drive checks
+    remain manual steps in `VERIFICATION_GUIDE.md`.

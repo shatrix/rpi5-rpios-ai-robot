@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +52,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -99,6 +104,9 @@ fun AssistantScreen(
     }
 
     val messages = state.assistantMessages
+    val online = state.live != null && state.liveError == null
+    val currentStartListening by rememberUpdatedState(onStartListening)
+    val currentStopListening by rememberUpdatedState(onStopListening)
     val turns = state.live?.chatbot?.data?.conversationLength ?: messages.size
     val modelName = state.info?.model?.takeIf { it.isNotBlank() } ?: "Local LLM"
     val rawState = (state.live?.state?.state ?: "wake_listening").lowercase(Locale.US)
@@ -150,10 +158,16 @@ fun AssistantScreen(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(if (isBusy) c.primary else c.green)
+                            .background(
+                            when {
+                                !online -> c.orange
+                                isBusy -> c.primary
+                                else -> c.green
+                            }
+                        )
                     )
                     Text(
-                        text = "$modelName · $turns turn(s)",
+                        text = if (online) "$modelName · $turns turn(s)" else "Offline · $modelName",
                         style = MaterialTheme.typography.bodySmall,
                         color = c.textMuted,
                     )
@@ -291,17 +305,21 @@ fun AssistantScreen(
                 border = BorderStroke(1.5.dp, c.primary),
                 modifier = Modifier
                     .size(46.dp)
+                    .semantics {
+                        contentDescription = "Hold to talk to robot"
+                        role = Role.Button
+                    }
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onPress = {
                                 if (state.preferences.hapticsEnabled) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
-                                onStartListening()
+                                currentStartListening()
                                 try {
                                     tryAwaitRelease()
                                 } finally {
-                                    onStopListening()
+                                    currentStopListening()
                                 }
                             }
                         )

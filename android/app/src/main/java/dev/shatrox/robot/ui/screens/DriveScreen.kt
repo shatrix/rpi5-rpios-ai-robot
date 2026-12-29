@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -18,11 +19,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -47,6 +53,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,12 +70,21 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.shatrox.robot.R
 import dev.shatrox.robot.data.DriveInputStyle
 import dev.shatrox.robot.data.DriveMode
@@ -128,36 +144,61 @@ fun DriveScreen(
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
     val config = LocalConfiguration.current
-    val isLandscape = landscapeFpv || config.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var forcePortrait by rememberSaveable { mutableStateOf(false) }
+    val isLandscape = landscapeFpv ||
+        (!forcePortrait && config.orientation == Configuration.ORIENTATION_LANDSCAPE)
 
-    // Manage Activity screen orientation when user toggles Landscape FPV explicitly
-    DisposableEffect(landscapeFpv) {
+    // Manage Activity screen orientation for Landscape FPV and portrait-safe exit.
+    DisposableEffect(landscapeFpv, forcePortrait) {
         val activity = context.findActivity()
-        if (landscapeFpv) {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        when {
+            landscapeFpv -> activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            forcePortrait -> activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            else -> activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         onDispose {
-            if (landscapeFpv) {
+            if (landscapeFpv || forcePortrait) {
                 activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
     }
+    LaunchedEffect(config.orientation) {
+        // Once the forced portrait rotation lands, release the orientation lock again.
+        if (forcePortrait && config.orientation == Configuration.ORIENTATION_PORTRAIT) {
+            forcePortrait = false
+        }
+    }
 
-    // Stream lifecycle bound to DriveScreen visibility
-    LaunchedEffect(state.profile.configured, state.preferences.liveViewEnabled, state.preferences.streamProfile) {
-        if (state.profile.configured && state.preferences.liveViewEnabled) {
-            onStartLiveStream()
-        } else {
+    // Stream lifecycle bound to DriveScreen visibility and Activity foreground state.
+    DisposableEffect(
+        lifecycleOwner,
+        state.profile.configured,
+        state.preferences.liveViewEnabled,
+        state.preferences.streamProfile,
+    ) {
+        val shouldStream = state.profile.configured && state.preferences.liveViewEnabled
+        fun startIfStarted() {
+            if (shouldStream && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                onStartLiveStream()
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> startIfStarted()
+                Lifecycle.Event.ON_STOP -> onStopLiveStream()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (shouldStream) startIfStarted() else onStopLiveStream()
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             onStopLiveStream()
         }
     }
     DisposableEffect(Unit) {
-        onDispose {
-            onStopHoldDrive()
-            onStopLiveStream()
-        }
+        onDispose { onStopHoldDrive() }
     }
 
     if (!state.profile.configured) {
@@ -184,10 +225,14 @@ fun DriveScreen(
     val obsRight = motor?.obstacleRight == true
     val exploreActive = motor?.exploreMode == true
     val driveMode = state.preferences.driveMode
+    val driveInputStyle = if (driveMode == DriveMode.HOLD) inputStyle else DriveInputStyle.DPAD
     val currentMotion = state.live?.motion?.action ?: "stopped"
     val volumePct = state.live?.volume?.percent ?: 65
     val isListening = state.live?.state?.state?.lowercase(Locale.US) in setOf("listening", "follow_up")
     val cpuTemp = state.diagnostics?.data?.vitals?.tempC
+    val currentHapticsEnabled by rememberUpdatedState(state.preferences.hapticsEnabled)
+    val currentStartListening by rememberUpdatedState(onStartListening)
+    val currentStopListening by rememberUpdatedState(onStopListening)
 
     fun hapticClick() {
         if (state.preferences.hapticsEnabled) {
@@ -201,6 +246,13 @@ fun DriveScreen(
         }
     }
 
+    fun exitFpv() {
+        if (landscapeFpv) onSetLandscapeFpv(false)
+        forcePortrait = true
+    }
+
+    BackHandler(enabled = isLandscape) { exitFpv() }
+
     if (isLandscape) {
         LandscapeFpvCockpit(
             state = state,
@@ -212,7 +264,8 @@ fun DriveScreen(
             exploreActive = exploreActive,
             cpuTemp = cpuTemp,
             isListening = isListening,
-            onExit = { onSetLandscapeFpv(false) },
+            onExit = { exitFpv() },
+            onRetryLiveStream = onStartLiveStream,
             onToggleStream = {
                 onUpdatePreferences(state.preferences.copy(liveViewEnabled = !state.preferences.liveViewEnabled))
             },
@@ -246,6 +299,7 @@ fun DriveScreen(
             speed = speed,
             currentMotion = currentMotion,
             activeHold = state.activeHoldDirection,
+            onRetryLiveStream = onStartLiveStream,
             onToggleLiveView = {
                 onUpdatePreferences(state.preferences.copy(liveViewEnabled = !state.preferences.liveViewEnabled))
             },
@@ -261,6 +315,7 @@ fun DriveScreen(
                 if (!state.preferences.liveViewEnabled) {
                     onUpdatePreferences(state.preferences.copy(liveViewEnabled = true))
                 }
+                forcePortrait = false
                 onSetLandscapeFpv(true)
             },
             modifier = Modifier
@@ -287,6 +342,7 @@ fun DriveScreen(
                 onSelect = { mode ->
                     hapticClick()
                     onStopHoldDrive()
+                    if (mode == DriveMode.STEP) inputStyle = DriveInputStyle.DPAD
                     onUpdatePreferences(state.preferences.copy(driveMode = mode))
                 },
                 tagPrefix = "drive_mode",
@@ -340,23 +396,36 @@ fun DriveScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = c.textMuted,
                 )
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = c.cardElevated,
-                    border = BorderStroke(1.dp, c.hairline),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            hapticClick()
-                            onStopHoldDrive()
-                            inputStyle = if (inputStyle == DriveInputStyle.DPAD) DriveInputStyle.STICK else DriveInputStyle.DPAD
-                        }
-                        .testTag("driveInputToggle"),
-                ) {
+                if (driveMode == DriveMode.HOLD) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = c.cardElevated,
+                        border = BorderStroke(1.dp, c.hairline),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                hapticClick()
+                                onStopHoldDrive()
+                                inputStyle = if (inputStyle == DriveInputStyle.DPAD) {
+                                    DriveInputStyle.STICK
+                                } else {
+                                    DriveInputStyle.DPAD
+                                }
+                            }
+                            .testTag("driveInputToggle"),
+                    ) {
+                        Text(
+                            text = if (inputStyle == DriveInputStyle.DPAD) "D-PAD | STICK" else "STICK | D-PAD",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                } else {
                     Text(
-                        text = if (inputStyle == DriveInputStyle.DPAD) "D-PAD | STICK" else "STICK | D-PAD",
+                        text = "D-PAD ONLY",
                         style = MaterialTheme.typography.labelSmall,
-                        color = c.primary,
+                        color = c.textMuted,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
@@ -368,7 +437,7 @@ fun DriveScreen(
                     .weight(1f),
                 contentAlignment = Alignment.Center,
             ) {
-                if (inputStyle == DriveInputStyle.DPAD) {
+                if (driveInputStyle == DriveInputStyle.DPAD) {
                     TactileDPad(
                         driveMode = driveMode,
                         activeHoldDirection = state.activeHoldDirection,
@@ -451,15 +520,21 @@ fun DriveScreen(
                 modifier = Modifier
                     .weight(1f)
                     .height(54.dp)
+                    .semantics {
+                        contentDescription = "Hold to talk to robot"
+                        role = Role.Button
+                    }
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onPress = {
-                                hapticClick()
-                                onStartListening()
+                                if (currentHapticsEnabled) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                currentStartListening()
                                 try {
                                     tryAwaitRelease()
                                 } finally {
-                                    onStopListening()
+                                    currentStopListening()
                                 }
                             }
                         )
@@ -615,6 +690,7 @@ private fun DriveCameraViewport(
     speed: Int,
     currentMotion: String,
     activeHold: String?,
+    onRetryLiveStream: () -> Unit,
     onToggleLiveView: () -> Unit,
     onSelectQuality: (String) -> Unit,
     onCapture: () -> Unit,
@@ -646,7 +722,19 @@ private fun DriveCameraViewport(
             .background(Color(0xFF1A1814))
             .border(1.dp, c.hairline, RoundedCornerShape(18.dp)),
     ) {
-        val displayFrame = if (liveOn && stream.frame != null) stream.frame else state.photo
+        val displayFrame = if (liveOn) stream.frame else state.photo
+        val canRetryStream = liveOn && (
+            stream.status == LiveStreamStatus.ERROR ||
+                stream.status == LiveStreamStatus.PAUSED ||
+                stream.status == LiveStreamStatus.IDLE
+            )
+        val streamStatusMessage = when (stream.status) {
+            LiveStreamStatus.CONNECTING -> "Connecting to camera..."
+            LiveStreamStatus.PAUSED -> stream.error ?: "Camera paused while the robot uses it."
+            LiveStreamStatus.ERROR -> stream.error ?: "Live view unavailable."
+            LiveStreamStatus.IDLE -> "Starting live view..."
+            LiveStreamStatus.STREAMING -> "Waiting for first frame..."
+        }
         if (displayFrame != null) {
             Image(
                 bitmap = displayFrame,
@@ -675,18 +763,41 @@ private fun DriveCameraViewport(
                         )
                     }
                 }
+            } else if (stream.status != LiveStreamStatus.STREAMING) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.42f))
+                        .clickable(enabled = canRetryStream) { onRetryLiveStream() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xD90E0D0A),
+                        border = BorderStroke(1.dp, Color(0xFF3A352C)),
+                    ) {
+                        Text(
+                            text = if (canRetryStream) "$streamStatusMessage Tap to retry." else streamStatusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFF4EFE6),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        )
+                    }
+                }
             }
         } else {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clickable { onToggleLiveView() },
+                    .clickable(enabled = !liveOn || canRetryStream) {
+                        if (!liveOn) onToggleLiveView() else onRetryLiveStream()
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = when {
-                        liveOn && stream.status == LiveStreamStatus.CONNECTING -> "Connecting to camera..."
-                        liveOn && stream.error != null -> stream.error
+                        liveOn -> if (canRetryStream) "$streamStatusMessage Tap to retry." else streamStatusMessage
                         else -> "Live camera off · Tap to start"
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -710,7 +821,11 @@ private fun DriveCameraViewport(
                 modifier = Modifier
                     .clip(RoundedCornerShape(14.dp))
                     .clickable {
-                        if (!liveOn) onToggleLiveView() else qualityMenuOpen = true
+                        when {
+                            !liveOn -> onToggleLiveView()
+                            canRetryStream -> onRetryLiveStream()
+                            else -> qualityMenuOpen = true
+                        }
                     }
                     .testTag("liveViewSwitch"),
             ) {
@@ -727,13 +842,21 @@ private fun DriveCameraViewport(
                                 when {
                                     liveOn && stream.status == LiveStreamStatus.STREAMING -> Color(0xFF4CC38A)
                                     liveOn && stream.status == LiveStreamStatus.CONNECTING -> TactileAmber
-                                    liveOn && stream.status == LiveStreamStatus.ERROR -> SignalOrange
+                                    liveOn && (stream.status == LiveStreamStatus.ERROR ||
+                                        stream.status == LiveStreamStatus.PAUSED) -> SignalOrange
                                     else -> Color(0xFF6B6458)
                                 }
                             )
                     )
                     Text(
-                        text = if (liveOn) "LIVE · $qualityLabel ▾" else "LIVE OFF · START",
+                        text = when {
+                            !liveOn -> "LIVE OFF · START"
+                            stream.status == LiveStreamStatus.STREAMING -> "LIVE · $qualityLabel ▾"
+                            stream.status == LiveStreamStatus.CONNECTING -> "CONNECTING · $qualityLabel ▾"
+                            stream.status == LiveStreamStatus.PAUSED -> "PAUSED · $qualityLabel ▾"
+                            stream.status == LiveStreamStatus.ERROR -> "ERROR · RETRY"
+                            else -> "IDLE · $qualityLabel ▾"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFFF4EFE6),
                     )
@@ -999,22 +1122,28 @@ private fun DPadDirectionButton(
 ) {
     val c = ShatroxTheme.colors
     var pressed by remember { mutableStateOf(false) }
+    val currentOnPress by rememberUpdatedState(onPress)
+    val currentOnRelease by rememberUpdatedState(onRelease)
     val lit = active || pressed
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = if (lit) c.primary else c.cardElevated,
         border = BorderStroke(1.2.dp, if (lit) c.amberBright else c.hairline),
         modifier = modifier
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+            }
             .pointerInput(driveMode, action) {
                 detectTapGestures(
                     onPress = {
                         pressed = true
-                        onPress(action)
+                        currentOnPress(action)
                         try {
                             tryAwaitRelease()
                         } finally {
                             pressed = false
-                            onRelease()
+                            currentOnRelease()
                         }
                     }
                 )
@@ -1041,50 +1170,74 @@ private fun VirtualAnalogStick(
     val c = ShatroxTheme.colors
     var thumbOffset by remember { mutableStateOf(Offset.Zero) }
     var active by remember { mutableStateOf(false) }
+    val currentMaxSpeed by rememberUpdatedState(maxSpeed)
+    val currentOnDriveVector by rememberUpdatedState(onDriveVector)
+    val currentOnStart by rememberUpdatedState(onStart)
+    val currentOnRelease by rememberUpdatedState(onRelease)
 
     Box(
         modifier = modifier
-            .pointerInput(maxSpeed) {
-                val maxR = size.width * 0.34f
-                detectDragGestures(
-                    onDragStart = {
-                        active = true
-                        onStart()
-                    },
-                    onDragEnd = {
-                        active = false
-                        thumbOffset = Offset.Zero
-                        onRelease()
-                    },
-                    onDragCancel = {
-                        active = false
-                        thumbOffset = Offset.Zero
-                        onRelease()
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        val raw = thumbOffset + dragAmount
-                        val dist = hypot(raw.x, raw.y)
-                        val clamped = if (dist > maxR && dist > 0f) {
-                            Offset(raw.x / dist * maxR, raw.y / dist * maxR)
-                        } else {
-                            raw
-                        }
-                        thumbOffset = clamped
-                        val normMag = (hypot(clamped.x, clamped.y) / maxR).coerceIn(0f, 1f)
-                        if (normMag < 0.22f) {
-                            onRelease()
-                        } else {
-                            val action = if (abs(clamped.y) >= abs(clamped.x)) {
-                                if (clamped.y < 0f) "move_forward" else "move_backward"
+            .semantics {
+                contentDescription = "Analog drive stick. Drag to drive, release to stop."
+            }
+            .pointerInput(Unit) {
+                var driving = false
+                fun stopIfNeeded() {
+                    if (driving) {
+                        driving = false
+                        currentOnRelease()
+                    }
+                }
+                try {
+                    detectDragGestures(
+                        onDragStart = {
+                            active = true
+                            driving = false
+                            currentOnStart()
+                        },
+                        onDragEnd = {
+                            active = false
+                            thumbOffset = Offset.Zero
+                            stopIfNeeded()
+                        },
+                        onDragCancel = {
+                            active = false
+                            thumbOffset = Offset.Zero
+                            stopIfNeeded()
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            val maxR = size.width * 0.34f
+                            val raw = thumbOffset + dragAmount
+                            val dist = hypot(raw.x, raw.y)
+                            val clamped = if (dist > maxR && dist > 0f) {
+                                Offset(raw.x / dist * maxR, raw.y / dist * maxR)
                             } else {
-                                if (clamped.x < 0f) "turn_left" else "turn_right"
+                                raw
                             }
-                            val dynSpeed = (45 + (maxSpeed - 45) * normMag).roundToInt().coerceIn(45, maxSpeed)
-                            onDriveVector(action, dynSpeed)
-                        }
-                    },
-                )
+                            thumbOffset = clamped
+                            val normMag = (hypot(clamped.x, clamped.y) / maxR).coerceIn(0f, 1f)
+                            if (normMag < 0.22f) {
+                                stopIfNeeded()
+                            } else {
+                                val action = if (abs(clamped.y) >= abs(clamped.x)) {
+                                    if (clamped.y < 0f) "move_forward" else "move_backward"
+                                } else {
+                                    if (clamped.x < 0f) "turn_left" else "turn_right"
+                                }
+                                val topSpeed = currentMaxSpeed
+                                val dynSpeed = (45 + (topSpeed - 45) * normMag)
+                                    .roundToInt().coerceIn(45, topSpeed)
+                                driving = true
+                                currentOnDriveVector(action, dynSpeed)
+                            }
+                        },
+                    )
+                } finally {
+                    active = false
+                    thumbOffset = Offset.Zero
+                    stopIfNeeded()
+                }
             },
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1183,6 +1336,7 @@ private fun LandscapeFpvCockpit(
     cpuTemp: Double?,
     isListening: Boolean,
     onExit: () -> Unit,
+    onRetryLiveStream: () -> Unit,
     onToggleStream: () -> Unit,
     onSetStreamProfile: (String) -> Unit,
     onStartHoldDrive: (action: String, speed: Int) -> Unit,
@@ -1194,8 +1348,43 @@ private fun LandscapeFpvCockpit(
     onStartListening: () -> Unit,
     onStopListening: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
     val stream = state.liveStream
-    val frame = if (state.preferences.liveViewEnabled && stream.frame != null) stream.frame else state.photo
+    val liveOn = state.preferences.liveViewEnabled
+    val frame = if (liveOn) stream.frame else state.photo
+    val canRetryStream = liveOn && (
+        stream.status == LiveStreamStatus.ERROR ||
+            stream.status == LiveStreamStatus.PAUSED ||
+            stream.status == LiveStreamStatus.IDLE
+        )
+    val statusMessage = when {
+        !liveOn -> "Live view off · Tap to start"
+        stream.status == LiveStreamStatus.CONNECTING -> "Connecting to camera..."
+        stream.status == LiveStreamStatus.PAUSED -> stream.error ?: "Camera paused while the robot uses it."
+        stream.status == LiveStreamStatus.ERROR -> stream.error ?: "Live view unavailable."
+        stream.status == LiveStreamStatus.IDLE -> "Starting live view..."
+        frame == null -> "Waiting for first frame..."
+        else -> ""
+    }
+    val currentStartListening by rememberUpdatedState(onStartListening)
+    val currentStopListening by rememberUpdatedState(onStopListening)
+
+    // FPV is always a dark cockpit; keep system bar icons light and restore on exit.
+    DisposableEffect(Unit) {
+        val window = context.findActivity()?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val previousStatus = controller?.isAppearanceLightStatusBars
+        val previousNav = controller?.isAppearanceLightNavigationBars
+        controller?.isAppearanceLightStatusBars = false
+        controller?.isAppearanceLightNavigationBars = false
+        onDispose {
+            if (controller != null) {
+                controller.isAppearanceLightStatusBars = previousStatus ?: false
+                controller.isAppearanceLightNavigationBars = previousNav ?: false
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -1234,12 +1423,59 @@ private fun LandscapeFpvCockpit(
                     )
                 )
         )
+        // Top scrim keeps status icons and HUD legible over bright camera frames.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(96.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xCC0E0D0A), Color.Transparent)
+                    )
+                )
+        )
 
-        // Top floating HUD strip
+        if (statusMessage.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = if (frame == null) 0f else 0.35f))
+                    .clickable(enabled = !liveOn || canRetryStream) {
+                        if (!liveOn) onToggleStream() else onRetryLiveStream()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xE00E0D0A),
+                    border = BorderStroke(1.dp, Color(0xFF3A352C)),
+                ) {
+                    Text(
+                        text = when {
+                            !liveOn -> statusMessage
+                            canRetryStream -> "$statusMessage Tap to retry."
+                            else -> statusMessage
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFF4EFE6),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        }
+
+        // Top floating HUD strip (safe from status bar, cutout, and gesture edges)
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+                    )
+                )
                 .padding(horizontal = 18.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -1262,21 +1498,44 @@ private fun LandscapeFpvCockpit(
                     shape = RoundedCornerShape(17.dp),
                     color = Color(0xD90E0D0A),
                     border = BorderStroke(1.dp, Color(0xFF3A352C)),
-                    modifier = Modifier.clip(RoundedCornerShape(17.dp)).clickable { onToggleStream() },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(17.dp))
+                        .clickable {
+                            when {
+                                !liveOn -> onToggleStream()
+                                canRetryStream -> onRetryLiveStream()
+                                else -> onToggleStream()
+                            }
+                        },
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        val liveDotColor = when {
+                            !liveOn -> Color(0xFF6B6458)
+                            stream.status == LiveStreamStatus.STREAMING -> Color(0xFF4CC38A)
+                            stream.status == LiveStreamStatus.ERROR ||
+                                stream.status == LiveStreamStatus.PAUSED -> SignalOrange
+                            else -> TactileAmber
+                        }
                         Box(
                             modifier = Modifier
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(if (stream.status == LiveStreamStatus.STREAMING) Color(0xFF4CC38A) else TactileAmber)
+                                .background(liveDotColor)
                         )
                         Text(
-                            text = "LIVE · ${state.preferences.streamProfile.uppercase(Locale.US)}",
+                            text = when {
+                                !liveOn -> "LIVE OFF"
+                                stream.status == LiveStreamStatus.STREAMING ->
+                                    "LIVE · ${state.preferences.streamProfile.uppercase(Locale.US)}"
+                                stream.status == LiveStreamStatus.CONNECTING -> "CONNECTING"
+                                stream.status == LiveStreamStatus.PAUSED -> "PAUSED"
+                                stream.status == LiveStreamStatus.ERROR -> "STREAM ERROR"
+                                else -> "IDLE"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFFF4EFE6),
                         )
@@ -1331,6 +1590,11 @@ private fun LandscapeFpvCockpit(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal
+                    )
+                )
                 .padding(start = 26.dp, bottom = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -1353,6 +1617,11 @@ private fun LandscapeFpvCockpit(
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal
+                    )
+                )
                 .padding(end = 26.dp, bottom = 22.dp)
                 .size(width = 200.dp, height = 220.dp),
         ) {
@@ -1379,14 +1648,18 @@ private fun LandscapeFpvCockpit(
                     .align(Alignment.BottomStart)
                     .padding(bottom = 8.dp)
                     .size(58.dp)
+                    .semantics {
+                        contentDescription = "Hold to talk to robot"
+                        role = Role.Button
+                    }
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onPress = {
-                                onStartListening()
+                                currentStartListening()
                                 try {
                                     tryAwaitRelease()
                                 } finally {
-                                    onStopListening()
+                                    currentStopListening()
                                 }
                             }
                         )
