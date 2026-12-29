@@ -129,6 +129,7 @@ Services start automatically after reboot.
 | **Cooling** | Official Raspberry Pi 5 Active Cooler (recommended) |
 
 > **Important:** Use 3.3V-compatible HC-SR04-P sensors only. A 5V echo signal can damage Raspberry Pi GPIO pins. Never use GPIO 4; it conflicts with the `piscreen`/ADS7846 touch controller.
+> **Power upgrade under evaluation:** single-battery/USB-C options, Waveshare UPS Module 3S BOM/wiring, I2C battery telemetry, and in-place charging notes are captured in [docs/plans/POWER_SUPPLY_PLAN.md](docs/plans/POWER_SUPPLY_PLAN.md) (decision pending).
 
 See [docs/HARDWARE_CONNECTIONS.md](docs/HARDWARE_CONNECTIONS.md) for the complete pinout, wiring tables, and parts list.
 

@@ -45,6 +45,10 @@ above and the evidence is under `results/`.
   `YOLO11n` fast vision + rolling world memory, Phase A3b Gate 1 desk-validated
   on-demand depth clearance; floor pending) and planned Tier 2 I2C sensors
   (IMU, 8x8 ToF, INA219)
+- [Power Supply and Battery Telemetry Options](plans/POWER_SUPPLY_PLAN.md) -
+  research capture and BOM/wiring plan for a single battery source
+  (Waveshare UPS Module 3S candidate, alternatives, I2C telemetry, in-place
+  charging); decision pending
 - [Arm Upgrade Plan](plans/ARM_UPGRADE_PLAN.md) - planned, not implemented arm
   extension
 

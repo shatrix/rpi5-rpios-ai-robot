@@ -229,6 +229,10 @@ The robot uses **two ultrasonic sensors** for improved obstacle avoidance: one m
 > - Battery powers **only the motors** (via Motor HAT)  
 > - RPi5 requires separate power (USB-C)  
 > - Recommended: 7.2V NiMH or 2S LiPo (7.4V)
+> - Research/wiring plan for replacing this with a single 3S UPS source
+>   (Waveshare UPS Module 3S candidate, 7.5 V motor buck, I2C percentage and
+>   in-place charging; decision pending):
+>   [Power Supply and Battery Telemetry Options](plans/POWER_SUPPLY_PLAN.md)
 
 ---
 
