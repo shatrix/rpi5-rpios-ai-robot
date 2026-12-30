@@ -63,7 +63,7 @@ git diff --check
 
 Results:
 
-- `pytest -q`: **373 passed, 1 skipped** in ~31 s. The single skip is
+- `pytest -q`: **384 passed, 1 skipped** in ~33 s. The single skip is
   `test_extract_depth_columns_shapes` because the shared x86 CI conftest
   replaces `numpy` with a minimal stub (`full` unavailable); hint math,
   worker loop/failure paths, manager lifecycle/backoff/rollback, motor
@@ -219,10 +219,29 @@ repeated explore restarts:
    `test_explore_pause_keeps_motion_active_stop_listener_and_k1_emergency_stop`
    in `tests/unit/test_stop_control.py`; desk-safe local/Pi validation only (no
    new floor-motion run required).
+5. **Floor explore timing & visual clearance tuning (2026-12-30, Passed):**
+   Trimmed ultrasonic avoidance cycle (`BACKUP_DURATION` `1.0 s -> 0.65 s`,
+   pre-backup `0.20 s -> 0.10 s`, post-turn settle `0.50 s -> 0.30 s`) and
+   tuned explore visual clearance (`block_ratio` `1.15 -> 1.05`, `steer_gain`
+   `0.75 -> 0.90`, visual steer blend `0.65 -> 0.80`, with step 08 migration
+   preserving custom values and worker exit summary telemetry).
+   - **Live 3.5-minute floor verification (`15:55:00-15:58:31`, living room ->
+     hallway -> kitchen):** `depth_clearance.py` ran `2,115` frames (`10.0 Hz`),
+     actively steered `936/2115` frames (`44.3%`, `max_steer=0.85`), logged `3`
+     real visual blocks (`center_ratio = 2.82, 1.84, 1.37`; `0` false blocks on
+     open floor) and `2` real visual stall rescues (`mad = 1.75, 1.33`),
+     `UpdateGrammarFst()` ran only once across the entire session, and Pi
+     finished at `44.4 C`, `throttled=0x0`, `MemAvailable=2089 MiB`,
+     `Swap=0 MiB`. Run ended cleanly on a false double-clap trigger during a
+     tight kitchen corner reversal; `clap_stop_enabled=false` was set on the Pi
+     config pending Phase `2B` re-tuning on the incoming conference speaker.
 
 ## 6. Final Phase A3b Assessment
 
-**Gate 1, Gate 2, and post-floor re-test passed.** Desk/coexistence/rollback,
-live 4-minute floor exploration/override/emergency-stop, visual stall escape
-(`mad=0.63`), K1 post-stop bounce lockout, and `come here` 11.2-12.0 Hz floor
-acquisition/arrival are all verified live on the Pi 5.
+**Gate 1, Gate 2, post-floor re-test, and floor explore polish passed.**
+Desk/coexistence/rollback, live 4-minute floor exploration/override/emergency-stop,
+visual stall escape (`mad=0.63`), K1 post-stop bounce lockout, `come here`
+11.2-12.0 Hz floor acquisition/arrival, and the 3.5-minute floor timing/steering
+tuning run (`0.65 s` backup, `0.10/0.30 s` pauses, `block_ratio=1.05`,
+`steer_gain=0.90`, `0.80` steer blend; `2,115` frames at `10.0 Hz`, `0` false
+blocks, `2` stall rescues) are all verified live on the Pi 5.

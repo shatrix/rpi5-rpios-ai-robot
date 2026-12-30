@@ -506,3 +506,40 @@ def test_frame_motion_mad_and_k1_post_stop_lockout(chatbot_module, isolated_runt
     bot._k1_stop_lockout_until = 0.0
     bot.handle_command("START_RECORDING")
     assert started == [True]
+
+
+def test_step08_migrates_visual_explore_floor_polish_and_preserves_custom(tmp_path):
+    import configparser
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[2]
+    script_text = (repo_root / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
+    start = script_text.index("import configparser, sys\ndefault_path, target_path")
+    end = script_text.index("\nPYEOF\n", start)
+    migration_code = script_text[start:end]
+
+    # Prior defaults (1.15 / 0.75) migrate to floor-polished defaults (1.05 / 0.90)
+    old_ini = tmp_path / "old.ini"
+    old_ini.write_text("[visual_explore]\nblock_ratio = 1.15\nsteer_gain = 0.75\n", encoding="utf-8")
+    subprocess.run(
+        [sys.executable, "-c", migration_code, str(repo_root / "config" / "ai-chatbot.ini"), str(old_ini)],
+        check=True,
+    )
+    migrated = configparser.ConfigParser()
+    migrated.read(old_ini)
+    assert migrated.get("visual_explore", "block_ratio") == "1.05"
+    assert migrated.get("visual_explore", "steer_gain") == "0.90"
+
+    # Custom user tuning must be preserved
+    custom_ini = tmp_path / "custom.ini"
+    custom_ini.write_text("[visual_explore]\nblock_ratio = 1.25\nsteer_gain = 0.60\n", encoding="utf-8")
+    subprocess.run(
+        [sys.executable, "-c", migration_code, str(repo_root / "config" / "ai-chatbot.ini"), str(custom_ini)],
+        check=True,
+    )
+    preserved = configparser.ConfigParser()
+    preserved.read(custom_ini)
+    assert preserved.get("visual_explore", "block_ratio") == "1.25"
+    assert preserved.get("visual_explore", "steer_gain") == "0.60"

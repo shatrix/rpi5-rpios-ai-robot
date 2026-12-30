@@ -200,6 +200,19 @@ if (
 ):
     target_cfg.set("vision_nav", "stop_box_height", NEW_STOP_BOX_H)
     added.append("vision_nav.stop_box_height")
+# Floor-polish Phase A3b explore visual clearance defaults (1.15 -> 1.05 block_ratio,
+# 0.75 -> 0.90 steer_gain); preserve custom user values.
+for vis_key, old_val, fallback_val in (
+    ("block_ratio", "1.15", "1.05"),
+    ("steer_gain", "0.75", "0.90"),
+):
+    new_val = default_cfg.get("visual_explore", vis_key, fallback=fallback_val)
+    if (
+        target_cfg.has_option("visual_explore", vis_key)
+        and target_cfg.get("visual_explore", vis_key).strip() == old_val
+    ):
+        target_cfg.set("visual_explore", vis_key, new_val)
+        added.append(f"visual_explore.{vis_key}")
 if added:
     with open(target_path, "w") as f:
         target_cfg.write(f)

@@ -867,3 +867,33 @@ def test_phase_a1_motor_config_migration_preserves_overrides(tmp_path):
     assert cfg.getint("sensors", "median_window") == 3
     assert cfg.getfloat("avoidance", "caution_distance_cm") == 60.0
     assert cfg.getfloat("avoidance", "apf_steer_gain") == 0.75
+
+
+def test_floor_polish_avoidance_timings_and_visual_steer_blend(motor_module, monkeypatch):
+    """Regression guard for floor-verified avoidance timings and 0.80 visual steer blend."""
+    assert motor_module.BACKUP_DURATION == 0.65
+    assert motor_module.AVOID_PRE_BACKUP_WAIT_S == 0.10
+    assert motor_module.AVOID_POST_TURN_WAIT_S == 0.30
+
+    mc = _make_controller(motor_module, monkeypatch)
+    mc.running = True
+    mc.explore_mode = True
+    mc.is_moving_forward = True
+    mc.avoidance_in_progress = False
+
+    mixed_calls = []
+    orig_mix = mc._mix_twist
+
+    def spy_mix(linear, angular):
+        mixed_calls.append((linear, angular))
+        return orig_mix(linear, angular)
+
+    monkeypatch.setattr(mc, "_mix_twist", spy_mix)
+    monkeypatch.setattr(mc, "_get_active_visual_hint", lambda: (0.5, 1.0, False))
+
+    mc._apply_explore_apf(120.0, 120.0)
+    assert len(mixed_calls) == 1
+    linear, angular = mixed_calls[0]
+    assert abs(linear - 0.35) < 1e-6
+    # 0.5 * 0.80 = 0.40 (within [-0.55, 0.55] cap, no sonar steer in clear space)
+    assert abs(angular - 0.40) < 1e-6

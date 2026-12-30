@@ -74,8 +74,10 @@ OBSTACLE_BEHAVIOR_BACKUP = "backup"        # Stop + back up
 OBSTACLE_BEHAVIOR_AVOID = "backup_and_turn" # Stop + back up + turn (full avoidance)
 
 # Avoidance timing (seconds)
-BACKUP_DURATION = 1.0      # How long to back up
+BACKUP_DURATION = 0.65     # How long to back up (trimmed from 1.0s to reduce blind reversing)
 BACKUP_SPEED = 50          # Speed when backing up (0-100)
+AVOID_PRE_BACKUP_WAIT_S = 0.10  # Brief settle after emergency short-brake before reversing
+AVOID_POST_TURN_WAIT_S = 0.30   # Settle after turn before clear check / explore resume
 
 # Mecanum wheel turn calibration: seconds to turn 90° at 100% speed (1000Hz floor calibrated)
 MECANUM_TURN_DURATION_90DEG = 0.70  # Calibrated for 48mm Mecanum wheels
@@ -546,7 +548,7 @@ class MotorController:
         vis_steer = 0.0
         vis_scale = 1.0
         if vis is not None and not vis[2]:
-            vis_steer = max(-0.55, min(0.55, float(vis[0]) * 0.65))
+            vis_steer = max(-0.55, min(0.55, float(vis[0]) * 0.80))
             vis_scale = max(0.35, min(1.0, float(vis[1])))
 
         if min_d >= caution_cm and (vis is None or (abs(vis_steer) < 1e-3 and vis_scale >= 0.99)):
@@ -808,7 +810,7 @@ class MotorController:
             elif self.obstacle_behavior == OBSTACLE_BEHAVIOR_BACKUP:
                 # Back up only
                 self.log(f"Avoidance: backing up for {BACKUP_DURATION}s")
-                if not self._wait_avoidance(0.2, cancel_event):
+                if not self._wait_avoidance(AVOID_PRE_BACKUP_WAIT_S, cancel_event):
                     return
                 self._raw_move_backward(BACKUP_SPEED, BACKUP_DURATION)
 
@@ -827,7 +829,7 @@ class MotorController:
                         f"escalating turn to {turn_duration:.2f}s"
                     )
                 self.log(f"Avoidance: backing up for {BACKUP_DURATION}s")
-                if not self._wait_avoidance(0.2, cancel_event):
+                if not self._wait_avoidance(AVOID_PRE_BACKUP_WAIT_S, cancel_event):
                     return
                 self._raw_move_backward(BACKUP_SPEED, BACKUP_DURATION)
                 if cancel_event.is_set():
@@ -869,7 +871,7 @@ class MotorController:
 
             # EXPLORE MODE: Auto-resume forward movement after avoidance if not cancelled
             if not cancelled and self.explore_mode and self.running:
-                if self._wait_avoidance(0.5, cancel_event) and self.explore_mode and self.running:
+                if self._wait_avoidance(AVOID_POST_TURN_WAIT_S, cancel_event) and self.explore_mode and self.running:
                     can_resume = True
                     if verify_clear:
                         threshold = getattr(self, "obstacle_distance_cm", OBSTACLE_DISTANCE_CM)

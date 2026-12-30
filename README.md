@@ -591,8 +591,8 @@ Configured under `[visual_explore]` (production template `enabled = true`, code 
 | `num_threads` | `3` | ONNX Runtime intra-op threads (clamped 1-4; leaves one Cortex-A76 core free) |
 | `target_fps` | `10` | Worker loop target rate (clamped 2-15 Hz; interval p95 remains within hint TTL) |
 | `ema_alpha` / `deadband` / `max_steer_delta` | `0.45` / `0.12` / `0.28` | Temporal EMA smoothing, steering deadband, and per-frame slew-rate cap |
-| `caution_ratio` / `block_ratio` / `block_confirm_frames` | `0.85` / `1.15` / `4` | Horizon inverse-depth ratios vs near-floor reference; full-center block requires 4 consecutive frames |
-| `steer_gain` | `0.75` | Valley steering gain from left/right inverse-depth balance |
+| `caution_ratio` / `block_ratio` / `block_confirm_frames` | `0.85` / `1.05` / `4` | Horizon inverse-depth ratios vs near-floor reference; full-center block requires 4 consecutive frames |
+| `steer_gain` | `0.90` | Valley steering gain from left/right inverse-depth balance |
 | `hint_ttl_s` | `0.6` | Per-hint motor TTL (`0.2..1.0` s); worker death or delay automatically falls back to sonar/APF |
 | `stall_mad_threshold` / `stall_seconds` | `3.2` / `2.5` | Frame-to-frame luma MAD threshold and sustained static-scene duration to trigger backup+turn stall escape (e.g. head snagged on a chair crossbar above sonar) |
 

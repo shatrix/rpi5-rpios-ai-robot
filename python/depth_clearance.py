@@ -41,9 +41,9 @@ DEFAULT_NUM_THREADS = 3
 DEFAULT_TARGET_FPS = 10.0
 DEFAULT_EMA_ALPHA = 0.45
 DEFAULT_CAUTION_RATIO = 0.85
-DEFAULT_BLOCK_RATIO = 1.15
+DEFAULT_BLOCK_RATIO = 1.05
 DEFAULT_BLOCK_CONFIRM_FRAMES = 4
-DEFAULT_STEER_GAIN = 0.75
+DEFAULT_STEER_GAIN = 0.90
 DEFAULT_DEADBAND = 0.12
 DEFAULT_MAX_STEER_DELTA = 0.28
 DEFAULT_HINT_TTL_S = 0.6
@@ -514,6 +514,13 @@ def run_worker(config_path=DEFAULT_CONFIG_PATH, oneshot=False, motion_file=None,
     block_streak = 0
     stall_since = None
     stall_cooldown_until = 0.0
+    max_abs_steer = 0.0
+    nonzero_steer_frames = 0
+    blocked_events = 0
+    stall_events = 0
+    prev_blocked_event = False
+    prev_stalled_event = False
+    max_center_ratio = 0.0
     last_budget_check = time.monotonic()
     frames = 0
     capture_failures = 0
@@ -523,7 +530,11 @@ def run_worker(config_path=DEFAULT_CONFIG_PATH, oneshot=False, motion_file=None,
         t0 = time.monotonic()
         motion = robot_ipc.read_motion_state(motion_file or robot_ipc.MOTION_FILE)
         if not motion.get("explore", False):
-            _log(f"Explore mode ended after {frames} frames; exiting cleanly")
+            _log(
+                f"Explore mode ended after {frames} frames "
+                f"(steer_frames={nonzero_steer_frames}, max_steer={max_abs_steer:.2f}, "
+                f"max_center={max_center_ratio:.2f}, blocks={blocked_events}, stalls={stall_events}); exiting cleanly"
+            )
             return 0
 
         if (t0 - last_budget_check) >= 3.0:
@@ -598,6 +609,23 @@ def run_worker(config_path=DEFAULT_CONFIG_PATH, oneshot=False, motion_file=None,
         else:
             stall_since = None
 
+        if abs(hint["steer"]) > 1e-3:
+            nonzero_steer_frames += 1
+            if abs(hint["steer"]) > max_abs_steer:
+                max_abs_steer = abs(hint["steer"])
+        if hint.get("center_ratio", 0.0) > max_center_ratio:
+            max_center_ratio = float(hint.get("center_ratio", 0.0))
+        if hint["blocked"] and not prev_blocked_event:
+            blocked_events += 1
+            _log(
+                f"Visual block confirmed (center_ratio={hint.get('center_ratio', 0.0):.2f} >= "
+                f"{cfg['block_ratio']:.2f}, steer={hint['steer']:+.2f}); requesting valley turn"
+            )
+        prev_blocked_event = bool(hint["blocked"])
+        if stalled and not prev_stalled_event:
+            stall_events += 1
+        prev_stalled_event = bool(stalled)
+
         res = send_visual_hint(
             steer=hint["steer"],
             speed_scale=0.25 if stalled else hint["speed_scale"],
@@ -611,7 +639,11 @@ def run_worker(config_path=DEFAULT_CONFIG_PATH, oneshot=False, motion_file=None,
             and res.get("status") == "ignored"
             and res.get("reason") == "not_exploring"
         ):
-            _log(f"Motor controller no longer exploring after {frames} frames; exiting")
+            _log(
+                f"Motor controller no longer exploring after {frames} frames "
+                f"(steer_frames={nonzero_steer_frames}, max_steer={max_abs_steer:.2f}, "
+                f"max_center={max_center_ratio:.2f}, blocks={blocked_events}, stalls={stall_events}); exiting"
+            )
             return 0
         if (
             isinstance(res, dict)
@@ -632,7 +664,11 @@ def run_worker(config_path=DEFAULT_CONFIG_PATH, oneshot=False, motion_file=None,
         if remaining > 0.005 and stop_ev.wait(remaining):
             break
 
-    _log(f"Stopped cleanly after {frames} frames")
+    _log(
+        f"Stopped cleanly after {frames} frames "
+        f"(steer_frames={nonzero_steer_frames}, max_steer={max_abs_steer:.2f}, "
+        f"max_center={max_center_ratio:.2f}, blocks={blocked_events}, stalls={stall_events})"
+    )
     return 0
 
 
