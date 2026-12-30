@@ -896,6 +896,7 @@ def test_docs_are_organized_and_markdown_links_resolve():
     }
     assert {p.name for p in (docs / "results").glob("*.md")} == {
         "ANDROID_APP_RESULTS.md",
+        "ARABIC_EGYPTIAN_FEASIBILITY_SPIKE.md",
         "PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md",
         "VISION_NAVIGATION_RESULTS.md",
         "VISUAL_CLEARANCE_RESULTS.md",

@@ -84,6 +84,11 @@ evidence live under `results/`:
 - [Android Companion App Results](results/ANDROID_APP_RESULTS.md) - local and
   device validation for the Android app, remote API, TLS pairing, live stream,
   power control, and themes
+- [Arabic / Egyptian Feasibility Spike](results/ARABIC_EGYPTIAN_FEASIBILITY_SPIKE.md) -
+  100% on-device Pi 5 4 GB feasibility benchmark for Egyptian Arabic TTS
+  (`tiny-voca` ONNX + `espeak-ng-arz`), LLM (`Jais-3-0.9B` vs `Qwen3.5-0.8B` in
+  Masri & English), and ASR (`moonshine-base-ar`, `faster-whisper-small-egy`,
+  real-mic noise forensics, and `EgypTalk-ASR-v2` next step)
 
 ## Organization rule
 
