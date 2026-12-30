@@ -9,15 +9,19 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +54,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -124,6 +132,7 @@ fun ShatroxApp(viewModel: RobotViewModel, state: RobotUiState) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var landscapeFpv by rememberSaveable { mutableStateOf(false) }
+    val tabStateHolder = rememberSaveableStateHolder()
 
     val config = LocalConfiguration.current
     val currentTab = MainTab.entries.getOrElse(selectedTab) { MainTab.Home }
@@ -244,10 +253,12 @@ fun ShatroxApp(viewModel: RobotViewModel, state: RobotUiState) {
             }
         },
     ) { innerPadding ->
+        val contentPadding = if (inFullBleedFpv) PaddingValues(0.dp) else innerPadding
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(if (inFullBleedFpv) androidx.compose.foundation.layout.PaddingValues(0.dp) else innerPadding),
+                .padding(contentPadding)
+                .consumeWindowInsets(contentPadding),
         ) {
             if (showSettings) {
                 SettingsScreen(
@@ -262,53 +273,55 @@ fun ShatroxApp(viewModel: RobotViewModel, state: RobotUiState) {
                     onReboot = viewModel::rebootRobot,
                 )
             } else {
-                when (currentTab) {
-                    MainTab.Home -> HomeScreen(
-                        state = state,
-                        onRefresh = viewModel::refreshLive,
-                        onCapture = viewModel::captureCamera,
-                        onExplore = viewModel::setExplore,
-                        onComeHere = { viewModel.sendAssistant("come here") },
-                        onStartListening = viewModel::startListening,
-                        onOpenAssistant = { selectedTab = MainTab.Assistant.ordinal },
-                        onOpenSettings = { showSettings = true },
-                    )
-                    MainTab.Drive -> DriveScreen(
-                        state = state,
-                        landscapeFpv = landscapeFpv,
-                        onSetLandscapeFpv = { landscapeFpv = it },
-                        onMove = viewModel::sendMotion,
-                        onStartHoldDrive = viewModel::startHoldDrive,
-                        onUpdateHoldDrive = viewModel::updateHoldDrive,
-                        onUpdateTwistDrive = viewModel::updateTwistDrive,
-                        onStopHoldDrive = viewModel::stopHoldDrive,
-                        onStop = viewModel::stopRobot,
-                        onExplore = viewModel::setExplore,
-                        onObstacleBehavior = viewModel::setObstacleBehavior,
-                        onSetVolume = viewModel::setVolume,
-                        onCapture = viewModel::captureCamera,
-                        onStartListening = viewModel::startListening,
-                        onStopListening = viewModel::stopListening,
-                        onUpdatePreferences = viewModel::updatePreferences,
-                        onSetStreamProfile = viewModel::setStreamProfile,
-                        onStartLiveStream = viewModel::startLiveStream,
-                        onStopLiveStream = { viewModel.stopLiveStream() },
-                        onOpenSettings = { showSettings = true },
-                    )
-                    MainTab.Assistant -> AssistantScreen(
-                        state = state,
-                        onSendAssistant = viewModel::sendAssistant,
-                        onStartListening = viewModel::startListening,
-                        onStopListening = viewModel::stopListening,
-                        onResetConversation = viewModel::resetConversation,
-                        onOpenSettings = { showSettings = true },
-                    )
-                    MainTab.Health -> HealthScreen(
-                        state = state,
-                        onRefresh = viewModel::refreshDiagnostics,
-                        onFullDiagnostic = viewModel::runFullDiagnostics,
-                        onOpenSettings = { showSettings = true },
-                    )
+                tabStateHolder.SaveableStateProvider(key = currentTab.name) {
+                    when (currentTab) {
+                        MainTab.Home -> HomeScreen(
+                            state = state,
+                            onRefresh = viewModel::refreshLive,
+                            onCapture = viewModel::captureCamera,
+                            onExplore = viewModel::setExplore,
+                            onComeHere = { viewModel.sendAssistant("come here") },
+                            onStartListening = viewModel::startListening,
+                            onOpenAssistant = { selectedTab = MainTab.Assistant.ordinal },
+                            onOpenSettings = { showSettings = true },
+                        )
+                        MainTab.Drive -> DriveScreen(
+                            state = state,
+                            landscapeFpv = landscapeFpv,
+                            onSetLandscapeFpv = { landscapeFpv = it },
+                            onMove = viewModel::sendMotion,
+                            onStartHoldDrive = viewModel::startHoldDrive,
+                            onUpdateHoldDrive = viewModel::updateHoldDrive,
+                            onUpdateTwistDrive = viewModel::updateTwistDrive,
+                            onStopHoldDrive = viewModel::stopHoldDrive,
+                            onStop = viewModel::stopRobot,
+                            onExplore = viewModel::setExplore,
+                            onObstacleBehavior = viewModel::setObstacleBehavior,
+                            onSetVolume = viewModel::setVolume,
+                            onCapture = viewModel::captureCamera,
+                            onStartListening = viewModel::startListening,
+                            onStopListening = viewModel::stopListening,
+                            onUpdatePreferences = viewModel::updatePreferences,
+                            onSetStreamProfile = viewModel::setStreamProfile,
+                            onStartLiveStream = viewModel::startLiveStream,
+                            onStopLiveStream = { viewModel.stopLiveStream() },
+                            onOpenSettings = { showSettings = true },
+                        )
+                        MainTab.Assistant -> AssistantScreen(
+                            state = state,
+                            onSendAssistant = viewModel::sendAssistant,
+                            onStartListening = viewModel::startListening,
+                            onStopListening = viewModel::stopListening,
+                            onResetConversation = viewModel::resetConversation,
+                            onOpenSettings = { showSettings = true },
+                        )
+                        MainTab.Health -> HealthScreen(
+                            state = state,
+                            onRefresh = viewModel::refreshDiagnostics,
+                            onFullDiagnostic = viewModel::runFullDiagnostics,
+                            onOpenSettings = { showSettings = true },
+                        )
+                    }
                 }
             }
         }
@@ -341,23 +354,28 @@ internal fun ShatroxTopBar(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (isSettings) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = c.cardElevated,
-                    border = BorderStroke(1.dp, c.hairline),
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onBack() }
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button) { onBack() }
                         .testTag("settingsBackButton"),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_shatrox_back),
-                            contentDescription = "Back",
-                            tint = c.text,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = c.cardElevated,
+                        border = BorderStroke(1.dp, c.hairline),
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_shatrox_back),
+                                contentDescription = "Back",
+                                tint = c.text,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
                 Text(
@@ -401,56 +419,68 @@ internal fun ShatroxTopBar(
                     }
                 }
 
-                // Signal-Orange outlined STOP pill
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = c.orangeDim,
-                    border = BorderStroke(1.4.dp, c.orange),
+                // Signal-Orange outlined STOP pill (48 dp minimum touch target)
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { onStop() }
+                        .heightIn(min = 48.dp)
+                        .widthIn(min = 48.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(role = Role.Button) { onStop() }
+                        .semantics { contentDescription = "Emergency stop robot" }
                         .testTag("topBarStopButton"),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = c.orangeDim,
+                        border = BorderStroke(1.4.dp, c.orange),
+                        modifier = Modifier.height(36.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(c.orange)
-                        )
-                        Text(
-                            text = "STOP",
-                            fontFamily = MonoFamily,
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = c.orange,
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(c.orange)
+                            )
+                            Text(
+                                text = "STOP",
+                                fontFamily = MonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.orange,
+                            )
+                        }
                     }
                 }
 
-                // Settings gear button
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = c.cardElevated,
-                    border = BorderStroke(1.dp, c.hairline),
+                // Settings gear button (48 dp minimum touch target)
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onOpenSettings() }
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button) { onOpenSettings() }
                         .testTag("topBarSettingsButton"),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_shatrox_settings),
-                            contentDescription = "Settings",
-                            tint = c.textMuted,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = c.cardElevated,
+                        border = BorderStroke(1.dp, c.hairline),
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_shatrox_settings),
+                                contentDescription = "Settings",
+                                tint = c.textMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }

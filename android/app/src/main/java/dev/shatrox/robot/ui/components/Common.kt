@@ -13,8 +13,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -45,6 +48,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -194,7 +198,9 @@ fun <T> SegmentedControl(
         border = BorderStroke(1.dp, c.hairline),
     ) {
         Row(
-            modifier = Modifier.padding(3.dp),
+            modifier = Modifier
+                .selectableGroup()
+                .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -202,7 +208,7 @@ fun <T> SegmentedControl(
                 val isSelected = value == selected
                 val itemModifier = Modifier
                     .weight(1f)
-                    .height(34.dp)
+                    .heightIn(min = 42.dp)
                     .clip(RoundedCornerShape(9.dp))
                     .background(if (isSelected) c.primary else Color.Transparent)
                     .then(
@@ -212,7 +218,12 @@ fun <T> SegmentedControl(
                             Modifier
                         }
                     )
-                    .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(value) }
+                    .selectable(
+                        selected = isSelected,
+                        enabled = enabled,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(value) },
+                    )
                 Box(
                     modifier = itemModifier,
                     contentAlignment = Alignment.Center,
@@ -430,15 +441,18 @@ fun SelectionButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    val buttonModifier = modifier
+        .heightIn(min = 48.dp)
+        .semantics { this.selected = selected }
     if (selected) {
-        Button(onClick = onClick, enabled = enabled, modifier = modifier) {
+        Button(onClick = onClick, enabled = enabled, modifier = buttonModifier) {
             Text(text, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
         }
     } else {
         OutlinedButton(
             onClick = onClick,
             enabled = enabled,
-            modifier = modifier,
+            modifier = buttonModifier,
         ) {
             Text(text, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
         }

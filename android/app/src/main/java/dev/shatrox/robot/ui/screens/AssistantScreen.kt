@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -175,16 +176,21 @@ fun AssistantScreen(
                         color = c.textMuted,
                     )
                 }
-                Text(
-                    text = "Reset",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = c.primary,
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onResetConversation() }
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Button) { onResetConversation() }
+                        .padding(horizontal = 10.dp)
                         .testTag("assistantResetButton"),
-                )
+                ) {
+                    Text(
+                        text = "Reset",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = c.primary,
+                    )
+                }
             }
         }
 
@@ -227,20 +233,23 @@ fun AssistantScreen(
         ) {
             items(QUICK_PROMPTS) { (label, prompt) ->
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = c.cardElevated,
                     border = BorderStroke(1.dp, c.hairline),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { onSendAssistant(prompt) },
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(role = Role.Button) { onSendAssistant(prompt) },
                 ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = c.text,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = c.text,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                    }
                 }
             }
         }

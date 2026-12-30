@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -74,8 +75,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -355,9 +358,9 @@ fun DriveScreen(
                 color = c.card,
                 border = BorderStroke(1.dp, c.hairline),
                 modifier = Modifier
-                    .height(40.dp)
+                    .height(48.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable { hapticClick(); showTuneSheet = true }
+                    .clickable(role = Role.Button) { hapticClick(); showTuneSheet = true }
                     .testTag("driveTuneButton"),
             ) {
                 Row(
@@ -399,13 +402,12 @@ fun DriveScreen(
                     color = c.textMuted,
                 )
                 if (driveMode == DriveMode.HOLD) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = c.cardElevated,
-                        border = BorderStroke(1.dp, c.hairline),
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button) {
                                 hapticClick()
                                 onStopHoldDrive()
                                 inputStyle = if (inputStyle == DriveInputStyle.DPAD) {
@@ -414,14 +416,23 @@ fun DriveScreen(
                                     DriveInputStyle.DPAD
                                 }
                             }
+                            .semantics {
+                                stateDescription = if (inputStyle == DriveInputStyle.DPAD) "D-Pad active" else "Analog stick active"
+                            }
                             .testTag("driveInputToggle"),
                     ) {
-                        Text(
-                            text = if (inputStyle == DriveInputStyle.DPAD) "D-PAD | STICK" else "STICK | D-PAD",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = c.primary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = c.cardElevated,
+                            border = BorderStroke(1.dp, c.hairline),
+                        ) {
+                            Text(
+                                text = if (inputStyle == DriveInputStyle.DPAD) "D-PAD | STICK" else "STICK | D-PAD",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.primary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 } else {
                     Text(
@@ -522,7 +533,12 @@ fun DriveScreen(
                     .height(54.dp)
                     .semantics {
                         contentDescription = "Hold to talk to robot"
+                        stateDescription = if (isListening) "Listening" else "Idle"
                         role = Role.Button
+                        onClick(label = if (isListening) "Stop listening" else "Start listening") {
+                            if (isListening) currentStopListening() else currentStartListening()
+                            true
+                        }
                     }
                     .pointerInput(Unit) {
                         detectTapGestures(
@@ -892,49 +908,59 @@ private fun DriveCameraViewport(
             }
         }
 
-        // Top-right Capture & Landscape FPV circular buttons
+        // Top-right Capture & Landscape FPV circular buttons (48 dp touch targets)
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Surface(
-                shape = CircleShape,
-                color = Color(0xD90E0D0A),
-                border = BorderStroke(1.dp, Color(0xFF3A352C)),
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .clickable { onCapture() }
+                    .clickable(role = Role.Button) { onCapture() }
                     .testTag("driveCaptureButton"),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_shatrox_camera),
-                        contentDescription = "Capture photo",
-                        tint = Color(0xFFF4EFE6),
-                        modifier = Modifier.size(18.dp),
-                    )
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xD90E0D0A),
+                    border = BorderStroke(1.dp, Color(0xFF3A352C)),
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_shatrox_camera),
+                            contentDescription = "Capture photo",
+                            tint = Color(0xFFF4EFE6),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
-            Surface(
-                shape = CircleShape,
-                color = Color(0xD90E0D0A),
-                border = BorderStroke(1.dp, Color(0xFF3A352C)),
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .clickable { onOpenLandscape() }
+                    .clickable(role = Role.Button) { onOpenLandscape() }
                     .testTag("driveLandscapeButton"),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_shatrox_fullscreen),
-                        contentDescription = "Fullscreen FPV mode",
-                        tint = Color(0xFFF4EFE6),
-                        modifier = Modifier.size(17.dp),
-                    )
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xD90E0D0A),
+                    border = BorderStroke(1.dp, Color(0xFF3A352C)),
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_shatrox_fullscreen),
+                            contentDescription = "Fullscreen FPV mode",
+                            tint = Color(0xFFF4EFE6),
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1132,7 +1158,15 @@ private fun DPadDirectionButton(
         modifier = modifier
             .semantics {
                 contentDescription = description
+                stateDescription = if (lit) "Active" else if (driveMode == DriveMode.HOLD) "Hold to drive" else "Step move"
                 role = Role.Button
+                onClick(label = description) {
+                    currentOnPress(action)
+                    if (driveMode == DriveMode.HOLD) {
+                        currentOnRelease()
+                    }
+                    true
+                }
             }
             .pointerInput(driveMode, action) {
                 detectTapGestures(
@@ -1648,7 +1682,12 @@ private fun LandscapeFpvCockpit(
                     .size(58.dp)
                     .semantics {
                         contentDescription = "Hold to talk to robot"
+                        stateDescription = if (isListening) "Listening" else "Idle"
                         role = Role.Button
+                        onClick(label = if (isListening) "Stop listening" else "Start listening") {
+                            if (isListening) currentStopListening() else currentStartListening()
+                            true
+                        }
                     }
                     .pointerInput(Unit) {
                         detectTapGestures(

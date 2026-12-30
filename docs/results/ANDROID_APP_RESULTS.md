@@ -185,3 +185,14 @@ and added phone hotspot auto-roaming (`MdnsAdvertiser` IPv4 rebind +
     are covered by Python/JVM unit tests and Android build/UI checks; full
     live away-from-home hotspot handover and on-floor motor hold-drive checks
     remain manual steps in `VERIFICATION_GUIDE.md`.
+
+## 6. Touch-Target, Accessibility Semantics, and Tab-State Polish (2026-12-30)
+
+- **48 dp minimum touch targets:** TopAppBar `Back`, `STOP`, and `Settings` controls (`ShatroxApp.kt`), `DriveScreen` (`Tune`, `D-Pad/Stick` toggle, `Capture`, `Fullscreen FPV`), `HealthScreen` (`Full Check`, accordions), `AssistantScreen` (`Reset`, quick prompt chips), and `Common.kt` (`SegmentedControl`, `SelectionButton`).
+- **Accessibility semantics:** `SegmentedControl` uses `selectableGroup()` + `selectable(selected, role = Role.RadioButton)`; `SelectionButton` exposes `selected`; `HealthScreen` accordions expose `Role.Button` + `stateDescription` (`Expanded`/`Collapsed`); `DriveScreen` D-Pad buttons and portrait/landscape Mic PTT expose `stateDescription` and `onClick` accessibility actions for assistive services.
+- **Tab-state persistence:** `ShatroxApp.kt` wraps main tabs in `rememberSaveableStateHolder().SaveableStateProvider(key = currentTab.name)`, preserving Drive tuning/input-style, Health accordion state, and Assistant draft text across tab switches and opening/closing Settings while still running `DisposableEffect` cleanup (stopping MJPEG stream and hold-drive when leaving Drive).
+- **Assistant IME fix:** Added `android:windowSoftInputMode="adjustResize"` in `AndroidManifest.xml` and `.consumeWindowInsets(contentPadding)` in `ShatroxApp.kt` after live Pixel testing caught window-panning overlap with the status bar and double bottom-bar/IME padding.
+- **Automated & physical-device verification (JDK 21 + Pixel 10 Pro XL):**
+  - `./gradlew testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest assembleRelease` -> **BUILD SUCCESSFUL** (zero lint errors).
+  - Live `UiScreensTest` on Pixel 10 Pro XL: **7/7 passed** (`9.37 s`, including selected/accordion semantics); test APK uninstalled after run.
+  - Live physical-Pixel visual verification against the real robot: `Home` (`LIVE · SSE`, sonar), `Drive` (`LIVE · MED` MJPEG stream + 48 dp controls), `Health` (`All Systems Nominal`, 8/8 services, accordions), `Settings` (`ONLINE`, `TLS Pinned`, 48 dp segmented controls), `Assistant` (composer + quick chips sit flush above IME keyboard with TopAppBar intact), and tab-state persistence (`test draft` preserved across Settings -> Back). Live Wi-Fi-to-hotspot roaming remains `not verified`.

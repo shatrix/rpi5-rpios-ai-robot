@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,6 +32,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -145,17 +150,20 @@ fun HealthScreen(
                             shape = RoundedCornerShape(18.dp),
                             color = c.primary,
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(18.dp))
-                                .clickable(enabled = !state.diagnosticsLoading) { onFullDiagnostic() }
+                                .clickable(enabled = !state.diagnosticsLoading, role = Role.Button) { onFullDiagnostic() }
                                 .testTag("fullDiagnosticButton"),
                         ) {
-                            Text(
-                                text = if (state.diagnosticsLoading) "Running..." else "Full Check",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold,
-                                color = c.onPrimary,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = if (state.diagnosticsLoading) "Running..." else "Full Check",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = c.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -401,8 +409,13 @@ private fun AccordionCard(
         radius = 14.dp,
         contentPadding = 13.dp,
         modifier = Modifier
+            .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable { onToggle() },
+            .clickable(role = Role.Button) { onToggle() }
+            .semantics {
+                role = Role.Button
+                stateDescription = if (expanded) "Expanded" else "Collapsed"
+            },
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),

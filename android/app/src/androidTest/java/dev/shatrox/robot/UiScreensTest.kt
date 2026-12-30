@@ -1,6 +1,11 @@
 package dev.shatrox.robot
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -201,6 +206,8 @@ class UiScreensTest {
         composeRule.runOnIdle {
             assertEquals(true, updatedPreferences?.liveViewEnabled)
         }
+        composeRule.onNodeWithTag("drive_mode_hold").assertIsSelected()
+        composeRule.onNodeWithTag("drive_mode_step").assertIsNotSelected()
         composeRule.onNodeWithTag("drive_mode_step").performClick()
         composeRule.runOnIdle {
             assertEquals(DriveMode.STEP, updatedPreferences?.driveMode)
@@ -267,6 +274,12 @@ class UiScreensTest {
         composeRule.onNodeWithText("All Systems Nominal").assertIsDisplayed()
         composeRule.onNodeWithTag("fullDiagnosticButton").performClick()
         composeRule.runOnIdle { assertTrue(fullRan) }
+        composeRule.onNodeWithText("Network & IP")
+            .performScrollTo()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Collapsed"))
+            .performClick()
+        composeRule.onNodeWithText("Network & IP")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"))
     }
 
     @Test
