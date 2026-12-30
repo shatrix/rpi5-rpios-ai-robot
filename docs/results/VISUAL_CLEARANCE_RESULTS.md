@@ -63,7 +63,7 @@ git diff --check
 
 Results:
 
-- `pytest -q`: **372 passed, 1 skipped** in ~31 s. The single skip is
+- `pytest -q`: **373 passed, 1 skipped** in ~31 s. The single skip is
   `test_extract_depth_columns_shapes` because the shared x86 CI conftest
   replaces `numpy` with a minimal stub (`full` unavailable); hint math,
   worker loop/failure paths, manager lifecycle/backoff/rollback, motor
@@ -208,6 +208,17 @@ repeated explore restarts:
      ~2 m and arrived cleanly at `rate=11.2 Hz` (`frames=89`, `box_h=0.97`,
      `dist=44.4 cm`) and `rate=12.0 Hz` (`frames=94`, `box_h=0.99`,
      `dist=53.2 cm`); voice `"cancel"` at `11:31:10` stopped immediately.
+4. **External explore pause stop-control continuity:** An Android/API-started
+   explore session bypasses `_execute_motor_explore()`, leaving
+   `explore_active=false`; during ultrasonic avoidance pauses
+   (`motion.json` `action="stopped"`, `explore=true`) `is_motion_active()`
+   returned false, tearing down the VOSK/clap stop listener and allowing K1 to
+   start recording instead of emergency-stopping. `is_motion_active()` now also
+   checks `motion["explore"]`, keeping stop controls, clap state, and K1
+   emergency stop continuous across explore pauses. Covered by
+   `test_explore_pause_keeps_motion_active_stop_listener_and_k1_emergency_stop`
+   in `tests/unit/test_stop_control.py`; desk-safe local/Pi validation only (no
+   new floor-motion run required).
 
 ## 6. Final Phase A3b Assessment
 

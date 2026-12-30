@@ -1,5 +1,6 @@
 """Unit tests for python/stop_control.py (stop phrases and double-clap detector)."""
 
+import array
 import math
 
 from stop_control import ClapDetector, contains_stop_phrase, parse_stop_phrases
@@ -147,3 +148,93 @@ def test_voice_stop_requires_two_consecutive_partials_or_final(chatbot_module, m
     bot._stop_voice_recognizer = FakeRec([(True, "cancel")])
     assert bot.process_stop_controls(b"\x00\x00") is True
     assert triggered == ["voice phrase 'cancel'"]
+
+
+def test_explore_pause_keeps_motion_active_stop_listener_and_k1_emergency_stop(
+    chatbot_module, monkeypatch
+):
+    """Externally started explore (explore_active=False) paused mid-avoidance must stay motion-active."""
+    import threading
+
+    bot = chatbot_module.AIChatBot.__new__(chatbot_module.AIChatBot)
+    bot.voice_stop_enabled = True
+    bot.clap_stop_enabled = True
+    bot.clap_detector = ClapDetector(enabled=True, min_rms=800)
+    bot.stop_phrases = ["stop", "cancel"]
+    bot._wake_pause_lock = threading.Lock()
+    bot._wake_pause_count = 0
+    bot.is_recording = False
+    bot.tts_cooldown_until = 0.0
+    bot._stop_listener_cooldown_until = 0.0
+    bot._stop_listener_active = False
+    bot._stop_voice_recognizer = None
+    bot._stop_partial_hits = 0
+    bot.explore_active = False  # Android/direct motor explore bypasses ai-chatbot._execute_motor_explore
+    bot.vision_nav_lock = threading.Lock()
+    bot.vision_nav_thread = None
+    bot.state = chatbot_module.State.WAKE_LISTENING
+    bot._k1_stop_lockout_until = 0.0
+    bot.log = lambda *a, **k: None
+
+    motion_state = {"action": "exploring", "explore": True}
+    monkeypatch.setattr(chatbot_module.robot_ipc, "read_motion_state", lambda _p=None: dict(motion_state))
+
+    rec_creations = []
+
+    class QuietRec:
+        def AcceptWaveform(self, _data):
+            return False
+
+        def PartialResult(self):
+            return '{"partial": ""}'
+
+    def create_rec():
+        rec = QuietRec()
+        rec_creations.append(rec)
+        return rec
+
+    monkeypatch.setattr(bot, "_create_stop_recognizer", create_rec)
+    reset_calls = []
+    orig_reset = bot.clap_detector.reset
+
+    def tracked_reset():
+        reset_calls.append(1)
+        return orig_reset()
+
+    monkeypatch.setattr(bot.clap_detector, "reset", tracked_reset)
+
+    quiet = array.array("h", _frame(2, alternating=True))
+    # Active exploring tick initializes recognizer once and resets clap detector once on activation
+    assert bot.is_motion_active() is True
+    assert bot.process_stop_controls(quiet) is False
+    assert len(rec_creations) == 1
+    assert len(reset_calls) == 1
+
+    # Simulate avoidance pause: action="stopped" while explore=True (externally started)
+    motion_state["action"] = "stopped"
+    assert bot.is_motion_active() is True
+    assert bot.process_stop_controls(quiet) is False
+    # Resume moving again -> must NOT have reset clap detector or rebuilt VOSK grammar
+    motion_state["action"] = "moving_backward"
+    assert bot.process_stop_controls(quiet) is False
+    assert len(rec_creations) == 1
+    assert len(reset_calls) == 1
+
+    # K1 START_RECORDING during the explore pause must trigger _emergency_stop, not start_recording
+    motion_state["action"] = "stopped"
+    estop_calls = []
+    rec_started = []
+    monkeypatch.setattr(
+        bot,
+        "_emergency_stop",
+        lambda reason="", async_speak=False: estop_calls.append((reason, async_speak)),
+    )
+    monkeypatch.setattr(bot, "start_recording", lambda: rec_started.append(True))
+
+    assert bot.handle_command("START_RECORDING") == "STOPPED"
+    assert estop_calls == [("K1 while moving", True)]
+    assert rec_started == []
+
+    # Once explore also ends (action="stopped", explore=False), motion is inactive
+    motion_state["explore"] = False
+    assert bot.is_motion_active() is False

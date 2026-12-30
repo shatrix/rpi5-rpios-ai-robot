@@ -159,7 +159,12 @@ State notes:
 
 - `FOLLOW_UP` is a real `State` value (`follow_up` in `state.json`); QML maps it
   to the listening face. It is skipped when `is_motion_active()` is true so
-  motion stop controls and voice safety remain active.
+  motion stop controls and voice safety remain active. `is_motion_active()`
+  treats non-idle `motion.json["action"]`, `motion.json["explore"]` true
+  (including Android/external explore sessions and mid-avoidance `stopped`
+  pauses where `explore_active` is false), `explore_active`, or running vision
+  navigation as active. This keeps K1 emergency stop, VOSK/clap stop-listener
+  state, and follow-up suppression continuous across avoidance pauses.
 - Every turn has `turn_id`, `_turn_cancel_event`, and a `_turn_active` flag.
   Old workers compare `turn_id` and the cancel event before mutating display,
   history, or state.
@@ -314,7 +319,7 @@ Cancellation decision flow:
 
 ```mermaid
 flowchart TD
-    K1["K1 START_RECORDING"] --> MO{"is_motion_active()?"}
+    K1["K1 START_RECORDING"] --> MO{"is_motion_active()?<br/>action != stopped OR explore<br/>OR explore_active OR vision"}
     MO -->|yes| ES["_emergency_stop()<br/>stop motors + vision + explore<br/>STOPPED"]
     MO -->|no| BUSY{"state in TRANSCRIBING /<br/>ANSWERING / SPEAKING?"}
     BUSY -->|yes| CAN["_cancel_current_turn()<br/>cancel event + kill TTS + clear filler<br/>turn_ended=cancelled"]

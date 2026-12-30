@@ -3191,7 +3191,7 @@ class AIChatBot:
         """Return True while motors are moving, exploring, or vision navigation is active."""
         try:
             motion = robot_ipc.read_motion_state(MOTION_STATE_FILE)
-            if motion.get("action", "stopped") != "stopped":
+            if motion.get("action", "stopped") != "stopped" or motion.get("explore", False):
                 return True
         except Exception:
             pass

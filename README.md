@@ -611,7 +611,7 @@ Configured under `[stop_control]` (active only while motors are moving, explorin
 | `clap_min_rms` / `clap_noise_factor` / `clap_rise_factor` / `clap_high_ratio_min` | `800` / `6.0` / `2.0` / `0.45` | Clap onset detection thresholds |
 | `clap_min_gap_ms` / `clap_max_gap_ms` / `clap_cooldown_ms` | `120` / `700` / `1500` | Clap pairing/timing and cooldown |
 
-K1 always acts as an immediate emergency stop when motion is active; `STOP_MOTION` is also available on the chatbot socket.
+`is_motion_active()` treats a non-idle `motion.json["action"]`, `motion.json["explore"]` true (including mid-avoidance `stopped` pauses after Android/API-started explore), `explore_active`, or running vision navigation as active. K1 therefore always acts as an immediate emergency stop when motion is active, and stop phrases/double-clap stay active across explore pauses without resetting the detector or rebuilding the VOSK grammar. `STOP_MOTION` is also available on the chatbot socket.
 
 ### Waiting Filler Audio
 
