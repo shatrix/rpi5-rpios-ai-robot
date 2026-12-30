@@ -614,3 +614,86 @@ def test_fast_vision_search_step_and_peek_smart_direction_and_heading_restore(is
     # 7 turns between 8 positions + 1 final turn = 8x 45 deg = 360 deg exact heading restore
     assert len(turns) == 8
     assert all(t["action"] == "turn_left" and t["angle"] == 45 for t in turns)
+
+
+def test_fast_vision_come_here_restores_heading_on_miss(isolated_runtime, monkeypatch):
+    """When come-here scans 8 headings without finding a person, it completes 360 deg back to start."""
+    bot = _make_nav_chatbot(fast_enabled=True, world_enabled=False)
+    fake_det = _FakeDetector([[]])
+    turns = []
+
+    monkeypatch.setattr(camera_hub, "hub_available", lambda timeout=0.4: True)
+    monkeypatch.setattr(
+        camera_hub,
+        "hub_capture_lores_rgb",
+        lambda timeout=1.5, cancel_event=None: (b"\x00" * (320 * 240 * 3), {"width": 320, "height": 240}),
+    )
+    monkeypatch.setattr(fast_vision, "check_resource_budget", lambda: (True, "ok"))
+    monkeypatch.setattr(system_tools, "_get_fast_detector", lambda settings: fake_det)
+    monkeypatch.setattr(
+        system_tools,
+        "_run_vision_motion",
+        lambda cmd, ce: (turns.append(cmd), {"status": "stopped"})[1],
+    )
+    monkeypatch.setattr(system_tools, "_send_motor_command", lambda cmd: {"status": "ok"})
+
+    res = system_tools.vision_come_here(bot)
+    assert "couldn't find you" in res.lower()
+    assert fake_det.unloaded is True
+    # 7 step turns + 1 final heading-restore turn = 8 x 45 deg = 360 deg
+    assert len(turns) == 8
+    assert all(t["action"] == "turn_right" and t["angle"] == 45 for t in turns)
+
+
+def test_fast_vision_come_here_rejects_false_positive_furniture_via_vlm(isolated_runtime, monkeypatch):
+    """Immediate frame-1 arrival on a couch backrest is rejected by VLM so the robot turns and finds the real person."""
+    bot = _make_nav_chatbot(fast_enabled=True, world_enabled=False)
+    couch_fp = fast_vision.Detection("person", 0, 0.72, 0.0, 0.02, 0.99, 0.98)
+    real_person_far = fast_vision.Detection("person", 0, 0.90, 0.35, 0.25, 0.65, 0.75)
+    real_person_close = fast_vision.Detection("person", 0, 0.94, 0.30, 0.02, 0.70, 0.95)
+    # Frame 1: couch FP at heading 0 -> VLM says NO -> turns 45 deg -> sees real person and approaches -> arrives
+    fake_det = _FakeDetector([
+        [couch_fp],
+        [real_person_far],
+        [real_person_far],
+        [real_person_far],
+        [real_person_close],
+    ])
+    turns = []
+    vlm_calls = []
+
+    monkeypatch.setattr(camera_hub, "hub_available", lambda timeout=0.4: True)
+    monkeypatch.setattr(
+        camera_hub,
+        "hub_capture_lores_rgb",
+        lambda timeout=1.5, cancel_event=None: (b"\x00" * (320 * 240 * 3), {"width": 320, "height": 240}),
+    )
+    monkeypatch.setattr(fast_vision, "check_resource_budget", lambda: (True, "ok"))
+    monkeypatch.setattr(system_tools, "_get_fast_detector", lambda settings: fake_det)
+    monkeypatch.setattr(
+        system_tools,
+        "_verify_person_with_vlm",
+        lambda cb, ce: (vlm_calls.append(True), False)[1],
+    )
+    monkeypatch.setattr(
+        system_tools,
+        "_run_vision_motion",
+        lambda cmd, ce: (turns.append(cmd), {"status": "stopped"})[1],
+    )
+    monkeypatch.setattr(
+        system_tools,
+        "_send_motor_command",
+        lambda cmd: (
+            {"status": "ok", "distance_left_cm": 48.0, "distance_right_cm": 50.0}
+            if cmd.get("action") == "get_sensors"
+            else {"status": "ok"}
+        ),
+    )
+
+    res = system_tools.vision_come_here(bot)
+    assert res == "I'm here!"
+    # VLM rejected the frame-1 couch FP once; after 3 approach frames on real_person_far, arrival needed no VLM
+    assert len(vlm_calls) == 1
+    assert len(turns) == 1
+    assert turns[0]["angle"] == 45
+    assert fake_det.unloaded is True

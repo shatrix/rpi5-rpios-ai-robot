@@ -685,9 +685,10 @@ def _extract_object_from_command(question):
     for pattern in patterns:
         match = re.search(pattern, question_lower)
         if match:
-            obj = match.group(1).strip()
+            obj = match.group(1).strip().rstrip(".,!?;:\"'")
             # Strip trailing location/politeness fillers
             obj = re.sub(r'\s*(?:in\s+(?:this|the)\s+room|around\s+here|nearby|here|please|now|quickly|fast)+$', '', obj).strip()
+            obj = obj.rstrip(".,!?;:\"'").strip()
             if obj:
                 return obj
     
@@ -1451,6 +1452,66 @@ def _fast_vision_search_object(target_object, coco_label, chatbot, cancel_ev, se
         detector.unload()
 
 
+def _verify_person_with_vlm(chatbot, cancel_ev):
+    """
+    System 2 VLM sanity check for immediate/full-frame System 1 'person' arrivals.
+
+    Prevents YOLO11n from declaring "I'm here!" on close-up furniture (e.g., a
+    couch backrest filling the frame) while keeping multi-frame room approaches
+    at full 12 Hz with zero VLM overhead.
+
+    Returns:
+      - True: real person confirmed (or VLM unavailable/mocked)
+      - False: VLM explicitly rejected ("NO") -> false positive furniture/wall
+      - None: cancelled
+    """
+    if cancel_ev is not None and cancel_ev.is_set():
+        return None
+    if not hasattr(chatbot, "ollama_chat"):
+        return True
+    if camera_hub is None:
+        return True
+    tmp_path = None
+    try:
+        os.makedirs(_CAMERA_DIR, exist_ok=True)
+        tmp_path = os.path.join(_CAMERA_DIR, f"nav_verify_{int(time.time() * 1000)}.jpg")
+        ok, _meta = camera_hub.hub_capture_to_file(
+            tmp_path,
+            width=224,
+            height=168,
+            quality=75,
+            timeout=2.5,
+            cancel_event=cancel_ev,
+        )
+        if cancel_ev is not None and cancel_ev.is_set():
+            return None
+        if not ok or not os.path.isfile(tmp_path):
+            return True
+        ans = _query_vision_model(
+            chatbot,
+            tmp_path,
+            "Is there a real person visible in this photo? Reply ONLY YES or NO.",
+            cancel_event=cancel_ev,
+        )
+        if cancel_ev is not None and cancel_ev.is_set():
+            return None
+        if not ans:
+            return True
+        first_word = re.sub(r"[^A-Z]", "", ans.split()[0])
+        if first_word == "NO":
+            return False
+        return True
+    except Exception as exc:
+        chatbot.log(f"VLM person verification error ({exc}); accepting System 1", "WARN")
+        return True
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
 def _fast_vision_come_here(chatbot, cancel_ev, settings, ws_cfg, detector):
     """System 1 real-time YOLO11n visual servoing (10-15 Hz continuous Twist)."""
     chatbot.log("Fast vision come-here (System 1) started")
@@ -1484,6 +1545,7 @@ def _fast_vision_come_here(chatbot, cancel_ev, settings, ws_cfg, detector):
     min_dist_cm = None
     last_budget_check = t_start
     frames_run = 0
+    approach_frames = 0
     motor_blocked = False
 
     try:
@@ -1560,36 +1622,59 @@ def _fast_vision_come_here(chatbot, cancel_ev, settings, ws_cfg, detector):
                 )
                 if arrived:
                     _stop_navigation_motors()
-                    if ws_cfg["enabled"] and world_state is not None:
-                        world_state.record_detections(
-                            [person],
-                            approx_distance_cm=min_dist_cm,
-                            max_entries=ws_cfg["max_entries"],
-                            ttl_seconds=ws_cfg["ttl_seconds"],
+                    # Guard against close-up furniture/couch false positives: if arrival
+                    # triggers immediately (before actively approaching a tracked person)
+                    # or on a full-width blob, confirm with System 2 VLM before declaring arrival.
+                    if approach_frames < 3 or person.width >= 0.85:
+                        vlm_ok = _verify_person_with_vlm(chatbot, cancel_ev)
+                        if vlm_ok is None or cancel_ev.is_set():
+                            return "Coming to you cancelled."
+                        if not vlm_ok:
+                            chatbot.log(
+                                f"Fast come-here: VLM rejected false-positive person "
+                                f"(frames={frames_run}, approach={approach_frames}, "
+                                f"box_w={person.width:.2f}, box_h={person.height:.2f}, dist={min_dist_cm}); "
+                                f"stepping away immediately",
+                                "WARN",
+                            )
+                            person = None
+                            last_seen_ts = None
+                            peeks_remaining = 0
+                            approach_frames = 0
+                    if person is not None:
+                        if ws_cfg["enabled"] and world_state is not None:
+                            world_state.record_detections(
+                                [person],
+                                approx_distance_cm=min_dist_cm,
+                                max_entries=ws_cfg["max_entries"],
+                                ttl_seconds=ws_cfg["ttl_seconds"],
+                            )
+                        elapsed = max(0.001, time.monotonic() - t_start)
+                        chatbot.log(
+                            f"Fast come-here arrived (frames={frames_run}, rate={frames_run / elapsed:.1f}Hz, "
+                            f"box_h={person.height:.2f}, dist={min_dist_cm})"
                         )
-                    elapsed = max(0.001, time.monotonic() - t_start)
-                    chatbot.log(
-                        f"Fast come-here arrived (frames={frames_run}, rate={frames_run / elapsed:.1f}Hz, "
-                        f"box_h={person.height:.2f}, dist={min_dist_cm})"
-                    )
-                    return "I'm here!"
+                        return "I'm here!"
 
-                if cancel_ev.is_set():
-                    return "Coming to you cancelled."
-                res = _send_motor_command({
-                    "action": "drive_twist",
-                    "linear": linear,
-                    "angular": angular,
-                    "ttl": 0.45,
-                })
-                if not isinstance(res, dict) or res.get("status") != "ok":
-                    if _is_obstacle_blocked_response(res):
-                        motor_blocked = True
-                        chatbot.log(f"Fast come-here blocked by obstacle: {res}", "WARN")
-                        return "I stopped because an obstacle is in the way."
-                    chatbot.log(f"Motor error during fast come-here: {res}", "ERROR")
-                    return "I cannot move right now because the motor controller is unavailable."
-            else:
+                if person is not None:
+                    approach_frames += 1
+                    if cancel_ev.is_set():
+                        return "Coming to you cancelled."
+                    res = _send_motor_command({
+                        "action": "drive_twist",
+                        "linear": linear,
+                        "angular": angular,
+                        "ttl": 0.45,
+                    })
+                    if not isinstance(res, dict) or res.get("status") != "ok":
+                        if _is_obstacle_blocked_response(res):
+                            motor_blocked = True
+                            chatbot.log(f"Fast come-here blocked by obstacle: {res}", "WARN")
+                            return "I stopped because an obstacle is in the way."
+                        chatbot.log(f"Motor error during fast come-here: {res}", "ERROR")
+                        return "I cannot move right now because the motor controller is unavailable."
+
+            if person is None:
                 lost_for = (loop_t0 - last_seen_ts) if last_seen_ts is not None else (loop_t0 - t_start)
                 if cancel_ev.is_set():
                     return "Coming to you cancelled."
@@ -1600,14 +1685,28 @@ def _fast_vision_come_here(chatbot, cancel_ev, settings, ws_cfg, detector):
                     peeks_remaining -= 1
                 else:
                     search_steps += 1
+                    turn_action = "turn_left" if last_seen_side == "left" else "turn_right"
                     if search_steps >= max_search_steps:
+                        # Final 45-degree turn completes the 360-degree scan and restores starting heading
+                        if last_seen_ts is None:
+                            if cancel_ev.is_set():
+                                return "Coming to you cancelled."
+                            restore_result = _run_vision_motion(
+                                {"action": turn_action, "speed": search_turn_speed, "angle": search_turn_angle},
+                                cancel_ev,
+                            )
+                            if restore_result["status"] == "cancelled":
+                                return "Coming to you cancelled."
+                            if restore_result["status"] == "blocked":
+                                motor_blocked = True
+                            elif restore_result["status"] in ("error", "timeout"):
+                                chatbot.log("Failed to restore heading after fast come-here search", "WARN")
                         chatbot.log(
                             f"Fast come-here: person not found after {search_steps} step-and-peek positions "
                             f"({lost_for:.1f}s)"
                         )
                         return "I couldn't find you. Please call me again when you're in view."
                     # Zero-blur 45-degree step-and-peek search (replaces blurry continuous spin)
-                    turn_action = "turn_left" if last_seen_side == "left" else "turn_right"
                     turn_result = _run_vision_motion(
                         {"action": turn_action, "speed": search_turn_speed, "angle": search_turn_angle},
                         cancel_ev,
@@ -1623,6 +1722,7 @@ def _fast_vision_come_here(chatbot, cancel_ev, settings, ws_cfg, detector):
                         return "I cannot move right now because the motor controller is unavailable."
                     if cancel_ev.wait(search_settle_s):
                         return "Coming to you cancelled."
+                    approach_frames = 0
                     peeks_remaining = frames_per_peek
                     continue
 
