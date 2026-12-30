@@ -8,6 +8,9 @@ measured validation records.
 
 - [Hardware Connections](HARDWARE_CONNECTIONS.md) - wiring, pinout, GPIO safety,
   and parts reference
+- [Bill of Materials (BOM)](BOM.md) - verified hardware inventory, Mid-2025 vs
+  Dec 2026 DE/EU retail and cheapest single-number cost tables, and STL filament
+  volumes
 - [Voice Pipeline Architecture](VOICE_ARCHITECTURE.md) - current runtime
   component, state, routing, streaming, cancellation, motor, diagnostics,
   web-search, repeat-echo, vision/visual-clearance, telemetry, and deployment flows
@@ -48,6 +51,10 @@ above and the evidence is under `results/`.
   research capture and BOM/wiring plan for a single battery source
   (Waveshare UPS Module 3S candidate, alternatives, I2C telemetry, in-place
   charging); decision pending
+- [Production Engineering & Mass-Manufacturing Study](plans/PRODUCTION_DFM_PLAN.md) -
+  reviewed pre-RFQ DFM/NPI architecture, 1k/10k COGS & NRE planning model,
+  CM5 baseline vs EVT-gated RK3576 cost-down, compliance timelines, and
+  6-station factory EOL plan
 - [Arm Upgrade Plan](plans/ARM_UPGRADE_PLAN.md) - planned, not implemented arm
   extension
 

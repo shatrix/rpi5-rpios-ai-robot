@@ -363,6 +363,10 @@ The robot uses **two ultrasonic sensors** for improved obstacle avoidance: one m
 
 ## Parts List
 
+For the complete verified hardware BOM with Mid-2025 vs Dec 2026 DE/EU retail
+pricing, cheapest budget single-number costs, and 3D-printed filament volumes,
+see [Bill of Materials (BOM)](BOM.md).
+
 | Component | Model/Specification | Quantity |
 |-----------|---------------------|----------|
 | Raspberry Pi 5 | 4GB RAM (minimum) | 1 |

@@ -879,6 +879,7 @@ def test_docs_are_organized_and_markdown_links_resolve():
     assert {p.name for p in docs.glob("*.md")} == {
         "README.md",
         "ANDROID_APP.md",
+        "BOM.md",
         "HARDWARE_CONNECTIONS.md",
         "VOICE_ARCHITECTURE.md",
     }
@@ -887,6 +888,7 @@ def test_docs_are_organized_and_markdown_links_resolve():
         "ARM_UPGRADE_PLAN.md",
         "MOTION_PERCEPTION_ROADMAP.md",
         "POWER_SUPPLY_PLAN.md",
+        "PRODUCTION_DFM_PLAN.md",
         "PULSE_SYSTEM_DIAGNOSTICS_PLAN.md",
         "REPEAT_COMMAND_PLAN.md",
         "VISION_NAVIGATION_PLAN.md",
