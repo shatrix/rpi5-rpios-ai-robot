@@ -201,6 +201,20 @@ else
     pass "Visual clearance worker disabled; explore uses ultrasonic/APF fallback"
 fi
 
+ASR_BACKEND=$(awk -F'=' '/^\[asr\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*backend[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}' "$CONFIG_FILE" 2>/dev/null || true)
+ASR_BACKEND=${ASR_BACKEND:-vosk}
+ASR_MODEL_DIR=$(awk -F'=' '/^\[asr\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*model_dir[[:space:]]*=/{sub(/^[[:space:]]+/, "", $2); sub(/[[:space:]]+$/, "", $2); print $2; exit}' "$CONFIG_FILE" 2>/dev/null || true)
+ASR_MODEL_DIR=${ASR_MODEL_DIR:-/usr/share/asr-models/parakeet-tdt-ctc-110m-en-int8}
+if [ "$ASR_BACKEND" = "parakeet" ]; then
+    if [ -f /usr/local/bin/asr_engine.py ] && [ -s "$ASR_MODEL_DIR/model.int8.onnx" ] && [ -s "$ASR_MODEL_DIR/tokens.txt" ] && python3 -c "import sherpa_onnx" 2>/dev/null; then
+        pass "Primary ASR (Parakeet CTC 110M) assets & sherpa-onnx ready"
+    else
+        warn "Primary ASR configured as parakeet but sherpa-onnx/model missing; falling back to VOSK"
+    fi
+else
+    pass "Primary ASR configured as VOSK fallback ($ASR_BACKEND)"
+fi
+
 if python3 - "$API_TOKEN" "$API_ENABLED" << 'PYEOF'
 import json, ssl, sys, urllib.error, urllib.request
 token = open(sys.argv[1], encoding="utf-8").read().strip()

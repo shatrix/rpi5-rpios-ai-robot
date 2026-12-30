@@ -58,11 +58,15 @@ pip3 install --break-system-packages requests "ollama>=0.6.0" "qrcode[pil]" zero
 if ! python3 -c "import gpiod" 2>/dev/null; then
     pip3 install --break-system-packages "gpiod>=2.2.0"
 fi
+if ! python3 -c "import sherpa_onnx" 2>/dev/null; then
+    pip3 install --break-system-packages "sherpa-onnx>=1.12.0" || echo "  ⚠️  sherpa-onnx unavailable; ASR will fall back to VOSK"
+fi
 
 # Install Python scripts
 echo "→ Installing Python service scripts..."
 smart_install 0755 "$SCRIPT_DIR/python/robot_ipc.py" /usr/local/bin/robot_ipc.py
 smart_install 0755 "$SCRIPT_DIR/python/ai-chatbot.py" /usr/local/bin/ai-chatbot.py
+smart_install 0644 "$SCRIPT_DIR/python/asr_engine.py" /usr/local/bin/asr_engine.py
 smart_install 0644 "$SCRIPT_DIR/python/system_tools.py" /usr/local/bin/system_tools.py
 smart_install 0644 "$SCRIPT_DIR/python/system_diagnostics.py" /usr/local/bin/system_diagnostics.py
 smart_install 0644 "$SCRIPT_DIR/python/web_search.py" /usr/local/bin/web_search.py

@@ -9,7 +9,7 @@ Pulse boundary: [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](PULSE_SYSTEM_DIAGNOSTICS_R
 This document records the Phase 3 implementation, confirmed decisions, secret
 validation, local/Pi test results, privacy/fallback behavior, and rollback.
 Phase 3 was implemented before Phase 2 at the user's request; it is independent
-of Phase 2 acoustic work and remains feature-flagged.
+of Phase 2A/2B acoustic work and remains feature-flagged.
 
 ---
 
@@ -219,7 +219,7 @@ The feature adds **no background thread, timer, polling loop, or disk write**;
 network activity is on-demand only and the cache is bounded in-memory (max 32
 entries per process). No continuous network/resource behavior was added, so a
 separate 60-minute soak was not triggered; the Pi live query runs, cache bound
-tests, and full `verify-robot.sh` regression passed. If Phase 2 changes
+tests, and full `verify-robot.sh` regression passed. If Phase 2A/2B changes
 wake/ASR behavior, re-run the voice acceptance phrases on the final baseline.
 
 ### Packages

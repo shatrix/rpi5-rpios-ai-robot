@@ -12,11 +12,17 @@
 #   Model: qwen3.5:0.8b-q8_0 (~1.0 GB, no CPU-slowing DRAFT blob)
 #   Download: ollama pull qwen3.5:0.8b-q8_0
 
-# Speech Recognition: VOSK
-#   Model: vosk-model-small-en-us-0.15
-#   URL: https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
-#   Size: 40 MB
-#   Optional larger model: vosk-model-en-us-0.22 (~1.8 GB)
+# Speech Recognition:
+#   Primary (Phase 2C, [asr] backend = parakeet): NVIDIA Parakeet TDT-CTC 110M EN-36000 INT8 (via sherpa-onnx)
+#     Archive: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8.tar.bz2 (~100 MB)
+#     Files: /usr/share/asr-models/parakeet-tdt-ctc-110m-en-int8/model.int8.onnx (125.6 MiB, SHA-256 9177a9146cf32ee0cc8152276ef95116f312018d316be37ccf57f7efea81fc1a)
+#            /usr/share/asr-models/parakeet-tdt-ctc-110m-en-int8/tokens.txt (9.7 KiB, SHA-256 450e56bd2f036fe5b6aa821865838cc5aa9d8b0106134ce9a9ba0664abe6cd10)
+#     Measured on RPi 5 (3 threads, 30-phrase human corpus): 6.5% WER, 27/30 (90.0%) router, 125.9/133.7 ms p50/p95 via official voice-bench (133.8/140.2 ms in isolated candidate subprocess), 0 silence hallucinations
+#     Downloaded & SHA-256 verified automatically by scripts/09-download-models.sh
+#   Fallback & Stop-Control Grammar ([asr] backend = vosk): VOSK small
+#     Model: vosk-model-small-en-us-0.15
+#     URL: https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+#     Size: 40 MB (installed by scripts/05-vosk-setup.sh)
 
 # Text-to-Speech: Piper
 #   Voices: en_US-ryan-medium (default), en_US-lessac-medium

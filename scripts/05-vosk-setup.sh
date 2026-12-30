@@ -20,6 +20,14 @@ fi
 
 echo "✓ VOSK Python package installed"
 
+# Install sherpa-onnx for Phase 2C Parakeet CTC 110M primary ASR (graceful fallback to VOSK if unavailable)
+echo "→ Installing sherpa-onnx for Phase 2C primary ASR..."
+if pip3 install --break-system-packages "sherpa-onnx>=1.12.0" && python3 -c "import sherpa_onnx" 2>/dev/null; then
+    echo "✓ sherpa-onnx Python package installed"
+else
+    echo "⚠️  WARNING: sherpa-onnx installation failed; primary ASR will fall back to VOSK"
+fi
+
 # Create model directory
 MODEL_DIR="/usr/share/vosk-models"
 mkdir -p "$MODEL_DIR"

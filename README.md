@@ -50,7 +50,7 @@ The repository includes a stateful installer, systemd services, hardware wiring 
 | Area | What Shatrox delivers |
 |------|------------------------|
 | **Offline AI** | Native `llama.cpp` (`llama-server`) running `Qwen3.5-0.8B-UD-Q4_K_XL` + `mmproj-F16` for text, tool calling, and vision on Raspberry Pi 5 |
-| **Voice Interface** | OpenWakeWord wake phrase ("Hey Jarvis"), Silero VAD end-of-speech detection, offline VOSK ASR, and Piper neural TTS |
+| **Voice Interface** | OpenWakeWord wake phrase ("Hey Jarvis"), Silero VAD end-of-speech detection, offline Parakeet CTC 110M INT8 ASR (with VOSK fallback/stop-grammar), and Piper neural TTS |
 | **Vision** | Camera Module 3 image descriptions plus interruptible object search and person approach loops |
 | **Robot Face** | QtQuick 2.15 "Tactile Amber" 480x320 UI with reactive eyes, expressions, Q&A drawer, camera viewfinder, thermal and volume HUD |
 | **Mobility** | Waveshare Motor HAT (PCA9685 + TB6612FNG), dual 3.3V HC-SR04-P ultrasonic sensors, obstacle avoidance, and explore mode with optional on-demand depth clearance |
@@ -142,7 +142,7 @@ See [docs/HARDWARE_CONNECTIONS.md](docs/HARDWARE_CONNECTIONS.md) for the complet
 - **Hands-free conversation:** "Hey Jarvis" wake word followed by natural speech; VAD detects the end of the utterance automatically. After every reply the robot opens a 5 s follow-up window without requiring the wake word again; say "that's all", "thank you", or "stop listening" to end the conversation.
 - **Push-to-talk fallback and barge-in:** Hold K1 to speak; press K1 again to stop if release detection is missed. Pressing K1 while the robot is thinking or speaking cancels the active LLM/TTS/action and starts listening immediately (with pre-roll capture).
 - **Emergency stop while moving:** When exploring or vision-navigating, K1 immediately stops the robot and cancels the motion task; the next K1 press talks normally. While moving, always-listening stop phrases (`stop`, `halt`, `cancel`, ...) also work without the wake word, with an optional double-clap trigger.
-- **Offline ASR:** VOSK `vosk-model-small-en-us-0.15` at `/usr/share/vosk-models/default`; wake word detection uses filtered 48 kHz -> 16 kHz decimation and automatically reopens the PortAudio/USB audio stream (restoring mic capture gain) if the USB audio adapter is unplugged and reconnected.
+- **Offline ASR (Phase 2C):** Primary speech recognition uses **NVIDIA Parakeet TDT-CTC 110M EN-36000 INT8** via `sherpa-onnx` (`asr_engine.py`, `[asr] backend = parakeet`, `/usr/share/asr-models/parakeet-tdt-ctc-110m-en-int8`, `6.5%` human WER / `27/30` router / `126 ms` p50 on Pi 5; see [docs/results/VOICE_PHASE2C_RESULTS.md](docs/results/VOICE_PHASE2C_RESULTS.md)). VOSK `vosk-model-small-en-us-0.15` at `/usr/share/vosk-models/default` stays loaded for streaming stop-control grammar during motion and as a one-step rollback (`[asr] backend = vosk`). Wake word detection uses filtered 48 kHz -> 16 kHz decimation and automatically reopens the PortAudio/USB audio stream (restoring mic capture gain) if the USB audio adapter is unplugged and reconnected.
 - **Offline streaming TTS:** `llama-server` responses stream token-by-token into sentence-chunked Piper voice output (`tts_stream.py`) at `/usr/share/piper-voices/default.onnx`; playback is process-group cancellable and only completed spoken sentences are kept in history. Legacy `/usr/local/bin/speak` remains as fallback.
 - **Unified multimodal model:** `llama-server` serves text, tool calling, and vision from one pinned model, avoiding model swaps on 4 GB RAM. `llama-server.service` disables llama.cpp's prompt cache (`--cache-ram 0`), and setup installs `vm.swappiness = 10` (`/etc/sysctl.d/99-ai-robot.conf`) so RSS and swap stay flat under continuous use.
 - **Optional Ollama backend:** Switch `[llm] backend = ollama` for local `qwen3.5:0.8b-q8_0` or a network Ollama server with automatic fallback.
@@ -189,7 +189,7 @@ flowchart LR
     FACE["3.5-inch Touch Display<br/>QML Tactile Amber Face"]
     BTN["GPIO Buttons<br/>K1-K4, K8"]
     BOT["AI Chatbot<br/>state machine + two-stage router"]
-    ASR["VOSK ASR"]
+    ASR["ASR Engine<br/>Parakeet CTC 110M / VOSK"]
     LLM["llama-server<br/>Qwen3.5-0.8B + mmproj<br/>chat + scoped tools + summaries"]
     TTS["Piper TTS"]
     CAM["Camera Module 3<br/>shatrox-camera hub"]
@@ -235,7 +235,7 @@ stateDiagram-v2
     WAKE_LISTENING --> LISTENING: "Hey Jarvis" or K1
     LISTENING --> TRANSCRIBING: end of speech / max time
     LISTENING --> WAKE_LISTENING: no command timeout / watchdog cleanup
-    TRANSCRIBING --> ANSWERING: VOSK text
+    TRANSCRIBING --> ANSWERING: ASR text
     ANSWERING --> SPEAKING: direct reply or LLM reply -> Piper
     ANSWERING --> CAMERA: camera command
     CAMERA --> ANSWERING: VLM analysis starts
@@ -249,7 +249,7 @@ stateDiagram-v2
 
 ```mermaid
 flowchart TD
-    T["Completed VOSK transcript"] --> R["Stage 1 router<br/>fixed priority order"]
+    T["Completed ASR transcript"] --> R["Stage 1 router<br/>fixed priority order"]
     R -->|"1 REPEAT_COMMAND (enabled + match)"| REP["Direct echo handler<br/>payload / empty prompt / refusal<br/>no LLM, tools, or network"]
     R -->|"2 Negation guard (don't / never + action)"| CHAT["Regular local LLM chat<br/>no robot tools"]
     R -->|"3 Explicit WEB_SEARCH / source follow-up (enabled)"| WEB["Direct web search handler<br/>source follow-up or Brave + local summary/fallback"]
@@ -304,8 +304,11 @@ attribution, and fall back cleanly offline/on API errors. See
 **repeat after me** echo command is implemented too: say "repeat after me
 anything", "say after me hello", or other accepted variants for a direct,
 no-LLM spoken echo; see
-[docs/plans/REPEAT_COMMAND_PLAN.md](docs/plans/REPEAT_COMMAND_PLAN.md). Phase 2 acoustic
-robustness remains planned in [docs/plans/VOICE_ROADMAP.md](docs/plans/VOICE_ROADMAP.md).
+[docs/plans/REPEAT_COMMAND_PLAN.md](docs/plans/REPEAT_COMMAND_PLAN.md). Phase 2C
+Parakeet ASR is implemented and validated (see
+[docs/results/VOICE_PHASE2C_RESULTS.md](docs/results/VOICE_PHASE2C_RESULTS.md));
+Phase 2A/2B acoustic robustness remains deferred pending the USB conference
+speaker in [docs/plans/VOICE_ROADMAP.md](docs/plans/VOICE_ROADMAP.md).
 
 ### Runtime Services
 
@@ -313,7 +316,7 @@ robustness remains planned in [docs/plans/VOICE_ROADMAP.md](docs/plans/VOICE_ROA
 |---------|------|
 | `llama-server.service` | Default local llama.cpp multimodal server on `127.0.0.1:8080` (`Qwen3.5-0.8B` + vision projector) |
 | `ollama.service` | Optional alternative LLM runtime when `[llm] backend = ollama` |
-| `ai-chatbot.service` | Wake word, audio capture/VAD, VOSK ASR, router, LLM/VLM client, camera, filler audio, Piper TTS, on-demand explore depth-worker manager (spawns only while exploring; no 11th service) |
+| `ai-chatbot.service` | Wake word, audio capture/VAD, Parakeet/VOSK ASR (`asr_engine.py`), router, LLM/VLM client, camera, filler audio, Piper TTS, on-demand explore depth-worker manager (spawns only while exploring; no 11th service) |
 | `shatrox-buttons.service` | GPIO button monitor -> chatbot socket commands or direct display/TTS actions |
 | `shatrox-display.service` | Qt5 EGLFS/KMS QML robot face (`480x320`) |
 | `shatrox-touch-monitor.service` | ADS7846 interrupt watcher for reliable touch detection |
@@ -483,7 +486,7 @@ are in [docs/ANDROID_APP.md](docs/ANDROID_APP.md); the approved design is in
 | 02 | `02-hardware-config.sh` | `/boot/firmware/config.txt` display overlay, SPI/I2C, fan, camera |
 | 03 | `03-audio-config.sh` | auto-detect USB audio and write `/etc/asound.conf` |
 | 04 | `04-ollama-setup.sh` | choose backend; build pinned native `llama-server` or install Ollama |
-| 05 | `05-vosk-setup.sh` | install VOSK and download English model |
+| 05 | `05-vosk-setup.sh` | install VOSK, `sherpa-onnx`, and VOSK English model |
 | 06 | `06-piper-setup.sh` | install Piper binary and voice models |
 | 07 | `07-camera-setup.sh` | verify camera and create runtime camera directory |
 | 08 | `08-install-services.sh` | install scripts/QML/services, migrate config, tmpfiles, backend drop-in |
@@ -572,7 +575,7 @@ Configured under `[vision_nav]`, `[world_state]`, and `[camera]`; `VISION_SEARCH
 | `[camera] nav_vision_resolution` | `224x168` | System 2 VLM nav frame size (`280x210` legacy baseline) |
 | `[camera] nav_capture_timeout_ms` / `nav_jpeg_quality` / `nav_immediate_capture` | `50` / `75` / `true` | Fallback `rpicam-still` nav capture tuning when `hub_enabled = false` |
 
-- **Two-speed perception:** `come here` uses zero-blur 45-degree step-and-peek acquisition when searching, then System 1 continuous `drive_twist` visual servoing over `camera_hub` `320x240` lores frames (~22 Hz warm detector loop on Pi 5, gated by `< 70 C` and `MemAvailable >= 400 MiB`); `find <COCO item>` runs a zero-blur 8-position 45-degree step-and-peek scan (3 sharp frames per position, 2-hit confirmation, ~5 s full 360 deg, checking last-known `world_state` side first, stopping facing the target on hit, restoring heading on miss). Open-vocabulary items (e.g. `find my keys`) or `fast_tracker_enabled = false` escalate/fall back cleanly to System 2 `Qwen3.5-0.8B` VLM (`temperature=0.0`, `num_predict=8`).
+- **Two-speed perception:** `come here` uses zero-blur 45-degree step-and-peek acquisition when searching, then System 1 continuous `drive_twist` visual servoing over `camera_hub` `320x240` lores frames (~22 Hz warm detector loop on Pi 5, gated by `< 70 C` and `MemAvailable >= 400 MiB`); immediate/first-frame or full-width person arrivals are sanity-checked with one System 2 VLM frame (`_verify_person_with_vlm`) to reject close-up furniture false positives before declaring arrival, while normal multi-frame approaches stay on System 1; `find <COCO item>` runs a zero-blur 8-position 45-degree step-and-peek scan (3 sharp frames per position, 2-hit confirmation, ~5 s full 360 deg, checking last-known `world_state` side first, stopping facing the target on hit, restoring heading on miss). Open-vocabulary items (e.g. `find my keys`) or `fast_tracker_enabled = false` escalate/fall back cleanly to System 2 `Qwen3.5-0.8B` VLM (`temperature=0.0`, `num_predict=8`).
 - **Spatial awareness & recall:** `"what is around you"` combines a live 1-frame System 1 scan with live dual ultrasonic sensors deterministically; `"what blocked you"` and `"what did you see earlier"` answer deterministically from `/run/ai-robot/world_state.json`; specific `"did you see ..."` questions use a strictly grounded physical-robot prompt; normal chat stays token-neutral.
 - See [docs/results/VISION_NAVIGATION_RESULTS.md](docs/results/VISION_NAVIGATION_RESULTS.md) and [docs/VOICE_ARCHITECTURE.md](docs/VOICE_ARCHITECTURE.md) section 10 for diagrams and benchmarks.
 
@@ -878,14 +881,14 @@ Checks include active services (including `shatrox-api`), RAM headroom, boot err
 
 ### Phase 0 Voice Baseline
 
-The read-only baseline benchmark measures Pi 5 warm LLM/tool latency, Piper synthesis, VOSK transcription/router accuracy, OpenWakeWord inference, and thermal/resource conditions without executing robot actions:
+The read-only baseline benchmark measures Pi 5 warm LLM/tool latency, Piper synthesis, ASR (Parakeet/VOSK) transcription/router accuracy, OpenWakeWord inference, and thermal/resource conditions without executing robot actions:
 
 ```bash
 sudo voice-bench --label phase0-baseline --repeats 3
 python3 /usr/local/bin/voice_metrics.py summarize /var/log/robot-voice-metrics.jsonl
 ```
 
-Reports are saved under `/var/lib/ai-chatbot/voice-benchmark/`. Synthetic ASR fixtures are cached at `/var/lib/ai-chatbot/voice-corpus-synthetic/`; real human recordings can be guided-recorded into `/var/lib/ai-chatbot/voice-corpus/<id>.wav` with `sudo record-human-corpus` (30 phrases from `scripts-helpers/voice-bench-corpus.json`) and benchmarked with `sudo voice-bench --label phase1-human --repeats 1 --skip-llm --skip-tts --skip-wake`. See [docs/results/VOICE_PHASE0_BASELINE.md](docs/results/VOICE_PHASE0_BASELINE.md) for Phase 0 baseline results and [docs/results/VOICE_PHASE1_RESULTS.md](docs/results/VOICE_PHASE1_RESULTS.md) for Phase 1 human WER and acoustic results.
+Reports are saved under `/var/lib/ai-chatbot/voice-benchmark/`. Synthetic ASR fixtures are cached at `/var/lib/ai-chatbot/voice-corpus-synthetic/`; real human recordings can be guided-recorded into `/var/lib/ai-chatbot/voice-corpus/<id>.wav` with `sudo record-human-corpus` (30 phrases from `scripts-helpers/voice-bench-corpus.json`) and benchmarked with `sudo voice-bench --label phase2c-parakeet-human --repeats 1 --skip-llm --skip-tts --skip-wake --asr-backend parakeet` (or `--asr-backend vosk`). See [docs/results/VOICE_PHASE0_BASELINE.md](docs/results/VOICE_PHASE0_BASELINE.md), [docs/results/VOICE_PHASE1_RESULTS.md](docs/results/VOICE_PHASE1_RESULTS.md), and [docs/results/VOICE_PHASE2C_RESULTS.md](docs/results/VOICE_PHASE2C_RESULTS.md).
 
 See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, LED/display, and log-pattern test cases.
 
@@ -974,7 +977,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 
 | Path | Contents |
 |------|----------|
-| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `web_search.py`, `repeat_command.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`, `robot_api.py`, `camera_hub.py`, `camera_lease.py`, `fast_vision.py`, `world_state.py`, `depth_clearance.py` |
+| `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `asr_engine.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `web_search.py`, `repeat_command.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`, `robot_api.py`, `camera_hub.py`, `camera_lease.py`, `fast_vision.py`, `world_state.py`, `depth_clearance.py` |
 | `android/` | Native Android companion app (Kotlin, Jetpack Compose, Material 3, TLS pinning, QR pairing, MJPEG live view, diagnostics, power, light/dark brand themes, Gradle wrapper, unit/instrumented tests) |
 | `qml/` | Tactile Amber robot face (including pairing overlay) and display/touch/volume helpers |
 | `services/` | systemd units (`llama-server`, `ai-chatbot`, `shatrox-camera`, `shatrox-api`, display/buttons/motor/monitors/sound), Ollama override drop-in |
@@ -1122,7 +1125,7 @@ sudo systemctl restart shatrox-display
 
 ## Upgrading VOSK
 
-For better speech recognition accuracy, install the larger English model:
+Primary ASR now uses Parakeet CTC 110M (`[asr] backend = parakeet`). The larger VOSK model below applies only when using the `[asr] backend = vosk` rollback/fallback; for better VOSK fallback accuracy:
 
 ```bash
 cd /tmp
@@ -1149,7 +1152,8 @@ Originally ported from an internal Yocto-based robot stack (`meta-shatrox-rpi`).
 - **llama.cpp** - native local LLM/VLM inference (`llama-server` + KleidiAI)
 - **Qwen3.5-0.8B / Unsloth** - unified local text, tool-calling, and vision model
 - **Ollama** - optional local/network LLM runtime
-- **VOSK** - offline speech recognition
+- **Parakeet CTC 110M / sherpa-onnx** - primary offline speech recognition
+- **VOSK** - offline speech recognition fallback and streaming stop-control grammar
 - **Piper** - neural text-to-speech
 - **OpenWakeWord** - offline wake word detection
 - **Qt / QtQuick** - robot face UI, including the Rox boot badge

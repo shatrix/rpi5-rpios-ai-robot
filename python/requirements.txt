@@ -4,6 +4,7 @@
 # AI Chatbot & Offline Speech Recognition
 ollama>=0.6.0
 vosk>=0.3.45
+sherpa-onnx>=1.12.0
 requests
 Pillow
 soundfile

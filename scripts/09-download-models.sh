@@ -73,10 +73,55 @@ download_depth_clearance_model() {
     echo "Depth clearance model ready: $DEST"
 }
 
+download_parakeet_asr_model() {
+    local ASR_DIR="/usr/share/asr-models/parakeet-tdt-ctc-110m-en-int8"
+    local MODEL_DEST="${ASR_DIR}/model.int8.onnx"
+    local TOKENS_DEST="${ASR_DIR}/tokens.txt"
+    local MODEL_SHA256="9177a9146cf32ee0cc8152276ef95116f312018d316be37ccf57f7efea81fc1a"
+    local TOKENS_SHA256="450e56bd2f036fe5b6aa821865838cc5aa9d8b0106134ce9a9ba0664abe6cd10"
+    local ARCHIVE_NAME="sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8.tar.bz2"
+    local ARCHIVE_DIR="sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8"
+    local ARCHIVE_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${ARCHIVE_NAME}"
+
+    mkdir -p "$ASR_DIR"
+    if [ -s "$MODEL_DEST" ] && [ -s "$TOKENS_DEST" ] \
+        && verify_sha256 "$MODEL_DEST" "$MODEL_SHA256" \
+        && verify_sha256 "$TOKENS_DEST" "$TOKENS_SHA256"; then
+        echo "Already downloaded & verified: $ASR_DIR"
+        return 0
+    fi
+
+    echo "-> Downloading Parakeet TDT-CTC 110M EN INT8 (~100MB) for Phase 2C ASR..."
+    local TMP_DIR
+    TMP_DIR=$(mktemp -d /tmp/parakeet-asr-XXXXXX)
+    if ! curl -fL --retry 3 --progress-bar -o "${TMP_DIR}/${ARCHIVE_NAME}" "$ARCHIVE_URL"; then
+        rm -rf "$TMP_DIR"
+        return 1
+    fi
+    if ! tar -xjf "${TMP_DIR}/${ARCHIVE_NAME}" -C "$TMP_DIR" \
+        "${ARCHIVE_DIR}/model.int8.onnx" "${ARCHIVE_DIR}/tokens.txt"; then
+        rm -rf "$TMP_DIR"
+        return 1
+    fi
+    if ! verify_sha256 "${TMP_DIR}/${ARCHIVE_DIR}/model.int8.onnx" "$MODEL_SHA256" \
+        || ! verify_sha256 "${TMP_DIR}/${ARCHIVE_DIR}/tokens.txt" "$TOKENS_SHA256"; then
+        rm -rf "$TMP_DIR"
+        return 1
+    fi
+    mv "${TMP_DIR}/${ARCHIVE_DIR}/model.int8.onnx" "$MODEL_DEST"
+    mv "${TMP_DIR}/${ARCHIVE_DIR}/tokens.txt" "$TOKENS_DEST"
+    chmod 644 "$MODEL_DEST" "$TOKENS_DEST"
+    rm -rf "$TMP_DIR"
+    echo "Parakeet ASR model ready: $ASR_DIR"
+}
+
 download_optional_vision_models() {
     download_fast_vision_model
     if ! download_depth_clearance_model; then
         echo "WARNING: depth clearance model download failed; visual explore will fall back to ultrasonic/APF"
+    fi
+    if ! download_parakeet_asr_model; then
+        echo "WARNING: Parakeet ASR model download failed; primary ASR will fall back to VOSK"
     fi
 }
 

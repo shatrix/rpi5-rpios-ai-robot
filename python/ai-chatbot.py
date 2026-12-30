@@ -37,6 +37,12 @@ except ImportError:
     print("ERROR: VOSK not installed. Run: pip3 install vosk")
     sys.exit(1)
 
+# Modular ASR engine (Phase 2C: Parakeet CTC 110M + VOSK fallback)
+try:
+    import asr_engine
+except ImportError:
+    asr_engine = None
+
 # Ollama import (optional when using llama-server backend)
 try:
     import ollama
@@ -219,6 +225,7 @@ class AIChatBot:
         self.conversation_history = []
         self.last_interaction_time = time.time()
         self.vosk_model = None
+        self.asr_engine = None
         
         # Wake word detection attributes
         self.wake_word_enabled = self.config['wake_word'].getboolean('enabled', fallback=False)
@@ -649,18 +656,35 @@ class AIChatBot:
         return turn_id
 
     def load_vosk_model(self):
-        """Load VOSK speech recognition model"""
+        """Load VOSK speech recognition model and configured primary ASR engine."""
         self.log("Loading VOSK model...")
+        vosk_path = self.config['vosk'].get('model_path', VOSK_MODEL_PATH) if self.config.has_section('vosk') else VOSK_MODEL_PATH
         try:
-            if not os.path.exists(VOSK_MODEL_PATH):
-                self.log(f"VOSK model not found at {VOSK_MODEL_PATH}", "ERROR")
+            if not os.path.exists(vosk_path):
+                self.log(f"VOSK model not found at {vosk_path}", "ERROR")
                 sys.exit(1)
-            
-            self.vosk_model = Model(VOSK_MODEL_PATH)
-            self.log(f"VOSK model loaded from {VOSK_MODEL_PATH}")
+
+            self.vosk_model = Model(vosk_path)
+            self.log(f"VOSK model loaded from {vosk_path}")
         except Exception as e:
             self.log(f"Failed to load VOSK model: {e}", "ERROR")
             sys.exit(1)
+
+        if asr_engine is not None:
+            try:
+                self.asr_engine = asr_engine.create_asr_engine(
+                    config=self.config,
+                    vosk_model=self.vosk_model,
+                    vosk_model_path=vosk_path,
+                    logger=self.log,
+                )
+                self.log(
+                    f"Primary ASR backend ready: {self.asr_engine.active_backend} "
+                    f"(configured={self.asr_engine.configured_backend})"
+                )
+            except Exception as e:
+                self.asr_engine = None
+                self.log(f"ASR engine init failed ({e}); using direct VOSK fallback", "WARN")
     
     def init_ollama_client(self):
         """Initialize Ollama client (network or local) when Ollama backend is enabled"""
@@ -710,6 +734,11 @@ class AIChatBot:
         config['vosk'] = {
             'model_path': VOSK_MODEL_PATH,
             'sample_rate': '16000'
+        }
+        config['asr'] = {
+            'backend': 'vosk',
+            'model_dir': '/usr/share/asr-models/parakeet-tdt-ctc-110m-en-int8',
+            'num_threads': '3'
         }
         config['audio'] = {
             'microphone_device': 'plughw:0,0',
@@ -1549,6 +1578,7 @@ class AIChatBot:
             return
         cancel_event = self._get_turn_cancel_event(turn_id)
         transcribe_t0 = time.monotonic()
+        active_asr_backend = "vosk"
         self._metric_event("transcription_started", turn_id=turn_id)
         self.set_state(State.TRANSCRIBING)
         self.update_display("transcribing", "🔄 Transcribing...")
@@ -1556,50 +1586,84 @@ class AIChatBot:
         try:
             if not target_audio_file:
                 self.log("No audio file provided for transcription", "ERROR")
-                self._metric_event("transcription_failed", turn_id=turn_id, error_type="missing_file")
+                self._metric_event(
+                    "transcription_failed",
+                    turn_id=turn_id,
+                    asr_backend=active_asr_backend,
+                    error_type="missing_file",
+                )
                 self._end_turn("transcription_error", turn_id=turn_id)
                 self._safe_return_to_idle(turn_id=turn_id)
                 return
 
-            # Open audio file
-            with wave.open(target_audio_file, "rb") as wf:
-                # Check format
-                if wf.getnchannels() != 1 or wf.getsampwidth() != 2:
-                    self.log("Audio format must be mono PCM WAV", "ERROR")
-                    self._metric_event("transcription_failed", turn_id=turn_id, error_type="bad_audio_format")
+            active_asr_backend = (
+                self.asr_engine.active_backend
+                if self.asr_engine is not None
+                else "vosk"
+            )
+
+            if self.asr_engine is not None:
+                try:
+                    transcribed_text = self.asr_engine.transcribe_wav(
+                        target_audio_file,
+                        cancel_event=cancel_event,
+                    )
+                except ValueError as fmt_err:
+                    self.log(str(fmt_err), "ERROR")
+                    self._metric_event(
+                        "transcription_failed",
+                        turn_id=turn_id,
+                        asr_backend=active_asr_backend,
+                        error_type="bad_audio_format",
+                    )
                     self._end_turn("transcription_error", turn_id=turn_id)
                     self._safe_return_to_idle(turn_id=turn_id)
                     return
-
-                # Create recognizer
-                rec = KaldiRecognizer(self.vosk_model, wf.getframerate())
-                rec.SetWords(True)
-
-                # Process audio (bail promptly if a newer turn interrupted)
-                while True:
-                    if cancel_event.is_set() or not self._turn_is_current(turn_id):
+                if transcribed_text is None or cancel_event.is_set() or not self._turn_is_current(turn_id):
+                    return
+            else:
+                # Direct VOSK fallback path (also used when load_vosk_model is mocked in unit tests)
+                with wave.open(target_audio_file, "rb") as wf:
+                    if wf.getnchannels() != 1 or wf.getsampwidth() != 2:
+                        self.log("Audio format must be mono PCM WAV", "ERROR")
+                        self._metric_event(
+                            "transcription_failed",
+                            turn_id=turn_id,
+                            asr_backend=active_asr_backend,
+                            error_type="bad_audio_format",
+                        )
+                        self._end_turn("transcription_error", turn_id=turn_id)
+                        self._safe_return_to_idle(turn_id=turn_id)
                         return
-                    data = wf.readframes(4000)
-                    if len(data) == 0:
-                        break
-                    rec.AcceptWaveform(data)
 
-            if cancel_event.is_set() or not self._turn_is_current(turn_id):
-                return
+                    rec = KaldiRecognizer(self.vosk_model, wf.getframerate())
+                    rec.SetWords(True)
 
-            # Get final result
-            result = json.loads(rec.FinalResult())
-            transcribed_text = result.get("text", "").strip()
+                    while True:
+                        if cancel_event.is_set() or not self._turn_is_current(turn_id):
+                            return
+                        data = wf.readframes(4000)
+                        if len(data) == 0:
+                            break
+                        rec.AcceptWaveform(data)
+
+                if cancel_event.is_set() or not self._turn_is_current(turn_id):
+                    return
+
+                result = json.loads(rec.FinalResult())
+                transcribed_text = result.get("text", "").strip()
+
             transcribe_ms = round((time.monotonic() - transcribe_t0) * 1000.0, 2)
 
             if cancel_event.is_set() or not self._turn_is_current(turn_id):
                 return
 
             if transcribed_text:
-                self.log(f"Transcribed: {transcribed_text}")
+                self.log(f"Transcribed ({active_asr_backend}, {transcribe_ms:.0f}ms): {transcribed_text}")
                 self._metric_event(
                     "transcription_completed",
                     turn_id=turn_id,
+                    asr_backend=active_asr_backend,
                     latency_ms=transcribe_ms,
                     text=transcribed_text,
                     text_chars=len(transcribed_text),
@@ -1623,7 +1687,12 @@ class AIChatBot:
                     self.answer_question(transcribed_text)
             else:
                 self.log("No speech detected", "WARN")
-                self._metric_event("transcription_empty", turn_id=turn_id, latency_ms=transcribe_ms)
+                self._metric_event(
+                    "transcription_empty",
+                    turn_id=turn_id,
+                    asr_backend=active_asr_backend,
+                    latency_ms=transcribe_ms,
+                )
                 self._end_turn("no_speech", turn_id=turn_id)
                 self.trigger_display_event("confused")
                 self.update_qa_display(clear=True)  # FIX: Clear listening indicator
@@ -1641,6 +1710,7 @@ class AIChatBot:
             self._metric_event(
                 "transcription_failed",
                 turn_id=turn_id,
+                asr_backend=active_asr_backend,
                 latency_ms=round((time.monotonic() - transcribe_t0) * 1000.0, 2),
                 error_type=type(e).__name__,
             )
@@ -4420,7 +4490,8 @@ class AIChatBot:
             return json.dumps({
                 "state": self.state.value,
                 "conversation_length": len(self.conversation_history),
-                "wake_word_enabled": self.wake_word_enabled
+                "wake_word_enabled": self.wake_word_enabled,
+                "asr_backend": self.asr_engine.active_backend if self.asr_engine is not None else "vosk",
             })
         
         elif command == "RESET":
@@ -4655,7 +4726,13 @@ class AIChatBot:
         self.log("AI Chatbot service started")
         self.log("="*50)
         self.log("AI Chatbot Service Started")
-        self.log(f"ASR: VOSK (model: {VOSK_MODEL_PATH})")
+        if self.asr_engine is not None:
+            self.log(
+                f"ASR: {self.asr_engine.active_backend} "
+                f"(configured={self.asr_engine.configured_backend}, vosk_stop_grammar={VOSK_MODEL_PATH})"
+            )
+        else:
+            self.log(f"ASR: VOSK (model: {VOSK_MODEL_PATH})")
         self.log(f"LLM Backend: {self.llm_backend}")
         if self.llm_backend == 'llamacpp':
             self.log(f"Local llama-server: {self.llamacpp_url} (model={self.llamacpp_model})")

@@ -26,7 +26,7 @@ Related docs:
 flowchart LR
     MIC["USB mic card 0<br/>48 kHz mono PCM"]
     WAKE["wake_word_loop<br/>filtered 48k -> 16k<br/>OpenWakeWord + Silero VAD"]
-    ASR["VOSK ASR<br/>batch WAV -> text"]
+    ASR["ASR Engine (asr_engine.py)<br/>Parakeet CTC 110M INT8 / VOSK fallback<br/>batch WAV -> text"]
     ROUTER["AIChatBot router<br/>Stage 1 regex / Stage 2 LLM tools"]
     LLM["llama-server :8080<br/>Qwen3.5-0.8B + mmproj<br/>non-stream + SSE stream"]
     CHUNK["SentenceChunker<br/>sentence / clause chunks"]
@@ -201,7 +201,7 @@ sequenceDiagram
     W->>W: VAD speech end (1.5 s silence)
     W->>B: stop_recording
     B->>M: recording_stopped
-    B->>B: transcribe_audio (VOSK)
+    B->>B: transcribe_audio (Parakeet CTC / VOSK)
     B->>M: transcription_completed
     B->>B: answer_question -> Stage 1 direct TIME_COMMAND
 
@@ -381,7 +381,7 @@ template `true`, code fallback `false`; set `false` for one-step rollback).
 
 ```mermaid
 flowchart LR
-    T["Completed VOSK transcript"] --> N["Normalize:<br/>contractions, aliases, wake/filler prefixes"]
+    T["Completed ASR transcript"] --> N["Normalize:<br/>contractions, aliases, wake/filler prefixes"]
     N --> G{"Negative / general-knowledge<br/>guards pass?"}
     G -->|no| F["Existing router / LLM path"]
     G -->|yes| R["Compiled Pulse rule ladder<br/>weights + per-intent focus"]
@@ -441,7 +441,7 @@ exposed in v1; snippets cannot call robot tools.
 
 ```mermaid
 flowchart LR
-    T["Completed VOSK transcript"] --> R["Router: explicit search phrases<br/>or high-precision current-info hints<br/>or source follow-up"]
+    T["Completed ASR transcript"] --> R["Router: explicit search phrases<br/>or high-precision current-info hints<br/>or source follow-up"]
     R -->|"no match"| F["Existing local chat / tools"]
     R -->|"source follow-up"| SRC["Remembered source names<br/>local answer, no API call"]
     R -->|"web query"| C{"Cache hit?"}
@@ -523,7 +523,7 @@ existing chat path). It never calls `llama-server`, tools, or the network.
 
 ```mermaid
 flowchart LR
-    T["Completed VOSK transcript"] --> P["Strip wake/politeness prefixes<br/>hey jarvis / can you / please ..."]
+    T["Completed ASR transcript"] --> P["Strip wake/politeness prefixes<br/>hey jarvis / can you / please ..."]
     P --> N{"Anchored negation?<br/>don't / do not / never / stop + repeat/say/echo/copy"}
     N -->|yes| F["Existing router / chat path"]
     N -->|no| M["Anchored trigger match<br/>repeat after me / what I say / say / echo / copy ..."]
@@ -580,6 +580,9 @@ room memory (`python/world_state.py`, `/run/ai-robot/world_state.json`).
   when searching, then continuous ROS REP-103 `drive_twist(linear, angular =
   -Kp * x_err)` visual servoing with ultrasonic (`35 cm`) + sonar-gated
   box-height (`0.92`, gated `<= 55 cm` when sonar is valid) arrival stop;
+  immediate/first-frame or full-width person arrivals are verified by one
+  System 2 VLM frame (`_verify_person_with_vlm`) to reject close-up furniture
+  false positives, while normal multi-frame approaches stay on System 1;
   `find <COCO item>` runs a zero-blur 8-position
   45-degree step-and-peek scan (3 sharp frames per position, 2-hit confirmation,
   ~5 s full 360 deg, checking last-known `world_state` side first, stopping
@@ -745,7 +748,7 @@ section 13 for rollback). Button and socket commands (`START_RECORDING`,
 
 ```mermaid
 flowchart TD
-    T["Completed VOSK transcript"] --> R["Stage 1 router<br/>fixed priority order"]
+    T["Completed ASR transcript"] --> R["Stage 1 router<br/>fixed priority order"]
     R -->|"1 REPEAT_COMMAND (enabled + match)"| REP["Direct echo handler<br/>payload / empty prompt / refusal<br/>no LLM, tools, or network"]
     R -->|"2 Negation guard (don't / never + action)"| CHAT["Regular local LLM chat<br/>no robot tools"]
     R -->|"3 Explicit WEB_SEARCH / source follow-up (enabled)"| WEB["Direct web search handler<br/>source follow-up or Brave + local summary/fallback"]

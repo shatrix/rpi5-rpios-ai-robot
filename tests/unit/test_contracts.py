@@ -902,6 +902,7 @@ def test_docs_are_organized_and_markdown_links_resolve():
         "VOICE_PHASE0_BASELINE.md",
         "VOICE_PHASE1_GATE_CLOSURE.md",
         "VOICE_PHASE1_RESULTS.md",
+        "VOICE_PHASE2C_RESULTS.md",
         "WEB_SEARCH_RESULTS.md",
     }
 

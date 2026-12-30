@@ -1,7 +1,7 @@
 # Shatrox Voice Roadmap: Phase 2 and Phase 3
 
-Status: **Phase 2 planned / not implemented; Phase 3 implemented and validated (2026-12-24); repeat-after-me echo command implemented and validated (2026-12-25)**
-Recorded: 2026-12-24 (updated 2026-12-25)
+Status: **Phase 2C (Parakeet ASR upgrade) implemented and validated (2026-12-30); Phase 2A/2B (AEC & noisy wake/stop tuning) deferred pending hardware-AEC conference speaker; Phase 3 implemented and validated (2026-12-24); repeat-after-me echo command implemented and validated (2026-12-25)**
+Recorded: 2026-12-24 (updated 2026-12-30)
 
 This document preserves the next voice-pipeline phases and their locked
 constraints. Phase 0 (baseline/telemetry), Phase 1 (conversational voice
@@ -18,10 +18,11 @@ reference is in [README.md](../../README.md#controls-and-voice-commands) and the
 routing/precedence chart is in
 [VOICE_ARCHITECTURE.md](../VOICE_ARCHITECTURE.md#11-command-routing-and-precedence).
 
-**Scope:** Phase 2 = acoustic robustness (software AEC/echo handling, wake/stop
-reliability, ASR/endpointing quality) — still planned/not implemented. Phase 3
-= Brave web search — implemented and validated ahead of Phase 2 because it is
-independent and feature-flagged. Exact Phase 2 thresholds marked *(proposed)*
+**Scope:** Phase 2 = acoustic robustness and ASR quality. Phase 2C
+(Parakeet ASR) is implemented and validated; Phase 2A/2B (hardware/software
+AEC, wake/stop tuning) are deferred pending evaluation of the USB conference
+speaker. Phase 3 = Brave web search — implemented and validated because it is
+independent and feature-flagged. Exact 2A/2B thresholds marked *(proposed)*
 must be confirmed before implementation; existing Phase 0/1 gates must never
 be weakened.
 
@@ -42,9 +43,10 @@ Every phase/sub-phase must remain:
 - **Gated:** local `pytest`, `py_compile`, `bash -n`, Pi
   `scripts-helpers/verify-robot.sh` (`FAIL=0`, no new WARN), and 60-minute soak
   gates where applicable. Never lower a gate to pass.
-- **Locked hardware/product baseline:** RPi 5 4 GB, existing simple USB
-  mic/speakers only, software AEC only (no hardware purchase assumed; if AEC
-  fails its gate, keep K1 + follow-up and report), pinned local `llama-server`
+- **Locked hardware/product baseline:** RPi 5 4 GB. Phase 2A/2B are deferred
+  pending evaluation of the USB conference speaker; the existing simple USB
+  mic/speakers remain the fallback, and if AEC fails its gate, keep K1 +
+  follow-up and report. Pinned local `llama-server`
   `Qwen3.5-0.8B-UD-Q4_K_XL.gguf` + `mmproj-F16.gguf` unless a measured
   replacement is approved, English only, wake phrase "Hey Jarvis", follow-up
   listening after every reply with 5 s timeout, only shutdown requires spoken
@@ -76,8 +78,9 @@ Known gaps entering Phase 2/3:
   self-echo during sustained TTS/stop-while-moving needs verification.
 - Noisy wake/stop recall and false-trigger tradeoff at threshold 0.5 have
   limited dedicated sample size compared with the 60-minute soak.
-- Human ASR/router accuracy (23.5% WER, 70% router) is the current
-  small-VOSK-model baseline; larger models have 4 GB RAM implications.
+- Human ASR/router accuracy was 23.5% WER / 70% router on the small-VOSK
+  baseline; Phase 2C Parakeet improved this to 6.5% WER / 90.0% router with
+  VOSK retained as fallback and stop-control grammar.
 - Custom OpenWakeWord training for "Hey Jarvis" is documented as future work
   and not implemented.
 
@@ -86,7 +89,8 @@ own vitals/storage/network/IP/devices/self-check/system info and explicit
 `run full diagnostic` without LLM calls. Connectivity questions such as
 "are you online" route to Pulse; actual web search intents ("search the web
 for ...", "look up ...", weather/news questions) are Phase 3 and do not route
-to Pulse. Phase 2 acoustic work below is unchanged and still planned.
+to Pulse. Phase 2A/2B acoustic work below remains deferred pending the USB
+conference speaker; Phase 2C ASR is implemented and validated.
 
 Phase 3 Brave web search (implemented ahead of Phase 2): feature-flagged
 `[web_search]` direct path with secure secret loading from
@@ -117,7 +121,7 @@ exact-token prompts). See
 
 ## 3. Phase 2 - Acoustic Robustness, Wake/Stop Reliability, ASR Quality
 
-Status: **planned / not implemented**
+Status: **2C implemented and validated (2026-12-30, see [VOICE_PHASE2C_RESULTS.md](../results/VOICE_PHASE2C_RESULTS.md)); 2A/2B deferred pending incoming hardware-AEC conference speaker**
 
 ### Goal
 
@@ -160,23 +164,11 @@ software processing.
   soak; 20/20 K1 stop; existing stop-control tests pass).
 - 60-minute mixed soak passes all memory/thermal/restart criteria.
 
-#### 2C. ASR / endpointing quality follow-up
+#### 2C. ASR / endpointing quality follow-up (implemented & validated, 2026-12-30)
 
-- Evaluate the Phase 1 human baseline (WER 23.5%, router accuracy 70%) and
-  test targeted improvements (for example larger/quantized VOSK model, grammar/
-  phrase correction, or endpointing/VAD tuning) within 4 GB RAM limits.
-- Reuse the same 30-phrase human corpus and add new held-out human phrases to
-  avoid overfitting; measure ASR latency, memory, thermal, and spoken-answer
-  rubric after any model/prompt change.
-
-**Proposed targets to confirm before implementation:**
-- Relative human WER reduction >=20% (from 23.5% toward ~18.8% or better) on
-  the fixed corpus, or a clearly measured justified target.
-- Router category accuracy >=85% (from 70%) on the same fixed human corpus.
-- No regression to Phase 1 direct-command latency, follow-up, cancellation,
-  TTFA, or 60-minute soak memory/thermal gates.
-- If a larger model threatens 4 GB stability, keep pinned baseline and record
-  the tradeoff rather than lowering soak gates.
+- **Implemented:** Modular `python/asr_engine.py` with **NVIDIA Parakeet TDT-CTC 110M EN-36000 INT8** (`sherpa-onnx`, `num_threads=3`, SHA-256 verified by step 09) as default `[asr] backend = parakeet`, keeping VOSK small for streaming stop-control grammar and one-step rollback (`[asr] backend = vosk`).
+- **Measured on Pi 5 (30-phrase real human corpus, `llama-server` active):** human WER dropped **23.5% -> 6.5%** (**-72.3% relative** vs `>=20%` target), router accuracy rose **19/30 (63.3%) / 21/30 (70.0%) -> 27/30 (90.0%)** (vs `>=85%` target), transcription latency improved **795.6 -> 125.9 ms p50** / **994.6 -> 133.7 ms p95** (**6.3x-7.4x faster**), `MemAvailable` `1913-1937 MiB`, `Swap 0 MiB`, `throttled=0x0`, `verify-robot.sh PASS=23 WARN=0 FAIL=0`, and live VOSK rollback verified. See [VOICE_PHASE2C_RESULTS.md](../results/VOICE_PHASE2C_RESULTS.md).
+- *Note:* Fine endpointing/VAD re-check and a 60-minute soak can be re-run alongside Phase `2A/2B` once the new conference speaker hardware is installed.
 
 #### 2D. Custom OpenWakeWord (only if needed)
 
@@ -185,12 +177,12 @@ software processing.
   document and evaluate custom OpenWakeWord training for "Hey Jarvis";
   otherwise defer and record why.
 
-### Phase 2 feature flags / rollback (proposed names, confirm at implementation)
+### Phase 2 feature flags / rollback (2C implemented; 2A/2B names proposed)
 
-- `[audio] aec_enabled = false` (rollback to pre-AEC path).
+- `[audio] aec_enabled = false` (rollback to pre-AEC path, proposed).
 - `[wake_word] threshold = 0.5` (keep a known-good value for rollback).
-- Any VOSK/model change remains selectable via `[vosk] model_path` with the
-  pinned small model preserved.
+- `[asr] backend = vosk` (implemented one-step rollback from Parakeet to VOSK;
+  `[vosk] model_path` remains selectable with the pinned small model preserved).
 
 ### Phase 2 evidence to append
 
@@ -295,18 +287,18 @@ Results and measurements are recorded in
 ## 5. Ordering, Dependencies, and Open Decisions
 
 - **Ordering:** Phase 3 was implemented before Phase 2 at the user's request.
-  The phases are independent; Phase 2 acoustic robustness remains planned and
-  feature-gated. If Phase 2 later changes ASR/wake behavior, re-run Phase 3
-  voice acceptance checks against the final audio baseline.
+  Phase 2C ASR was implemented and validated on 2026-12-30; Phase 2A/2B acoustic
+  robustness remains deferred pending the USB conference speaker and is
+  feature-gated. If Phase 2A/2B later changes wake/audio behavior, re-run Phase
+  3 voice acceptance checks against the final audio baseline.
 - **Phase 3 depended on:** Pi-local secret file format, `requests` (already an
   existing dependency), and the existing local LLM/TTS/follow-up pipeline.
   No new Raspberry Pi OS or pip package was required.
-- **Phase 2 open decisions to confirm before coding:**
-  1. Preferred software AEC approach compatible with the existing USB
-     audio/PyAudio stack and 4 GB Pi CPU budget.
-  2. Exact Phase 2 numeric targets for human WER/router accuracy and noisy
-     wake/stop sample counts.
-  3. Whether custom OpenWakeWord training is in Phase 2 or deferred.
+- **Phase 2 open decisions to confirm before coding (2A/2B; 2C resolved):**
+  1. Preferred AEC approach compatible with the incoming USB conference
+     speaker and 4 GB Pi CPU budget.
+  2. Exact 2A/2B numeric targets for noisy wake/stop sample counts.
+  3. Whether custom OpenWakeWord training is deferred with 2A/2B.
 - **Phase 3 decisions confirmed/implemented (details in
   [WEB_SEARCH_RESULTS.md](../results/WEB_SEARCH_RESULTS.md)):**
   1. Trigger policy: explicit search phrases plus high-precision current-info

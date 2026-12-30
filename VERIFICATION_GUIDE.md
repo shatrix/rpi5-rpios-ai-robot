@@ -205,7 +205,7 @@ python3 /usr/local/bin/voice_metrics.py summarize /var/log/robot-voice-metrics.j
 sudo voice-bench --label phase0-baseline --repeats 3
 ```
 
-Expected after a voice interaction: `turn_started`, `recording_started`, `recording_stopped`, `transcription_completed`, `route_selected`, `llm_request_started`/`llm_request_completed`, `tts_started`/`tts_completed`, and `turn_ended` events in `/var/log/robot-voice-metrics.jsonl`, with zero malformed lines. `voice-bench` writes JSON reports including raw samples under `/var/lib/ai-chatbot/voice-benchmark/`. See `docs/results/VOICE_PHASE0_BASELINE.md` for measured results and methodology.
+Expected after a voice interaction: `turn_started`, `recording_started`, `recording_stopped`, `transcription_completed`, `route_selected`, `llm_request_started`/`llm_request_completed`, `tts_started`/`tts_completed`, and `turn_ended` events in `/var/log/robot-voice-metrics.jsonl`, with zero malformed lines. Startup log should report `ASR: parakeet (configured=parakeet, vosk_stop_grammar=...)`; `STATUS` on `/run/ai-robot/ai-chatbot.sock` should include `"asr_backend": "parakeet"` (or `"vosk"` after rollback). `voice-bench` writes JSON reports including raw samples under `/var/lib/ai-chatbot/voice-benchmark/`. See `docs/results/VOICE_PHASE0_BASELINE.md` for measured results and methodology.
 
 ---
 
@@ -221,9 +221,13 @@ sudo bash scripts-helpers/verify-robot.sh
 # Confirm telemetry records streaming/follow-up/cancel events
 python3 /usr/local/bin/voice_metrics.py summarize /var/log/robot-voice-metrics.jsonl | grep -E 'follow_up|tts_cancelled|llm_first_delta|first_audio_ms|streaming'
 
-# Optional guided human-speech corpus + true human WER/router benchmark
+# Optional guided human-speech corpus + true human WER/router benchmark (Phase 2C Parakeet vs VOSK)
 sudo record-human-corpus
-sudo voice-bench --label phase1-human --repeats 1 --skip-llm --skip-tts --skip-wake
+sudo voice-bench --label phase2c-parakeet-human --repeats 1 --skip-llm --skip-tts --skip-wake --asr-backend parakeet
+sudo voice-bench --label phase2c-vosk-human --repeats 1 --skip-llm --skip-tts --skip-wake --asr-backend vosk
+
+# One-step ASR rollback verification ([asr] backend = vosk preserved across step 08)
+# Set backend = vosk in /etc/ai-chatbot/config.ini, restart ai-chatbot, verify STATUS reports "asr_backend": "vosk"
 
 # Floor gate (only with clear space and batteries connected)
 sudo bash scripts-helpers/verify-robot.sh --with-motion
@@ -269,7 +273,7 @@ python3 tools/vision-nav-bench.py --capture-res 224x168 --immediate \
 
 Expected logs/telemetry:
 
-- **System 1 (Phase A3 ONNX, default when `fast_tracker_enabled = true`):** `Fast vision search (System 1) started for '<object>' -> COCO '<class>' (direction=turn_right|turn_left)` / `Fast vision come-here (System 1) started`; `Fast come-here arrived (frames=..., rate=...Hz, box_h=..., dist=...)`; `World-state direct answer (surroundings|obstacle|recall_general): ...`
+- **System 1 (Phase A3 ONNX, default when `fast_tracker_enabled = true`):** `Fast vision search (System 1) started for '<object>' -> COCO '<class>' (direction=turn_right|turn_left)` / `Fast vision come-here (System 1) started`; `Fast come-here arrived (frames=..., rate=...Hz, box_h=..., dist=...)`; `Fast come-here: VLM rejected false-positive person ... stepping away immediately` (when a first-frame/full-width furniture detection is rejected); `World-state direct answer (surroundings|obstacle|recall_general): ...`
 - **System 2 (VLM fallback / open-vocabulary):** `Vision search started for: <object>` / `Vision come-here mode started`; `Searching position N/8`; `Using local llama-server (vision): ...`
 - `vision_navigation_started` with `mode=search|come_here`; `vision_navigation_completed` with `result_chars`; cancelled runs emit `vision_navigation_cancelled` and suppress completion TTS
 - Never logged: image contents or target/person description beyond existing privacy-safe lengths
@@ -277,7 +281,7 @@ Expected logs/telemetry:
 Hands-on checks (clear floor, person/object visible; use K1 or voice stop whenever needed):
 
 1. **"Hey Jarvis, find my phone"** (COCO class -> System 1) -> zero-blur 8-position 45-degree step-and-peek scan (~5 s full 360 deg, checking last-known `world_state` side first, 3 sharp frames per position, 2-hit confirmation); announces `Found it! The phone is ...` with photo overlay or restores starting heading on miss. Open-vocabulary **"Hey Jarvis, find my keys"** escalates to System 2 VLM 8-position scan.
-2. **"Hey Jarvis, come here"** / **"follow me"** -> System 1 zero-blur 45-degree step-and-peek acquisition when searching (checking initial heading sharply first, then 45-deg turns with 0.20 s settle and 3 sharp peeks toward last-known `world_state` side), then continuous `drive_twist` visual servoing (~12 Hz) steering smoothly toward the person and stopping with `I'm here!` at sonar `<= 35 cm` or sonar-gated `box_h >= 0.92` (`<= 55 cm` when sonar is valid); stops safely on obstacle. (With `fast_tracker_enabled = false`, falls back to System 2 VLM settled steps.)
+2. **"Hey Jarvis, come here"** / **"follow me"** -> System 1 zero-blur 45-degree step-and-peek acquisition when searching (checking initial heading sharply first, then 45-deg turns with 0.20 s settle and 3 sharp peeks toward last-known `world_state` side), then continuous `drive_twist` visual servoing (~12 Hz) steering smoothly toward the person and stopping with `I'm here!` at sonar `<= 35 cm` or sonar-gated `box_h >= 0.92` (`<= 55 cm` when sonar is valid); immediate/first-frame or full-width person arrivals are sanity-checked with one System 2 VLM frame to reject close-up furniture false positives while normal multi-frame approaches stay on System 1, and a miss completes 360 deg back to the starting heading; stops safely on obstacle. (With `fast_tracker_enabled = false`, falls back to System 2 VLM settled steps.)
 3. **Cancel safety:** say `stop`/press K1/send `STOP_MOTION` during a turn, forward step, or inference -> motors stop immediately, detector unloads, loop exits, no stale completion reply is spoken.
 4. **Camera failure:** with the camera unavailable/covered so capture fails -> stops motors and replies `Camera capture failed.` (does not run all retries or claim the object/person is absent).
 5. **VLM failure:** on System 2 path, if llama-server vision is unavailable for two attempts -> stops motors and replies `Vision model is unavailable right now.`

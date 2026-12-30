@@ -31,8 +31,8 @@ Design and planning documents describe decisions, scope, and future work; where
 a plan is implemented, the current behavior is documented in the reference docs
 above and the evidence is under `results/`.
 
-- [Voice Roadmap](plans/VOICE_ROADMAP.md) - Phase 2 planned work and
-  implemented Phase 3 / repeat-command decisions
+- [Voice Roadmap](plans/VOICE_ROADMAP.md) - Phase 2A/2B planned work and
+  implemented Phase 2C (Parakeet ASR) / Phase 3 / repeat-command decisions
 - [Pulse System Diagnostics Plan](plans/PULSE_SYSTEM_DIAGNOSTICS_PLAN.md) -
   deterministic self-awareness/diagnostics design
 - [Repeat After Me Command Plan](plans/REPEAT_COMMAND_PLAN.md) - deterministic
@@ -69,6 +69,9 @@ evidence live under `results/`:
   results and passed gate status
 - [Phase 1 Gate Closure Runbook](results/VOICE_PHASE1_GATE_CLOSURE.md) -
   gate-closure procedure and evidence
+- [Phase 2C ASR Upgrade Results](results/VOICE_PHASE2C_RESULTS.md) -
+  Parakeet TDT-CTC 110M INT8 benchmark, live Pi 5 validation (6.5% human WER,
+  27/30 router, 126 ms p50), coexistence, and VOSK rollback
 - [Pulse Diagnostics Results](results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) -
   Pulse local/Pi validation and package notes
 - [Brave Web Search Results](results/WEB_SEARCH_RESULTS.md) - Phase 3

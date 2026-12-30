@@ -15,7 +15,7 @@ acoustic work or Phase 3 Brave web search.
 Related documents:
 - [VOICE_ARCHITECTURE.md](../VOICE_ARCHITECTURE.md) - current routing/runtime flow
 - [VOICE_PHASE1_RESULTS.md](../results/VOICE_PHASE1_RESULTS.md) - measured baseline
-- [VOICE_ROADMAP.md](VOICE_ROADMAP.md) - planned Phase 2/3 voice work
+- [VOICE_ROADMAP.md](VOICE_ROADMAP.md) - implemented Phase 2C/3 voice work and deferred Phase 2A/2B acoustic work
 - [PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md](../results/PULSE_SYSTEM_DIAGNOSTICS_RESULTS.md) - Pi live measurements, gates, and package notes
 - [VERIFICATION_GUIDE.md](../../VERIFICATION_GUIDE.md) - on-device verification
 

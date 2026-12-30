@@ -178,6 +178,8 @@ def _collect_conditions(config, config_path, corpus_path):
         "llamacpp_url": _cfg(config, "llamacpp", "server_url", "http://127.0.0.1:8080").rstrip("/"),
         "llamacpp_model": _cfg(config, "llamacpp", "model_name", "qwen3.5"),
         "vosk_model_path": _cfg(config, "vosk", "model_path", DEFAULT_VOSK_MODEL),
+        "asr_backend": _cfg(config, "asr", "backend", "vosk"),
+        "asr_model_dir": _cfg(config, "asr", "model_dir", "/usr/share/asr-models/parakeet-tdt-ctc-110m-en-int8"),
         "wake_word_model_path": _cfg(config, "wake_word", "model_path", DEFAULT_WAKE_MODEL),
         "telemetry": {
             "enabled": _cfg(config, "telemetry", "enabled", "false"),
@@ -589,39 +591,71 @@ def _wer(expected, actual):
     return prev[-1] / len(ref)
 
 
-def bench_vosk(corpus, config, piper_bin, voice_model, repeats):
+def bench_vosk(corpus, config, piper_bin, voice_model, repeats, backend_override=None):
     out = {"samples": [], "skipped": None}
     vosk_model_path = _cfg(config, "vosk", "model_path", DEFAULT_VOSK_MODEL)
-    if not os.path.isdir(vosk_model_path):
-        out["skipped"] = f"vosk model missing: {vosk_model_path}"
-        return out
-    if not piper_bin or not os.path.isfile(voice_model):
-        out["skipped"] = "piper/voice model required for synthetic fixtures"
-        return out
-    try:
-        from vosk import KaldiRecognizer, Model, SetLogLevel
-        SetLogLevel(-1)
-    except Exception as exc:
-        out["skipped"] = f"vosk unavailable: {type(exc).__name__}"
-        return out
+    asr_backend = (backend_override or _cfg(config, "asr", "backend", "vosk")).strip().lower()
+    if asr_backend not in ("parakeet", "vosk"):
+        asr_backend = "vosk"
+    out["configured_backend"] = asr_backend
+
     try:
         import system_tools
         detect_category = getattr(system_tools, "detect_command_category", None)
     except Exception:
         detect_category = None
 
-    t0 = time.monotonic()
-    try:
-        vosk_model = Model(vosk_model_path)
-    except Exception as exc:
-        out["skipped"] = f"vosk model load failed: {type(exc).__name__}"
-        return out
-    out["model_load_ms"] = round((time.monotonic() - t0) * 1000.0, 2)
+    engine = None
+    vosk_model = None
+    if asr_backend == "parakeet":
+        try:
+            import asr_engine
+        except Exception as exc:
+            out["skipped"] = f"asr_engine unavailable: {type(exc).__name__}"
+            return out
+        model_dir = _cfg(config, "asr", "model_dir", asr_engine.DEFAULT_PARAKEET_MODEL_DIR)
+        try:
+            num_threads = int(_cfg(config, "asr", "num_threads", str(asr_engine.DEFAULT_PARAKEET_THREADS)))
+        except ValueError:
+            num_threads = asr_engine.DEFAULT_PARAKEET_THREADS
+        try:
+            engine = asr_engine.ASREngine(
+                backend="parakeet",
+                model_dir=model_dir,
+                num_threads=num_threads,
+                vosk_model_path=vosk_model_path if os.path.isdir(vosk_model_path) else None,
+                logger=lambda *_args, **_kwargs: None,
+            )
+        except Exception as exc:
+            out["skipped"] = f"parakeet load failed: {type(exc).__name__}: {exc}"
+            return out
+        out["model_load_ms"] = engine.load_ms
+        out["active_backend"] = engine.active_backend
+        out["model_info"] = engine.model_info()
+    else:
+        if not os.path.isdir(vosk_model_path):
+            out["skipped"] = f"vosk model missing: {vosk_model_path}"
+            return out
+        try:
+            from vosk import KaldiRecognizer, Model, SetLogLevel
+            SetLogLevel(-1)
+        except Exception as exc:
+            out["skipped"] = f"vosk unavailable: {type(exc).__name__}"
+            return out
+        t0 = time.monotonic()
+        try:
+            vosk_model = Model(vosk_model_path)
+        except Exception as exc:
+            out["skipped"] = f"vosk model load failed: {type(exc).__name__}"
+            return out
+        out["model_load_ms"] = round((time.monotonic() - t0) * 1000.0, 2)
+        out["active_backend"] = "vosk"
 
     audio_dir = Path(os.environ.get("VOICE_CORPUS_DIR", DEFAULT_CORPUS_AUDIO_DIR))
     synth_cache_dir = Path(os.environ.get("VOICE_CORPUS_SYNTHETIC_DIR", DEFAULT_SYNTH_CACHE_DIR))
     with tempfile.TemporaryDirectory(prefix="voice-bench-asr-") as tmp:
         tmp_path = Path(tmp)
+        warmed = False
         for fixture in corpus.get("asr_fixtures", []):
             fixture_id = fixture["id"]
             sample_wav = tmp_path / f"{fixture_id}.wav"
@@ -636,6 +670,8 @@ def bench_vosk(corpus, config, piper_bin, voice_model, repeats):
                     _load_wav_16k(cached_synth, sample_wav)
                     source = "piper_synthetic_cached"
                 else:
+                    if not piper_bin or not os.path.isfile(voice_model):
+                        raise RuntimeError("piper/voice model required for synthetic fixtures")
                     synth_cache_dir.mkdir(parents=True, exist_ok=True)
                     fd, tmp_synth = tempfile.mkstemp(prefix=".tmp-", suffix=".wav", dir=str(synth_cache_dir))
                     os.close(fd)
@@ -663,6 +699,13 @@ def bench_vosk(corpus, config, piper_bin, voice_model, repeats):
                     })
                 continue
 
+            if engine is not None and not warmed:
+                try:
+                    engine.transcribe_wav(str(sample_wav))
+                except Exception:
+                    pass
+                warmed = True
+
             for attempt in range(repeats):
                 sample = {
                     "id": fixture_id,
@@ -673,16 +716,20 @@ def bench_vosk(corpus, config, piper_bin, voice_model, repeats):
                 }
                 t1 = time.monotonic()
                 try:
-                    with wave.open(str(sample_wav), "rb") as wf:
-                        rec = KaldiRecognizer(vosk_model, wf.getframerate())
-                        rec.SetWords(False)
-                        while True:
-                            data = wf.readframes(4000)
-                            if not data:
-                                break
-                            rec.AcceptWaveform(data)
-                    result = json.loads(rec.FinalResult())
-                    transcript = (result.get("text") or "").strip()
+                    if engine is not None:
+                        transcript = (engine.transcribe_wav(str(sample_wav)) or "").strip()
+                    else:
+                        from vosk import KaldiRecognizer
+                        with wave.open(str(sample_wav), "rb") as wf:
+                            rec = KaldiRecognizer(vosk_model, wf.getframerate())
+                            rec.SetWords(False)
+                            while True:
+                                data = wf.readframes(4000)
+                                if not data:
+                                    break
+                                rec.AcceptWaveform(data)
+                        result = json.loads(rec.FinalResult())
+                        transcript = (result.get("text") or "").strip()
                     elapsed_ms = round((time.monotonic() - t1) * 1000.0, 2)
                     predicted = detect_category(transcript) if detect_category else None
                     expected_category = fixture.get("expected_category")
@@ -705,6 +752,7 @@ def bench_vosk(corpus, config, piper_bin, voice_model, repeats):
 
     oks = [s for s in out["samples"] if s.get("ok")]
     out["summary"] = {
+        "backend": out.get("active_backend", asr_backend),
         "transcription": _summarize(oks, "latency_ms", ok_predicate=lambda s: s.get("ok")),
         "wer_mean": round(sum(s["wer"] for s in oks) / len(oks), 4) if oks else None,
         "category_accuracy": (
@@ -823,6 +871,7 @@ def main(argv=None):
     parser.add_argument("--skip-llm", action="store_true")
     parser.add_argument("--skip-tts", action="store_true")
     parser.add_argument("--skip-asr", action="store_true")
+    parser.add_argument("--asr-backend", choices=["auto", "parakeet", "vosk"], default="auto")
     parser.add_argument("--skip-wake", action="store_true")
     args = parser.parse_args(argv)
     repeats = max(1, min(10, int(args.repeats)))
@@ -835,6 +884,9 @@ def main(argv=None):
         corpus = json.load(f)
 
     conditions = _collect_conditions(config, config_path, corpus_path)
+    conditions["asr_backend_requested"] = args.asr_backend
+    if args.asr_backend != "auto":
+        conditions["asr_backend"] = args.asr_backend
     model_path = "/usr/share/llama-models/model.gguf"
     if os.path.exists(model_path):
         conditions["model"] = voice_metrics.resolve_model_context(
@@ -874,7 +926,10 @@ def main(argv=None):
     if args.skip_asr:
         results["vosk"] = {"skipped": "requested"}
     else:
-        results["vosk"] = bench_vosk(corpus, config, piper_bin, voice_model, repeats)
+        backend_override = None if args.asr_backend == "auto" else args.asr_backend
+        results["vosk"] = bench_vosk(
+            corpus, config, piper_bin, voice_model, repeats, backend_override=backend_override
+        )
 
     if args.skip_wake:
         results["wakeword"] = {"skipped": "requested"}
