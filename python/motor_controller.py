@@ -224,6 +224,7 @@ class MotorController:
         self._visual_hint_steer = 0.0
         self._visual_hint_speed_scale = 1.0
         self._visual_hint_blocked = False
+        self._visual_hint_stalled = False
         self._visual_hint_expires_at = 0.0
         self._write_motion_state("stopped", "none", force=True, explore=False)
         
@@ -333,6 +334,7 @@ class MotorController:
         speed_scale: float = 1.0,
         blocked: bool = False,
         ttl: float = 0.6,
+        stalled: bool = False,
     ) -> dict:
         """Accept a bounded, TTL-guarded visual clearance hint while explore_mode is active.
 
@@ -346,10 +348,13 @@ class MotorController:
         ttl_raw = self._parse_finite_number(ttl, "ttl")
         if not isinstance(blocked, bool):
             raise ValueError("Invalid blocked: must be a boolean")
+        if not isinstance(stalled, bool):
+            raise ValueError("Invalid stalled: must be a boolean")
         steer_val = max(-1.0, min(1.0, steer_raw))
         scale_val = max(0.25, min(1.0, scale_raw))
         ttl_val = max(0.2, min(1.0, ttl_raw))
         blocked_val = blocked
+        stalled_val = stalled
         if not self.explore_mode:
             self.clear_visual_hint()
             return {"status": "ignored", "reason": "not_exploring"}
@@ -359,6 +364,7 @@ class MotorController:
             self._visual_hint_steer = steer_val
             self._visual_hint_speed_scale = scale_val
             self._visual_hint_blocked = blocked_val
+            self._visual_hint_stalled = stalled_val
             self._visual_hint_expires_at = time.monotonic() + ttl_val
         return {
             "status": "ok",
@@ -366,6 +372,7 @@ class MotorController:
             "steer": round(steer_val, 3),
             "speed_scale": round(scale_val, 3),
             "blocked": blocked_val,
+            "stalled": stalled_val,
             "ttl": round(ttl_val, 3),
         }
 
@@ -375,6 +382,7 @@ class MotorController:
             self._visual_hint_steer = 0.0
             self._visual_hint_speed_scale = 1.0
             self._visual_hint_blocked = False
+            self._visual_hint_stalled = False
             self._visual_hint_expires_at = 0.0
 
     def _get_active_visual_hint(self):
@@ -389,6 +397,17 @@ class MotorController:
                 self._visual_hint_speed_scale,
                 self._visual_hint_blocked,
             )
+
+    def _get_active_visual_stall(self):
+        """Return (True, steer) if a fresh visual stall escape was requested in explore_mode."""
+        if not self.explore_mode:
+            return False, 0.0
+        with self._visual_lock:
+            if time.monotonic() >= self._visual_hint_expires_at:
+                return False, 0.0
+            if not getattr(self, "_visual_hint_stalled", False):
+                return False, 0.0
+            return True, self._visual_hint_steer
 
     def log(self, message: str, level: str = "INFO"):
         """Write to log file and stdout"""
@@ -582,6 +601,42 @@ class MotorController:
             if self.explore_mode and not cancel_event.is_set() and not self.obstacle_detected:
                 self._raw_move_forward_continuous(speed=EXPLORE_SPEED)
 
+    def _perform_visual_stall_escape(self, prefer_left: bool):
+        """Back up and turn away when camera motion freezes during explore (e.g. chair crossbar)."""
+        cancel_event = threading.Event()
+        with self._hw_lock:
+            if not self.running or not self.explore_mode or self.avoidance_in_progress:
+                return
+            self.avoidance_in_progress = True
+            self._active_avoidance_cancel = cancel_event
+            self.is_moving_forward = False
+        self.clear_visual_hint()
+        try:
+            self._stop_motors(emergency=False)
+            if not self._wait_avoidance(0.15, cancel_event):
+                return
+            turn_dur = getattr(self, "turn_duration_90deg", MECANUM_TURN_DURATION_90DEG) * 1.25
+            direction = "LEFT" if prefer_left else "RIGHT"
+            self.log(
+                f"VISUAL STALL: Backing up {0.9:.1f}s and turning {direction} ({turn_dur:.2f}s)",
+                "WARNING",
+            )
+            self._raw_move_backward(BACKUP_SPEED, 0.9)
+            if not self._wait_avoidance(0.12, cancel_event):
+                return
+            if prefer_left:
+                self._raw_turn_left(speed=100, duration=turn_dur)
+            else:
+                self._raw_turn_right(speed=100, duration=turn_dur)
+            self._wait_avoidance(0.15, cancel_event)
+        finally:
+            with self._hw_lock:
+                self.avoidance_in_progress = False
+                if self._active_avoidance_cancel is cancel_event:
+                    self._active_avoidance_cancel = None
+            if self.explore_mode and not cancel_event.is_set() and not self.obstacle_detected:
+                self._raw_move_forward_continuous(speed=EXPLORE_SPEED)
+
     def _ramp_compensated_duration(self, speed: int, base_duration: float) -> float:
         """Add exact integral ramp-up compensation so ramped timed turns reach target angle."""
         if base_duration <= 0.0:
@@ -689,11 +744,20 @@ class MotorController:
                         and self.is_moving_forward
                         and not self.avoidance_in_progress
                     ):
-                        vis_hint = self._get_active_visual_hint()
-                        if vis_hint is not None and vis_hint[2]:
-                            self._perform_visual_valley_turn(prefer_left=(vis_hint[0] >= 0.0))
-                        elif self.apf_enabled or vis_hint is not None:
-                            self._apply_explore_apf(left_distance, right_distance)
+                        stalled, stall_steer = self._get_active_visual_stall()
+                        if stalled:
+                            if abs(stall_steer) < 0.05:
+                                self.last_turn_was_left = not getattr(self, "last_turn_was_left", False)
+                                prefer_left = self.last_turn_was_left
+                            else:
+                                prefer_left = stall_steer >= 0.0
+                            self._perform_visual_stall_escape(prefer_left=prefer_left)
+                        else:
+                            vis_hint = self._get_active_visual_hint()
+                            if vis_hint is not None and vis_hint[2]:
+                                self._perform_visual_valley_turn(prefer_left=(vis_hint[0] >= 0.0))
+                            elif self.apf_enabled or vis_hint is not None:
+                                self._apply_explore_apf(left_distance, right_distance)
                 
                 time.sleep(SENSOR_READ_INTERVAL)
                 
@@ -1635,6 +1699,7 @@ class MotorController:
                     speed_scale=command.get("speed_scale", 1.0),
                     blocked=command.get("blocked", False),
                     ttl=command.get("ttl", 0.6),
+                    stalled=command.get("stalled", False),
                 )
 
             elif action == "stop":

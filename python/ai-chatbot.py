@@ -4375,7 +4375,11 @@ class AIChatBot:
             # K1 doubles as an immediate emergency stop while the robot is moving.
             if self.is_motion_active():
                 self.log("K1 pressed while moving - emergency stop instead of recording")
-                self._emergency_stop("K1 while moving")
+                self._k1_stop_lockout_until = time.monotonic() + 1.5
+                self._emergency_stop("K1 while moving", async_speak=True)
+                return "STOPPED"
+            if time.monotonic() < getattr(self, "_k1_stop_lockout_until", 0.0):
+                self.log("Ignoring START_RECORDING during K1 post-stop cooldown")
                 return "STOPPED"
             # K1 barge-in: cancel active thinking/speaking/action then start listening
             if self.state in (State.TRANSCRIBING, State.ANSWERING, State.SPEAKING):
@@ -4395,7 +4399,7 @@ class AIChatBot:
                 self.stop_recording()
 
         elif command == "STOP_MOTION":
-            self._emergency_stop("STOP_MOTION command")
+            self._emergency_stop("STOP_MOTION command", async_speak=True)
             return "OK"
 
         elif command == "EXPLORE":

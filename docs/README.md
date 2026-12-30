@@ -40,11 +40,10 @@ above and the evidence is under `results/`.
   approved plan for the Android app, TLS pairing, MJPEG teleop, diagnostics,
   power control, brand design system, and phased verification
 - [Motion, Obstacle Avoidance, and World-Awareness Roadmap](plans/MOTION_PERCEPTION_ROADMAP.md) -
-  tiered roadmap: Tier 1 implemented (Phase A1 floor-validated `Twist` + APF,
-  Phase A2 soak-validated `picamera2` hub, Phase A3 desk-validated ONNX
-  `YOLO11n` fast vision + rolling world memory, Phase A3b Gate 1 desk-validated
-  on-demand depth clearance; floor pending) and planned Tier 2 I2C sensors
-  (IMU, 8x8 ToF, INA219)
+  tiered roadmap: Tier 1 complete and floor-validated (Phase A1 `Twist` + APF,
+  Phase A2 soak-validated `picamera2` hub, Phase A3 ONNX `YOLO11n` 11.2-12.0 Hz
+  fast vision + rolling world memory, Phase A3b Gate 1 + Gate 2 + visual stall
+  escape floor-validated) and planned Tier 2 I2C sensors (IMU, 8x8 ToF, INA219)
 - [Power Supply and Battery Telemetry Options](plans/POWER_SUPPLY_PLAN.md) -
   research capture and BOM/wiring plan for a single battery source
   (Waveshare UPS Module 3S candidate, alternatives, I2C telemetry, in-place
@@ -69,9 +68,9 @@ evidence live under `results/`:
   implementation, live Pi measurements, privacy, and rollback
 - [Vision Navigation Validation Results](results/VISION_NAVIGATION_RESULTS.md) -
   search/come-here hardening, capture/VLM benchmarks, and Pi validation
-- [Visual Clearance Gate 1 Results](results/VISUAL_CLEARANCE_RESULTS.md) -
-  Phase A3b on-demand depth worker lifecycle, multi-scene checks, coexistence,
-  and rollback validation (Gate 2 floor pending)
+- [Visual Clearance Results](results/VISUAL_CLEARANCE_RESULTS.md) -
+  Phase A3b Gate 1 (desk/coexistence/rollback), Gate 2 (live floor motion), and
+  live floor re-test (visual stall escape, K1 lockout, `come here` calibration)
 - [Android Companion App Results](results/ANDROID_APP_RESULTS.md) - local and
   device validation for the Android app, remote API, TLS pairing, live stream,
   power control, and themes

@@ -571,9 +571,11 @@ room memory (`python/world_state.py`, `/run/ai-robot/world_state.json`).
   `/usr/share/yolo-models/yolo11n_320.onnx` via `onnxruntime` over `camera_hub`
   `320x240` lores RGB24 frames (~22 Hz warm closed-loop, `< 70 C` /
   `MemAvailable >= 400 MiB` budget guard, unloaded after every run for zero
-  idle RSS). `come here` uses continuous ROS REP-103 `drive_twist(linear,
-  angular = -Kp * x_err)` visual servoing with ultrasonic (`35 cm`) + box-height
-  (`0.85`) arrival stop; `find <COCO item>` runs a zero-blur 8-position
+  idle RSS). `come here` uses zero-blur 45-degree step-and-peek acquisition
+  when searching, then continuous ROS REP-103 `drive_twist(linear, angular =
+  -Kp * x_err)` visual servoing with ultrasonic (`35 cm`) + sonar-gated
+  box-height (`0.92`, gated `<= 55 cm` when sonar is valid) arrival stop;
+  `find <COCO item>` runs a zero-blur 8-position
   45-degree step-and-peek scan (3 sharp frames per position, 2-hit confirmation,
   ~5 s full 360 deg, checking last-known `world_state` side first, stopping
   facing the target on hit with a 10 ms hub photo overlay, and restoring
@@ -599,7 +601,7 @@ flowchart TD
     ROUTE -->|"yes (System 1)"| S1["fast_vision.py YOLO11n ONNX<br/>camera_hub 320x240 lores RGB24"]
     S1 --> S1C{"cancel_ev set<br/>post-inference?"}
     S1C -->|yes| STOP["Stop motors; unload detector; return cancelled"]
-    S1C -->|no| S1ACT["come-here: continuous drive_twist servoing<br/>find COCO: 8-pos zero-blur step-and-peek + heading restore"]
+    S1C -->|no| S1ACT["come-here: step-and-peek acquire + continuous drive_twist<br/>find COCO: 8-pos zero-blur step-and-peek + heading restore"]
     S1ACT -->|"arrived / found"| S1DONE["Stop motors; overlay + world_state; unload"]
     S1ACT -->|"obstacle blocked"| SAFE["Return obstacle blocked; unload"]
     S1ACT -->|"budget / hub fallback"| CAP
@@ -675,11 +677,11 @@ flowchart TD
     BUDGET -->|"no"| EXIT0["Log warning; exit 0<br/>manager backs off"]
     BUDGET -->|"yes"| FRAME["camera_hub snapshot_lores<br/>320x240 RGB24 (never CSI)"]
     FRAME --> ONNX["Depth Anything V2 Small uint8 ONNX<br/>168x126, 8 horizon columns + floor ref"]
-    ONNX --> HINT["compute_clearance_hint<br/>EMA + deadband + slew cap<br/>4-frame full-center block confirm"]
-    HINT --> SEND["motor socket set_visual_hint<br/>steer/speed_scale/blocked/ttl=0.6s"]
+    ONNX --> HINT["compute_clearance_hint + frame luma MAD<br/>EMA + deadband + slew cap<br/>4-frame block confirm + 2.5 s stall check"]
+    HINT --> SEND["motor socket set_visual_hint<br/>steer/speed_scale/blocked/stalled/ttl=0.6s"]
     SEND --> CHECK{"motor explore_mode true<br/>and not avoidance?"}
-    CHECK -->|"no"| IGNORE["ignored not_exploring/avoidance<br/>exit only on not_exploring"]
-    CHECK -->|"yes"| APPLY["Clamp bounds + TTL expiry<br/>APF/visual steering blend or valley turn"]
+    CHECK -->|"no"| IGNORE["ignored not_exploring/avoidance<br/>exit on not_exploring; reset stall on avoidance"]
+    CHECK -->|"yes"| APPLY["Clamp bounds + TTL expiry<br/>APF blend, valley turn, or stall backup+turn"]
     APPLY --> SAFETY["Layer 1 always wins:<br/>ultrasonic under 20 cm avoidance, K1/voice/API stop,<br/>explore_stop, shutdown/power; hints cleared"]
     IGNORE --> LOOP["Loop ~target_fps (10 Hz)<br/>budget re-check every 3 s"]
     APPLY --> LOOP
@@ -712,16 +714,18 @@ flowchart TD
   controlled `~0.75 * 90 deg` in-place turn toward the clearer valley then
   resumes explore if still active and clear.
 - **Layer-1 safety and rollback:** `set_visual_hint` rejects non-boolean
-  `blocked`/non-finite/non-numeric fields, clamps finite `steer` to `[-1, 1]`,
-  `speed_scale` to `[0.25, 1.0]`, `ttl` to `[0.2, 1.0]` s, returns
+  `blocked`/`stalled` and non-finite/non-numeric fields, clamps finite `steer`
+  to `[-1, 1]`, `speed_scale` to `[0.25, 1.0]`, `ttl` to `[0.2, 1.0]` s, returns
   `ignored/not_exploring` outside explore, returns `ignored/avoidance` during
-  avoidance, and expires stale hints. Stop/K1/voice/API/explore_stop/shutdown
-  clear hints; ultrasonic `<20 cm` avoidance clears hints and always
-  preempts. Rollback via `[visual_explore] enabled = false` + restart (or
-  config reload for new sessions) leaves explore on ultrasonic/APF only.
-  Gate 1 desk/coexistence/rollback measurements are in
-  [VISUAL_CLEARANCE_RESULTS.md](results/VISUAL_CLEARANCE_RESULTS.md); Gate 2
-  floor motion validation is pending.
+  avoidance, and expires stale hints. Sustained static camera frames during
+  active forward explore (`stalled=true`) trigger a cancellable 0.9 s backup +
+  ~112 deg turn escape. Stop/K1/voice/API/explore_stop/shutdown clear hints;
+  ultrasonic `<20 cm` avoidance clears hints and always preempts. Rollback via
+  `[visual_explore] enabled = false` + restart leaves explore on ultrasonic/APF
+  only. Gate 1 (desk/coexistence/rollback), Gate 2 (live floor motion), and
+  the post-floor re-test (visual stall escape, K1 lockout, `come here`
+  calibration) measurements are in
+  [VISUAL_CLEARANCE_RESULTS.md](results/VISUAL_CLEARANCE_RESULTS.md).
 
 ## 11. Command Routing and Precedence
 
@@ -952,9 +956,9 @@ flowchart LR
   rollback); step 09 downloads and SHA-256 verifies
   `/usr/share/yolo-models/depth_anything_v2_small_uint8.onnx` (27,258,801
   bytes, `fcf51f1b...47f20d`) and warns/falls back if the optional download
-  fails. Gate 1 lifecycle/coexistence/rollback evidence is in
-  [VISUAL_CLEARANCE_RESULTS.md](results/VISUAL_CLEARANCE_RESULTS.md); Gate 2
-  floor motion validation remains pending.
+  fails. Gate 1 (desk/coexistence/rollback) and Gate 2 (live floor motion)
+  validation evidence is in
+  [VISUAL_CLEARANCE_RESULTS.md](results/VISUAL_CLEARANCE_RESULTS.md).
 - **Android companion / remote API:** step 08 installs `robot_api.py`,
   `camera_lease.py`, `shatrox-api.service`, `qrcode`, and `zeroconf`, and runs
   `robot_api.py --init` to create/preserve TLS material, server ID, bootstrap

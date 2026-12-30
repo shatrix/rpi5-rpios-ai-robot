@@ -321,6 +321,73 @@ def test_visual_valley_turn_aborts_and_does_not_resume_after_stop(motor_module, 
     assert mc._get_active_visual_hint() is None
 
 
+def test_visual_stall_hint_validation_and_backup_turn_escape(motor_module, monkeypatch):
+    mc = _make_controller(motor_module, monkeypatch)
+    mc.running = True
+    mc.explore_mode = True
+    mc.is_moving_forward = True
+
+    # Non-boolean stalled rejected
+    bad = mc.handle_command(json.dumps({"action": "set_visual_hint", "steer": 0.2, "stalled": "yes"}))
+    assert bad["status"] == "error"
+
+    # Valid stalled hint accepted while exploring
+    ok = mc.handle_command(
+        json.dumps({"action": "set_visual_hint", "steer": -0.4, "speed_scale": 0.25, "stalled": True, "ttl": 0.6})
+    )
+    assert ok["status"] == "ok" and ok["stalled"] is True
+    assert mc._get_active_visual_stall() == (True, -0.4)
+
+    # Escape routine stops, backs up, turns toward clearer side, then resumes explore
+    seq = []
+    monkeypatch.setattr(mc, "_stop_motors", lambda *a, **k: seq.append("stop"))
+    monkeypatch.setattr(mc, "_wait_avoidance", lambda d, ev: True)
+    monkeypatch.setattr(mc, "_raw_move_backward", lambda spd, dur: seq.append(("back", spd, dur)))
+    monkeypatch.setattr(mc, "_raw_turn_left", lambda speed, duration: seq.append(("left", speed, duration)))
+    monkeypatch.setattr(mc, "_raw_turn_right", lambda speed, duration: seq.append(("right", speed, duration)))
+    monkeypatch.setattr(mc, "_raw_move_forward_continuous", lambda speed=50: seq.append(("resume", speed)))
+
+    mc._perform_visual_stall_escape(prefer_left=False)
+    assert seq[0] == "stop"
+    assert seq[1][0] == "back" and seq[1][2] == 0.9
+    assert seq[2][0] == "right"
+    assert seq[3][0] == "resume"
+    assert mc._get_active_visual_stall() == (False, 0.0)
+
+
+def test_visual_stall_escape_aborts_and_does_not_resume_after_stop(motor_module, monkeypatch):
+    mc = _make_controller(motor_module, monkeypatch)
+    mc.running = True
+    mc.explore_mode = True
+    mc.is_moving_forward = True
+    resume_calls = []
+    turn_calls = []
+    backup_started = threading.Event()
+
+    def fake_raw_backup(speed, duration):
+        backup_started.set()
+        cancel = mc._active_avoidance_cancel
+        assert cancel is not None and cancel.wait(1.0) is True
+
+    monkeypatch.setattr(mc, "_stop_motors", lambda *a, **k: None)
+    monkeypatch.setattr(mc, "_raw_move_backward", fake_raw_backup)
+    monkeypatch.setattr(mc, "_raw_turn_left", lambda speed, duration: turn_calls.append("left"))
+    monkeypatch.setattr(mc, "_raw_turn_right", lambda speed, duration: turn_calls.append("right"))
+    monkeypatch.setattr(
+        mc, "_raw_move_forward_continuous", lambda speed=50: resume_calls.append(speed)
+    )
+    worker = threading.Thread(target=mc._perform_visual_stall_escape, kwargs={"prefer_left": True})
+    worker.start()
+    assert backup_started.wait(1.0)
+    mc.stop()
+    worker.join(timeout=1.5)
+    assert not worker.is_alive()
+    assert turn_calls == []
+    assert resume_calls == []
+    assert mc.avoidance_in_progress is False
+    assert mc._get_active_visual_stall() == (False, 0.0)
+
+
 def test_stop_immediately_aborts_active_obstacle_avoidance(motor_module, monkeypatch):
     mc = _make_controller(motor_module, monkeypatch)
     monkeypatch.setattr(motor_module, "BACKUP_DURATION", 2.0)

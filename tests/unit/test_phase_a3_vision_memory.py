@@ -78,10 +78,22 @@ def test_compute_approach_twist_polarity_scaling_and_arrival():
     lin_s, ang_s, arr_s = fast_vision.compute_approach_twist(center, min_distance_cm=30.0, stop_distance_cm=35.0)
     assert (lin_s, ang_s, arr_s) == (0.0, 0.0, True)
 
-    # Large bounding box triggers arrival even without ultrasonic
-    close_box = fast_vision.Detection("person", 0, 0.9, 0.2, 0.05, 0.8, 0.90)
-    lin_b, ang_b, arr_b = fast_vision.compute_approach_twist(close_box, min_distance_cm=120.0, stop_box_height=0.78)
+    # Tall box at far sonar distance (75 cm) must NOT trigger premature arrival
+    close_box = fast_vision.Detection("person", 0, 0.9, 0.2, 0.05, 0.8, 0.91)
+    lin_far, ang_far, arr_far = fast_vision.compute_approach_twist(
+        close_box, min_distance_cm=75.0, stop_box_height=0.85
+    )
+    assert arr_far is False and lin_far > 0.0
+
+    # Large bounding box triggers arrival when sonar is close (<=55 cm) or unavailable
+    lin_b, ang_b, arr_b = fast_vision.compute_approach_twist(
+        close_box, min_distance_cm=48.0, stop_box_height=0.85
+    )
     assert (lin_b, ang_b, arr_b) == (0.0, 0.0, True)
+    lin_n, ang_n, arr_n = fast_vision.compute_approach_twist(
+        close_box, min_distance_cm=None, stop_box_height=0.85
+    )
+    assert (lin_n, ang_n, arr_n) == (0.0, 0.0, True)
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +133,7 @@ def _make_nav_chatbot(fast_enabled=True, world_enabled=True, hub_enabled=True):
         "max_angular": "0.65",
         "kp_angular": "0.75",
         "stop_distance_cm": "35",
-        "stop_box_height": "0.85",
+        "stop_box_height": "0.92",
     }
     cfg["world_state"] = {
         "enabled": str(world_enabled).lower(),
@@ -140,10 +152,18 @@ def test_fast_vision_come_here_servoing_arrival_and_world_state(isolated_runtime
     seq = [
         [fast_vision.Detection("person", 0, 0.88, 0.65, 0.2, 0.85, 0.5)],   # right
         [fast_vision.Detection("person", 0, 0.91, 0.40, 0.15, 0.60, 0.65)],  # centered
-        [fast_vision.Detection("person", 0, 0.94, 0.20, 0.05, 0.80, 0.92)],  # arrived (h=0.87 >= 0.85)
+        [fast_vision.Detection("person", 0, 0.94, 0.20, 0.02, 0.80, 0.95)],  # arrived (h=0.93 >= 0.92, sonar <=55cm)
     ]
     fake_det = _FakeDetector(seq)
     motor_cmds = []
+    sensor_reads = [0]
+
+    def fake_send_motor(cmd):
+        motor_cmds.append(cmd)
+        if cmd.get("action") == "get_sensors":
+            sensor_reads[0] += 1
+            return {"status": "ok", "left_cm": 48.0, "right_cm": 50.0}
+        return {"status": "ok"}
 
     monkeypatch.setattr(camera_hub, "hub_available", lambda timeout=0.4: True)
     monkeypatch.setattr(
@@ -153,16 +173,7 @@ def test_fast_vision_come_here_servoing_arrival_and_world_state(isolated_runtime
     )
     monkeypatch.setattr(fast_vision, "check_resource_budget", lambda: (True, "ok"))
     monkeypatch.setattr(system_tools, "_get_fast_detector", lambda settings: fake_det)
-    monkeypatch.setattr(
-        system_tools,
-        "_send_motor_command",
-        lambda cmd: (
-            motor_cmds.append(cmd),
-            {"status": "ok", "left_cm": 90.0, "right_cm": 95.0}
-            if cmd.get("action") == "get_sensors"
-            else {"status": "ok"},
-        )[1],
-    )
+    monkeypatch.setattr(system_tools, "_send_motor_command", fake_send_motor)
 
     result = system_tools.vision_come_here(bot)
     assert result == "I'm here!"
@@ -176,6 +187,50 @@ def test_fast_vision_come_here_servoing_arrival_and_world_state(isolated_runtime
     # World state recorded the person observation
     ws = world_state.load_world_state()
     assert any(e["label"] == "person" for e in ws["entries"])
+
+
+def test_fast_vision_come_here_uses_step_and_peek_to_acquire_person(isolated_runtime, monkeypatch):
+    bot = _make_nav_chatbot(fast_enabled=True, world_enabled=True)
+    # 2 empty initial peeks -> 1 step-and-peek turn -> spots person centered -> arrives via sonar
+    seq = [
+        [],
+        [],
+        [fast_vision.Detection("person", 0, 0.90, 0.40, 0.20, 0.60, 0.55)],
+        [fast_vision.Detection("person", 0, 0.92, 0.35, 0.10, 0.65, 0.70)],
+    ]
+    fake_det = _FakeDetector(seq)
+    motor_cmds = []
+    step_turns = []
+
+    def fake_run_motion(cmd, cancel_ev):
+        step_turns.append(cmd)
+        return {"status": "ok"}
+
+    def fake_send_motor(cmd):
+        motor_cmds.append(cmd)
+        if cmd.get("action") == "get_sensors":
+            # Close enough on the second detection frame to arrive via sonar
+            dist = 30.0 if fake_det.calls >= 3 else 150.0
+            return {"status": "ok", "left_cm": dist, "right_cm": dist}
+        return {"status": "ok"}
+
+    monkeypatch.setattr(camera_hub, "hub_available", lambda timeout=0.4: True)
+    monkeypatch.setattr(
+        camera_hub,
+        "hub_capture_lores_rgb",
+        lambda timeout=1.5, cancel_event=None: (b"\x00" * (320 * 240 * 3), {"width": 320, "height": 240}),
+    )
+    monkeypatch.setattr(fast_vision, "check_resource_budget", lambda: (True, "ok"))
+    monkeypatch.setattr(system_tools, "_get_fast_detector", lambda settings: fake_det)
+    monkeypatch.setattr(system_tools, "_run_vision_motion", fake_run_motion)
+    monkeypatch.setattr(system_tools, "_send_motor_command", fake_send_motor)
+
+    result = system_tools.vision_come_here(bot)
+    assert result == "I'm here!"
+    # Used discrete 45-degree step-and-peek turn instead of blurry continuous spin
+    assert len(step_turns) == 1
+    assert step_turns[0]["action"] == "turn_right" and step_turns[0]["angle"] == 45
+    assert any(c.get("action") == "drive_twist" and c["linear"] > 0 for c in motor_cmds)
 
 
 def test_fast_vision_search_coco_vs_open_vocab_vlm_escalation(isolated_runtime, monkeypatch, tmp_path):

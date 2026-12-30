@@ -240,8 +240,9 @@ def compute_approach_twist(
     max_linear=0.55,
     max_angular=0.65,
     stop_distance_cm=35.0,
-    stop_box_height=0.85,
+    stop_box_height=0.92,
     deadband=0.08,
+    box_stop_max_distance_cm=55.0,
 ):
     """
     Compute continuous (linear, angular, arrived) Twist command for visual servoing.
@@ -255,7 +256,15 @@ def compute_approach_twist(
 
     if min_distance_cm is not None and min_distance_cm > 0 and min_distance_cm <= stop_distance_cm:
         return 0.0, 0.0, True
-    if detection.height >= stop_box_height:
+    # On a low-mounted camera, a standing person ~70-80 cm away already fills >85%
+    # of frame height; gate box-height arrival when sonar reports clearly farther.
+    max_box_dist = max(float(stop_distance_cm) + 20.0, float(box_stop_max_distance_cm))
+    sonar_allows_box_stop = (
+        min_distance_cm is None
+        or min_distance_cm <= 0
+        or min_distance_cm <= max_box_dist
+    )
+    if detection.height >= stop_box_height and sonar_allows_box_stop:
         return 0.0, 0.0, True
 
     # Normalized horizontal error in [-1.0 (far left), +1.0 (far right)]

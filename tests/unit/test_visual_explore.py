@@ -470,3 +470,39 @@ def test_emergency_stop_and_power_prep_stop_explore_worker_immediately(
         assert bot._explore_worker_proc is None
         assert events == ["motor_stop", "worker_terminate"], f"{label} must stop motors before worker wait"
         assert robot_ipc.read_motion_state(motion_file).get("explore") is False
+
+
+def test_frame_motion_mad_and_k1_post_stop_lockout(chatbot_module, isolated_runtime, monkeypatch, tmp_path):
+    # Static frames -> MAD 0.0; changed frames -> high MAD
+    frame_a = bytes([100, 120, 140]) * (64 * 48)
+    frame_b = bytes([100, 120, 140]) * (64 * 48)
+    frame_c = bytes([180, 190, 200]) * (64 * 48)
+    mad0, thumb0 = depth_clearance.compute_frame_motion_mad(None, frame_a, 64, 48)
+    assert mad0 is None and thumb0 is not None
+    mad1, thumb1 = depth_clearance.compute_frame_motion_mad(thumb0, frame_b, 64, 48)
+    assert mad1 == 0.0
+    mad2, _ = depth_clearance.compute_frame_motion_mad(thumb1, frame_c, 64, 48)
+    assert mad2 > 50.0
+    assert depth_clearance.compute_frame_motion_mad(None, b"", 64, 48) == (None, None)
+
+    # K1 START_RECORDING while moving triggers async_speak emergency stop + lockout
+    bot = _make_chatbot_for_manager(chatbot_module, monkeypatch, tmp_path)
+    calls = []
+    started = []
+    monkeypatch.setattr(bot, "is_motion_active", lambda: len(calls) == 0)
+    monkeypatch.setattr(
+        bot,
+        "_emergency_stop",
+        lambda reason="", async_speak=False: calls.append((reason, async_speak)),
+    )
+    monkeypatch.setattr(bot, "start_recording", lambda: started.append(True))
+
+    assert bot.handle_command("START_RECORDING") == "STOPPED"
+    assert calls == [("K1 while moving", True)]
+    # Immediate follow-up START_RECORDING bounce within lockout must be ignored
+    assert bot.handle_command("START_RECORDING") == "STOPPED"
+    assert started == []
+    # After lockout expires, K1 starts recording normally
+    bot._k1_stop_lockout_until = 0.0
+    bot.handle_command("START_RECORDING")
+    assert started == [True]

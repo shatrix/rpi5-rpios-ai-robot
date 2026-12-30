@@ -129,6 +129,8 @@ def test_config_ini_required_sections_and_keys():
             "deadband",
             "max_steer_delta",
             "hint_ttl_s",
+            "stall_mad_threshold",
+            "stall_seconds",
         },
     }
     for section, keys in required.items():
@@ -965,6 +967,7 @@ def test_phase_a3_config_install_and_rollback_migration(tmp_path):
     cfg.read(REPO_ROOT / "config" / "ai-chatbot.ini")
     assert cfg.getboolean("vision_nav", "fast_tracker_enabled") is True
     assert cfg.get("vision_nav", "model_path") == "/usr/share/yolo-models/yolo11n_320.onnx"
+    assert cfg.getfloat("vision_nav", "stop_box_height") == 0.92
     assert cfg.getboolean("world_state", "enabled") is True
     assert cfg.getint("world_state", "max_entries") == 20
     assert cfg.getint("world_state", "ttl_seconds") == 600
@@ -1018,6 +1021,22 @@ def test_phase_a3_config_install_and_rollback_migration(tmp_path):
     assert after.getboolean("vision_nav", "fast_tracker_enabled") is False
     assert after.getboolean("world_state", "enabled") is False
 
+    # Verify stop_box_height migrates old defaults (0.78 and 0.85) -> 0.92 while preserving custom values
+    for old_val, expected_val in (("0.78", "0.92"), ("0.85", "0.92"), ("0.88", "0.88")):
+        after.set("vision_nav", "stop_box_height", old_val)
+        with target.open("w", encoding="utf-8") as f:
+            after.write(f)
+        subprocess.run(
+            ["python3", "-", str(REPO_ROOT / "config" / "ai-chatbot.ini"), str(target)],
+            input=m.group(1),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        check_cfg = configparser.ConfigParser()
+        check_cfg.read(target)
+        assert check_cfg.get("vision_nav", "stop_box_height") == expected_val
+
 
 def test_phase_a3b_visual_explore_install_migration_and_model_contract(tmp_path):
     cfg = configparser.ConfigParser()
@@ -1030,6 +1049,8 @@ def test_phase_a3b_visual_explore_install_migration_and_model_contract(tmp_path)
     assert cfg.getint("visual_explore", "input_height") == 126
     assert cfg.getint("visual_explore", "num_threads") == 3
     assert cfg.getfloat("visual_explore", "hint_ttl_s") == 0.6
+    assert cfg.getfloat("visual_explore", "stall_mad_threshold") == 3.2
+    assert cfg.getfloat("visual_explore", "stall_seconds") == 2.5
 
     step08 = (REPO_ROOT / "scripts" / "08-install-services.sh").read_text(encoding="utf-8")
     assert "python/depth_clearance.py" in step08

@@ -49,6 +49,8 @@ last_press_time = {}
 k1_is_recording = False
 k1_recording_start_time = None  # Monotonic timestamp when K1 recording started
 K1_RECORDING_TIMEOUT = 15  # Seconds - force stop if stuck
+K1_STOP_COOLDOWN = 1.5  # Seconds - ignore K1 press bounce right after emergency stop
+k1_stop_lockout_until = 0.0
 k1_lock = threading.Lock()
 k8_shutdown_lock = threading.Lock()
 k8_shutdown_started = False
@@ -154,7 +156,7 @@ def send_motor_stop():
 
 def _handle_button_press_impl(button_name, event_type):
     """Implementation of button press handling (runs in thread)"""
-    global k1_is_recording, k1_recording_start_time, k8_shutdown_started
+    global k1_is_recording, k1_recording_start_time, k1_stop_lockout_until, k8_shutdown_started
 
     try:
         # ----------------------------------------------
@@ -163,6 +165,9 @@ def _handle_button_press_impl(button_name, event_type):
         if button_name == "K1":
             with k1_lock:
                 if event_type == EdgeEvent.Type.FALLING_EDGE:  # Press
+                    if not k1_is_recording and time.monotonic() < k1_stop_lockout_until:
+                        display_print("[K1] Ignoring press during post-stop cooldown")
+                        return
                     # Check for stuck recording (timeout recovery)
                     if k1_is_recording and k1_recording_start_time is not None:
                         elapsed = time.monotonic() - k1_recording_start_time
@@ -181,6 +186,7 @@ def _handle_button_press_impl(button_name, event_type):
                             display_print("[K1] Emergency stop triggered while moving")
                             k1_is_recording = False
                             k1_recording_start_time = None
+                            k1_stop_lockout_until = time.monotonic() + K1_STOP_COOLDOWN
                         elif reply == "OK":
                             k1_is_recording = True
                             k1_recording_start_time = time.monotonic()

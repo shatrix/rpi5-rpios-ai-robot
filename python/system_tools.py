@@ -1107,7 +1107,7 @@ def _get_fast_vision_settings(chatbot):
         "max_angular": 0.65,
         "kp_angular": 0.75,
         "stop_distance_cm": 35.0,
-        "stop_box_height": 0.85,
+        "stop_box_height": 0.92,
     }
     if cfg is None or not hasattr(cfg, "getboolean"):
         return defaults
@@ -1120,7 +1120,7 @@ def _get_fast_vision_settings(chatbot):
         defaults["max_angular"] = max(0.2, min(0.9, cfg.getfloat("vision_nav", "max_angular", fallback=0.65)))
         defaults["kp_angular"] = max(0.2, min(1.5, cfg.getfloat("vision_nav", "kp_angular", fallback=0.75)))
         defaults["stop_distance_cm"] = max(20.0, min(80.0, cfg.getfloat("vision_nav", "stop_distance_cm", fallback=35.0)))
-        defaults["stop_box_height"] = max(0.4, min(0.95, cfg.getfloat("vision_nav", "stop_box_height", fallback=0.85)))
+        defaults["stop_box_height"] = max(0.4, min(0.98, cfg.getfloat("vision_nav", "stop_box_height", fallback=0.92)))
     except Exception:
         pass
     return defaults
@@ -1461,13 +1461,24 @@ def _fast_vision_come_here(chatbot, cancel_ev, settings, ws_cfg, detector):
 
     frame_period = 1.0 / settings["target_fps"]
     max_duration_s = 25.0
-    max_lost_s = 7.0
     flicker_grace_s = 0.6
-    search_angular = min(0.45, settings["max_angular"])
+    max_search_steps = 8
+    search_turn_angle = 45
+    search_turn_speed = 100
+    search_settle_s = 0.20
+    frames_per_peek = 3
 
     t_start = time.monotonic()
     last_seen_ts = None
     last_seen_side = "right"
+    if ws_cfg["enabled"] and world_state is not None:
+        ws_now = world_state.load_world_state()
+        for entry in reversed(ws_now.get("entries", [])):
+            if entry.get("label") == "person" and entry.get("side") in ("left", "right"):
+                last_seen_side = entry["side"]
+                break
+    search_steps = 0
+    peeks_remaining = 2  # Check initial heading sharply before first turn
     last_dist_ts = 0.0
     last_ws_write = 0.0
     min_dist_cm = None
@@ -1533,6 +1544,8 @@ def _fast_vision_come_here(chatbot, cancel_ev, settings, ws_cfg, detector):
 
             if person is not None:
                 last_seen_ts = loop_t0
+                search_steps = 0
+                peeks_remaining = frames_per_peek
                 if person.side in ("left", "right"):
                     last_seen_side = person.side
 
@@ -1578,29 +1591,40 @@ def _fast_vision_come_here(chatbot, cancel_ev, settings, ws_cfg, detector):
                     return "I cannot move right now because the motor controller is unavailable."
             else:
                 lost_for = (loop_t0 - last_seen_ts) if last_seen_ts is not None else (loop_t0 - t_start)
-                if lost_for >= max_lost_s:
-                    chatbot.log(f"Fast come-here: person not found after {lost_for:.1f}s")
-                    return "I couldn't find you. Please call me again when you're in view."
                 if cancel_ev.is_set():
                     return "Coming to you cancelled."
                 if last_seen_ts is not None and lost_for < flicker_grace_s:
                     _send_motor_command({"action": "drive_twist", "linear": 0.0, "angular": 0.0, "ttl": 0.3})
+                elif peeks_remaining > 1:
+                    # Finish sharp settled peeks at the current heading before stepping
+                    peeks_remaining -= 1
                 else:
-                    # Positive angular turns left (CCW); negative turns right (CW)
-                    turn_dir = search_angular if last_seen_side == "left" else -search_angular
-                    res = _send_motor_command({
-                        "action": "drive_twist",
-                        "linear": 0.0,
-                        "angular": turn_dir,
-                        "ttl": 0.45,
-                    })
-                    if not isinstance(res, dict) or res.get("status") != "ok":
-                        if _is_obstacle_blocked_response(res):
-                            motor_blocked = True
-                            chatbot.log(f"Fast come-here search blocked by obstacle: {res}", "WARN")
-                            return "I stopped because an obstacle is in the way."
-                        chatbot.log(f"Motor error during fast come-here search: {res}", "ERROR")
+                    search_steps += 1
+                    if search_steps >= max_search_steps:
+                        chatbot.log(
+                            f"Fast come-here: person not found after {search_steps} step-and-peek positions "
+                            f"({lost_for:.1f}s)"
+                        )
+                        return "I couldn't find you. Please call me again when you're in view."
+                    # Zero-blur 45-degree step-and-peek search (replaces blurry continuous spin)
+                    turn_action = "turn_left" if last_seen_side == "left" else "turn_right"
+                    turn_result = _run_vision_motion(
+                        {"action": turn_action, "speed": search_turn_speed, "angle": search_turn_angle},
+                        cancel_ev,
+                    )
+                    if turn_result["status"] == "cancelled":
+                        return "Coming to you cancelled."
+                    if turn_result["status"] == "blocked":
+                        motor_blocked = True
+                        chatbot.log(f"Fast come-here search blocked by obstacle: {turn_result}", "WARN")
+                        return "I stopped because an obstacle is in the way."
+                    if turn_result["status"] in ("error", "timeout"):
+                        chatbot.log(f"Motor error during fast come-here search: {turn_result}", "ERROR")
                         return "I cannot move right now because the motor controller is unavailable."
+                    if cancel_ev.wait(search_settle_s):
+                        return "Coming to you cancelled."
+                    peeks_remaining = frames_per_peek
+                    continue
 
             remaining = frame_period - (time.monotonic() - loop_t0)
             if remaining > 0.005 and cancel_ev.wait(remaining):

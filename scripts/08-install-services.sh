@@ -187,11 +187,12 @@ if (
 ):
     target_cfg.set("stop_control", "stop_phrases", NEW_STOP_PHRASES)
     added.append("stop_control.stop_phrases")
-# Tune Phase A3 come-here arrival height from initial 0.78 to 0.85 (avoids early stop at ~1 m)
-NEW_STOP_BOX_H = default_cfg.get("vision_nav", "stop_box_height", fallback="0.85")
+# Tune Phase A3 come-here arrival height from previous defaults (0.78/0.85) to 0.92
+# (avoids early stop at ~60-75 cm on low-mounted camera); preserve custom user values.
+NEW_STOP_BOX_H = default_cfg.get("vision_nav", "stop_box_height", fallback="0.92")
 if (
     target_cfg.has_option("vision_nav", "stop_box_height")
-    and target_cfg.get("vision_nav", "stop_box_height").strip() == "0.78"
+    and target_cfg.get("vision_nav", "stop_box_height").strip() in ("0.78", "0.85")
 ):
     target_cfg.set("vision_nav", "stop_box_height", NEW_STOP_BOX_H)
     added.append("vision_nav.stop_box_height")

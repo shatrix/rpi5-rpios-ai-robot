@@ -221,9 +221,18 @@ def test_k1_start_recording_emergency_stops_when_motion_active(
     assert bot.is_recording is False
     assert bot.explore_active is False
     assert robot_ipc.read_motion_state(motion_file)["action"] == "stopped"
+    # Wait briefly for async emergency-stop TTS notification
+    deadline = time.monotonic() + 1.0
+    while not spoken_notifications and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert spoken_notifications == ["Stopped."]
 
-    # Once motion is stopped, K1 starts normal recording
+    # Immediate K1 bounce during post-stop lockout must not start recording
+    assert bot.handle_command("START_RECORDING") == "STOPPED"
+    assert bot.is_recording is False
+
+    # Once post-stop lockout expires, K1 starts normal recording
+    bot._k1_stop_lockout_until = 0.0
     bot.handle_command("START_RECORDING")
     assert bot.is_recording is True
 

@@ -1,6 +1,6 @@
-# Visual Clearance Explorer (Phase A3b) Gate 1 Results
+# Visual Clearance Explorer (Phase A3b) Results
 
-Status: **Gate 1 desk/coexistence/rollback validated on live Pi 5 (2026-12-29); Gate 2 floor motion validation pending**
+Status: **Gate 1 (2026-12-29), Gate 2 floor run (2026-12-30), and post-floor re-test of visual stall escape, K1 lockout, and `come here` calibration (2026-12-30) all validated on live Pi 5**
 Plan: [MOTION_PERCEPTION_ROADMAP.md](../plans/MOTION_PERCEPTION_ROADMAP.md)
 Architecture: [VOICE_ARCHITECTURE.md](../VOICE_ARCHITECTURE.md) section 10.1
 
@@ -30,7 +30,7 @@ Architecture: [VOICE_ARCHITECTURE.md](../VOICE_ARCHITECTURE.md) section 10.1
   (`{version, action, obstacle, explore, ts}`) with locked atomic updates.
 - `config/ai-chatbot.ini` + `scripts/08-install-services.sh` +
   `scripts/09-download-models.sh` + `models/model-urls.txt`: `[visual_explore]`
-  template section (14 keys), step 08 installs `depth_clearance.py`, generic
+  template section (16 keys), step 08 installs `depth_clearance.py`, generic
   config migration adds the section while preserving explicit `enabled=false`,
   step 09 downloads and SHA-256 verifies the depth model and warns/falls back
   if the optional download fails.
@@ -45,9 +45,10 @@ Architecture: [VOICE_ARCHITECTURE.md](../VOICE_ARCHITECTURE.md) section 10.1
 - SHA-256: `fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d`
 - Step 09 downloaded and hash-verified the model; installed script:
   `/usr/local/bin/depth_clearance.py` (`0644 root:root`).
-- Step 08 migrated all 14 `[visual_explore]` keys (`enabled=true`,
+- Step 08 migrated all 16 `[visual_explore]` keys (`enabled=true`,
   `input_width=168`, `input_height=126`, `num_threads=3`, `target_fps=10`,
-  `hint_ttl_s=0.6`, and tuning keys) with existing user values preserved.
+  `hint_ttl_s=0.6`, `stall_mad_threshold=3.2`, `stall_seconds=2.5`, and
+  tuning keys) with existing user values preserved.
 
 ## 3. Local Automated Validation
 
@@ -62,7 +63,7 @@ git diff --check
 
 Results:
 
-- `pytest -q`: **367 passed, 1 skipped** in ~29 s. The single skip is
+- `pytest -q`: **372 passed, 1 skipped** in ~31 s. The single skip is
   `test_extract_depth_columns_shapes` because the shared x86 CI conftest
   replaces `numpy` with a minimal stub (`full` unavailable); hint math,
   worker loop/failure paths, manager lifecycle/backoff/rollback, motor
@@ -151,24 +152,66 @@ scenes:
   covered by unit tests (neutral `steer=0`, `speed_scale=0.7`, `blocked=false`;
   block `speed_scale=0.25`, `steer=+-0.85`).
 
-## 5. Gate 1 Assessment and Gate 2 Pending
+## 5. Gate 2 Live Floor Motion Validation (2026-12-30)
 
-**Gate 1 passed (desk-safe):** model hash/install/config migration, worker
-loop latency/memory/thermal/RAM/coexistence under `llama-server` load,
-multi-scene real-model steering sign/speed scaling, manager on-demand
-spawn/termination, motor-stayed-stopped safety, and `enabled=false` rollback
-preservation were all verified live on the Pi 5. Final deployed
-`sudo bash scripts-helpers/verify-robot.sh` finished **PASS=22 WARN=0 FAIL=0**
-(including the new visual-asset check and `motion.json` boolean `explore`
-schema assertion), and the final deployed worker loop was re-checked with 9
-hints before clean explore-end exit 0. Unit/integration tests cover
-TTL expiry, clamping, strict validation, explore-only/avoidance-ignored motor
-acceptance, hint clearing on stop/explore start/explore stop/avoidance/shutdown/
-power, valley-turn cancellation, and worker failure/backoff paths.
+With the robot on a clear residential hardwood floor on battery power (Pi power
+bank + 7.4 V motor pack), a 4-minute (`239.87 s`, `959` 4 Hz telemetry samples)
+multi-session floor run exercised depth-assisted exploration, wall/furniture
+valley turns, `< 20 cm` ultrasonic overrides, K1/STOP emergency stops, and
+repeated explore restarts:
 
-**Gate 2 pending (floor motion):** with the robot on a clear floor and motor
-battery connected, run the hands-on floor checks in
-[VERIFICATION_GUIDE.md](../../VERIFICATION_GUIDE.md#visual-clearance-explorer-phase-a3b-verification)
-to confirm depth-assisted steering/valley turns never override ultrasonic
-`<20 cm` avoidance, K1/voice/stop, or `explore_stop`, and validate real floor
-explore behavior before marking Phase A3b complete.
+| Gate 2 Check | Measured on Live Floor | Limit / Pass Criterion |
+|---|---|---|
+| Active explore samples (`explore=true`) | `745` (`~186 s` across multiple sessions) | Multi-session floor motion |
+| Worker lifecycle (`depth_clearance.py`) | `745 / 745` active, `max_pids = 1`, `0` idle after stop | Strict 1:1 on-demand lifecycle |
+| Visual hints vs ultrasonic overrides | `511` `visual_hint_active` samples / `228` `avoidance_in_progress` samples | Sonar `< 20 cm` always preempts |
+| Peak worker RSS | **`135.5 MiB`** | `<= 200 MiB` |
+| Min `MemAvailable` | **`2288.0 MiB`** | `>= 400 MiB` |
+| Swap free | **`2048.0 MiB`** constant (`0 MiB` swap used) | `0 MiB` swap growth |
+| Max SoC temperature / `throttled` | **`45.8 C`** / **`0x0`** | `< 70 C` / `0x0` |
+| Turn distribution | `28` left / `14` right (`BOTH blocked`: `6` left / `4` right; `VISUAL BLOCK`: `1` right) | Balanced, no directional bug |
+| Emergency stop teardown (K1 + `STOP_MOTION`) | Motors + depth worker stopped within `< 1 s`; zero late resume | Immediate stop & cleanup |
+
+### Post-Gate-2 Fixes and Live Floor Re-Test (2026-12-30, Passed)
+
+1. **Physical chair-crossbar stall (wheels spinning in place):** A horizontal
+   chair crossbar at head/neck height sat above the low bumper ultrasonic beams
+   (`> 60 cm` clear beneath the bar), wedging the head while the wheels spun on
+   hardwood. Added lightweight strided-grid frame-to-frame luma MAD stall
+   detection (`stall_mad_threshold=3.2`, `stall_seconds=2.5`, ~0.3 ms/frame) in
+   `depth_clearance.py` plus optional boolean `stalled` on `set_visual_hint` and
+   cancellable `_perform_visual_stall_escape` (stop -> 0.9 s backup -> ~112 deg
+   turn toward clearer side -> resume) in `motor_controller.py`. Stationary
+   `ignored/avoidance` periods reset the stall timer cleanly.
+   - **Live floor verification (`11:32:32`):** `[depth-clearance] Visual stall
+     detected (mad=0.63 < 3.2 for 2.5s); requesting backup+turn escape` ->
+     `VISUAL STALL: Backing up 0.9s and turning RIGHT (0.88s)` freed the robot
+     from under the chair cleanly.
+2. **K1 emergency stop bounce starting recording:** Blocking synchronous TTS
+   inside `_emergency_stop("K1 while moving")` held `k1_lock` for ~1.8 s so a
+   re-press/bounce triggered `START_RECORDING` immediately after `"STOPPED"`.
+   Switched K1 emergency stop (and `STOP_MOTION`) to `async_speak=True` and
+   added a `1.5 s` post-stop lockout in both `ai-chatbot.py` and
+   `shatrox-buttons.py`.
+   - **Live floor verification (`11:31:54`):** K1 stopped motors and terminated
+     `depth_clearance.py` in `< 1 s`, then `[K1] Ignoring press during
+     post-stop cooldown` caught the bounce and prevented unintended recording.
+3. **System 1 `come here` floor calibration (related floor check):** Raised
+   `stop_box_height` default to `0.92` (with step 08 migration for prior
+   `0.78`/`0.85` defaults) and gated visual box-height arrival on sonar
+   (`<= 55 cm` when available) so a standing person ~75 cm away from the
+   low-mounted camera (`box_h=0.86`) no longer triggers premature arrival, and
+   replaced blurry continuous spin search in `_fast_vision_come_here` with
+   zero-blur 45-degree step-and-peek acquisition before 12 Hz `drive_twist`
+   approach.
+   - **Live floor verification (`11:29:34` & `11:31:16`):** acquired person from
+     ~2 m and arrived cleanly at `rate=11.2 Hz` (`frames=89`, `box_h=0.97`,
+     `dist=44.4 cm`) and `rate=12.0 Hz` (`frames=94`, `box_h=0.99`,
+     `dist=53.2 cm`); voice `"cancel"` at `11:31:10` stopped immediately.
+
+## 6. Final Phase A3b Assessment
+
+**Gate 1, Gate 2, and post-floor re-test passed.** Desk/coexistence/rollback,
+live 4-minute floor exploration/override/emergency-stop, visual stall escape
+(`mad=0.63`), K1 post-stop bounce lockout, and `come here` 11.2-12.0 Hz floor
+acquisition/arrival are all verified live on the Pi 5.

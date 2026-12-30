@@ -85,6 +85,7 @@ def test_k1_emergency_stop_response_does_not_start_recording(buttons_module, mon
         "send_ai_command",
         lambda cmd: (sent.append(cmd) or "STOPPED"),
     )
+    buttons_module.k1_stop_lockout_until = 0.0
     fall = buttons_module.EdgeEvent.Type.FALLING_EDGE
     rise = buttons_module.EdgeEvent.Type.RISING_EDGE
 
@@ -97,6 +98,19 @@ def test_k1_emergency_stop_response_does_not_start_recording(buttons_module, mon
     buttons_module._handle_button_press_impl("K1", rise)
     assert sent == ["START_RECORDING"]
     assert buttons_module.k1_is_recording is False
+
+    # Rapid bounce / re-press during post-stop cooldown must not trigger recording
+    buttons_module._handle_button_press_impl("K1", fall)
+    assert sent == ["START_RECORDING"]
+    assert buttons_module.k1_is_recording is False
+
+    # Once cooldown expires, normal K1 recording works again
+    buttons_module.k1_stop_lockout_until = 0.0
+    monkeypatch.setattr(buttons_module, "send_ai_command", lambda cmd: (sent.append(cmd) or "OK"))
+    buttons_module._handle_button_press_impl("K1", fall)
+    assert sent == ["START_RECORDING", "START_RECORDING"]
+    assert buttons_module.k1_is_recording is True
+    buttons_module._handle_button_press_impl("K1", rise)
 
 
 def test_k2_k4_k8_states_and_chatbot_arbitration(buttons_module, isolated_runtime, monkeypatch):

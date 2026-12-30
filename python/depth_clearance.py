@@ -47,6 +47,9 @@ DEFAULT_STEER_GAIN = 0.75
 DEFAULT_DEADBAND = 0.12
 DEFAULT_MAX_STEER_DELTA = 0.28
 DEFAULT_HINT_TTL_S = 0.6
+DEFAULT_STALL_MAD_THRESHOLD = 3.2
+DEFAULT_STALL_SECONDS = 2.5
+DEFAULT_STALL_COOLDOWN_S = 4.0
 MIN_FLOOR_REF = 0.05
 MAX_CONSECUTIVE_CAPTURE_FAILURES = 10
 MAX_CONSECUTIVE_INFERENCE_FAILURES = 5
@@ -94,6 +97,8 @@ def load_visual_explore_config(config_path=DEFAULT_CONFIG_PATH):
         "deadband": DEFAULT_DEADBAND,
         "max_steer_delta": DEFAULT_MAX_STEER_DELTA,
         "hint_ttl_s": DEFAULT_HINT_TTL_S,
+        "stall_mad_threshold": DEFAULT_STALL_MAD_THRESHOLD,
+        "stall_seconds": DEFAULT_STALL_SECONDS,
     }
     if not config_path or not os.path.exists(config_path):
         return defaults
@@ -148,7 +153,52 @@ def load_visual_explore_config(config_path=DEFAULT_CONFIG_PATH):
     defaults["hint_ttl_s"] = _bounded_float(
         _cfg_get(cfg, cfg.get, "hint_ttl_s", DEFAULT_HINT_TTL_S), 0.2, 1.0, DEFAULT_HINT_TTL_S
     )
+    defaults["stall_mad_threshold"] = _bounded_float(
+        _cfg_get(cfg, cfg.get, "stall_mad_threshold", DEFAULT_STALL_MAD_THRESHOLD),
+        0.5,
+        15.0,
+        DEFAULT_STALL_MAD_THRESHOLD,
+    )
+    defaults["stall_seconds"] = _bounded_float(
+        _cfg_get(cfg, cfg.get, "stall_seconds", DEFAULT_STALL_SECONDS),
+        1.0,
+        10.0,
+        DEFAULT_STALL_SECONDS,
+    )
     return defaults
+
+
+def compute_frame_motion_mad(prev_thumb, rgb_bytes, width, height, stride=8):
+    """
+    Compute lightweight frame-to-frame luma MAD (0..255) on a strided grid.
+
+    Used during explore_mode to detect physical wheel-spinning stalls (e.g.
+    head wedged against a chair crossbar above the ultrasonic beams) with
+    zero extra dependencies and sub-millisecond CPU cost.
+    """
+    w = int(width or 0)
+    h = int(height or 0)
+    step = max(1, int(stride))
+    expected = w * h * 3
+    if w <= 0 or h <= 0 or not rgb_bytes or len(rgb_bytes) < expected:
+        return None, None
+    mv = memoryview(rgb_bytes)
+    row_stride = w * 3
+    samples = bytearray()
+    for y in range(0, h, step):
+        row_off = y * row_stride
+        for x in range(0, w, step):
+            idx = row_off + x * 3
+            # Fast integer luma approximation: (R + 2G + B) / 4
+            samples.append((mv[idx] + (mv[idx + 1] << 1) + mv[idx + 2]) >> 2)
+    thumb = bytes(samples)
+    if prev_thumb is None or len(prev_thumb) != len(thumb) or not thumb:
+        return None, thumb
+    total = 0
+    for a, b in zip(prev_thumb, thumb):
+        diff = a - b
+        total += diff if diff >= 0 else -diff
+    return total / float(len(thumb)), thumb
 
 
 def compute_clearance_hint(
@@ -360,7 +410,14 @@ class DepthClearanceEstimator:
         return extract_depth_columns(out)
 
 
-def send_visual_hint(steer, speed_scale, blocked, ttl=DEFAULT_HINT_TTL_S, socket_path=None):
+def send_visual_hint(
+    steer,
+    speed_scale,
+    blocked,
+    ttl=DEFAULT_HINT_TTL_S,
+    socket_path=None,
+    stalled=False,
+):
     """Send one TTL-guarded set_visual_hint JSON command to motor_controller."""
     sock_path = socket_path or robot_ipc.MOTOR_SOCKET
     if not os.path.exists(sock_path):
@@ -370,6 +427,7 @@ def send_visual_hint(steer, speed_scale, blocked, ttl=DEFAULT_HINT_TTL_S, socket
         "steer": float(steer),
         "speed_scale": float(speed_scale),
         "blocked": bool(blocked),
+        "stalled": bool(stalled),
         "ttl": float(ttl),
     }).encode("utf-8")
     try:
@@ -452,7 +510,10 @@ def run_worker(config_path=DEFAULT_CONFIG_PATH, oneshot=False, motion_file=None,
     frame_period = 1.0 / cfg["target_fps"]
     prev_smooth = None
     prev_steer = 0.0
+    prev_thumb = None
     block_streak = 0
+    stall_since = None
+    stall_cooldown_until = 0.0
     last_budget_check = time.monotonic()
     frames = 0
     capture_failures = 0
@@ -516,12 +577,34 @@ def run_worker(config_path=DEFAULT_CONFIG_PATH, oneshot=False, motion_file=None,
         prev_steer = hint["steer"]
         frames += 1
 
+        frame_mad, prev_thumb = compute_frame_motion_mad(
+            prev_thumb, rgb, meta["width"], meta["height"]
+        )
+        stalled = False
+        if hint["blocked"] or hint["degenerate"] or t0 < stall_cooldown_until:
+            stall_since = None
+        elif frame_mad is not None and frame_mad < cfg["stall_mad_threshold"]:
+            if stall_since is None:
+                stall_since = t0
+            elif (t0 - stall_since) >= cfg["stall_seconds"]:
+                stalled = True
+                stall_since = None
+                stall_cooldown_until = t0 + DEFAULT_STALL_COOLDOWN_S
+                _log(
+                    f"Visual stall detected (mad={frame_mad:.2f} < {cfg['stall_mad_threshold']:.1f} "
+                    f"for {cfg['stall_seconds']:.1f}s); requesting backup+turn escape",
+                    "WARN",
+                )
+        else:
+            stall_since = None
+
         res = send_visual_hint(
             steer=hint["steer"],
-            speed_scale=hint["speed_scale"],
+            speed_scale=0.25 if stalled else hint["speed_scale"],
             blocked=hint["blocked"],
             ttl=cfg["hint_ttl_s"],
             socket_path=motor_socket,
+            stalled=stalled,
         )
         if (
             isinstance(res, dict)
@@ -530,11 +613,20 @@ def run_worker(config_path=DEFAULT_CONFIG_PATH, oneshot=False, motion_file=None,
         ):
             _log(f"Motor controller no longer exploring after {frames} frames; exiting")
             return 0
-        if hint["blocked"]:
-            # Reset streak after emitting a confirmed block turn so fresh frames re-evaluate
+        if (
+            isinstance(res, dict)
+            and res.get("status") == "ignored"
+            and res.get("reason") == "avoidance"
+        ):
+            # Do not count stationary ultrasonic/valley/stall avoidance pauses as stalls
+            stall_since = None
+            prev_thumb = None
+        if hint["blocked"] or stalled:
+            # Reset streak/reference after emitting an escape turn so fresh frames re-evaluate
             block_streak = 0
             prev_smooth = None
             prev_steer = 0.0
+            prev_thumb = None
 
         remaining = frame_period - (time.monotonic() - t0)
         if remaining > 0.005 and stop_ev.wait(remaining):
