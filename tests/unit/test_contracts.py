@@ -891,6 +891,7 @@ def test_docs_are_organized_and_markdown_links_resolve():
         "PRODUCTION_DFM_PLAN.md",
         "PULSE_SYSTEM_DIAGNOSTICS_PLAN.md",
         "REPEAT_COMMAND_PLAN.md",
+        "RUST_MIGRATION_EVALUATION.md",
         "VISION_NAVIGATION_PLAN.md",
         "VOICE_ROADMAP.md",
     }

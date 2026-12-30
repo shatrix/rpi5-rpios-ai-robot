@@ -57,6 +57,9 @@ above and the evidence is under `results/`.
   6-station factory EOL plan
 - [Arm Upgrade Plan](plans/ARM_UPGRADE_PLAN.md) - planned, not implemented arm
   extension
+- [Rust Migration Evaluation](plans/RUST_MIGRATION_EVALUATION.md) - live Pi 5
+  RSS/CPU baseline, component-by-component Rust trade-offs, verified Pi 5 crate
+  guardrails, and targeted hybrid path (evaluation only, parked)
 
 ## Results and validation records
 
