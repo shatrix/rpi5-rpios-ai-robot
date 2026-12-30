@@ -1,158 +1,180 @@
 # Power Supply and Battery Telemetry Options (Decision Pending)
 
-Status: **research and wiring plan captured for later decision (2026-12-29); no hardware or runtime code changed yet**
+Status: **deep-verified against official schematics, live Pi 5 PMIC measurements, OpenSCAD chassis geometry, and EU pricing (2026-12-30); no hardware or runtime code changed yet**
 Related docs: [Hardware Connections](../HARDWARE_CONNECTIONS.md), [Motion, Obstacle Avoidance, and World-Awareness Roadmap](MOTION_PERCEPTION_ROADMAP.md), [Voice Architecture](../VOICE_ARCHITECTURE.md)
 
-## 1. Current Observed Setup
+## 1. Current Observed Setup & Schematic Proof
 
-- Pi 5 is powered by a **20 W wall USB-C supply** into the Pi 5 USB-C port.
-- The original **7.4 V motor battery pack is disconnected** from the Waveshare Motor Driver HAT.
-- All functions (Pi, LLM inference, camera/image processing) work, and the motors also still turn under wall power alone.
-- For untethered use, an **Anker Nano power bank** currently powers only the Pi 5, while a separate 7.2-7.4 V pack (7.2 V NiMH or 2S LiPo per `HARDWARE_CONNECTIONS.md`) powered the Motor HAT separately because the power bank was not enough.
+- Pi 5 is powered by a **20 W wall USB-C supply** on the desk (`EXT5V_V = 5.27-5.29 V`, `usb_max_current_enable = 0`, `throttled = 0x0`).
+- For untethered floor use, an **Anker Nano power bank** (`37.5 x 80 x 25.5 mm` pocket) powers the Pi 5 and a separate **7.4 V battery pack** (`51 x 86 x 15 mm` pocket) powers the Waveshare Motor Driver HAT.
+- Motors are **4x yellow 3-6 V TT DC gearmotors** (wired 2-parallel per `TB6612FNG` channel).
 
-### Why motors still work with the 7.4 V pack disconnected
+### Why motors still spin when the 7.4 V pack is disconnected (verified from `Motor_Driver_HAT_Schematic.pdf`)
 
-The Waveshare Motor Driver HAT schematic has `VIN_USER` feeding the onboard MP1584 buck regulator, whose 5 V output connects to the Pi 5 V header rail. With the Pi powered from USB-C and no battery on `VIN_USER`, the Pi's 5 V rail can back-feed through the HAT's regulator path and put roughly 4.5 V on `VIN_USER`. The TB6612FNG can operate down to ~2.5-4.5 V (with lower current capability below 4.5 V), so the motors turn, but this is **not** the intended motor supply path:
+On the official Waveshare Motor Driver HAT schematic:
+- `VIN1` -> switch `S1` -> `VIN_USER` feeds **both** `TB6612FNG` (`VM1/VM2/VM3`) **and** `U1` (`MP1584` non-synchronous 5 V buck, `R2 = 210K / R4 = 40.2K` -> **`4.98 V`** output).
+- `U1` pin 1 (`SW`) connects through inductor `AVcc.Ind1 (15 uH)` directly to the HAT `5V` net, which is hard-tied to **Raspberry Pi 40-pin GPIO Pins 2 and 4 (`5V`)** and to `U2` (`RT9193-33` 3.3 V LDO).
+- **Important schematic fact:** Pi Pins 1 and 17 (`P_3V3`) are **unconnected** on the Motor HAT. Both `PCA9685` (`VDD`) and `TB6612FNG` (`VCC`/`STBY`) get their `3V3` logic rail **exclusively from `U2 (RT9193-33)`**, whose input is the HAT `5V` net.
+- With no battery on `VIN_USER`, Pi's `5.29 V` rail back-feeds backward through `AVcc.Ind1` and `MP1584`'s high-side NMOS body diode (`SW` -> `VIN`) to put ~`4.4-4.5 V` on `VIN_USER`. That turns the TT motors slowly while pulling motor spikes straight through the Pi 5 USB-C / 5 V rail.
 
-- Motor current is drawn through the Pi's 5 V rail and USB-C path.
-- Motor voltage/torque is lower than with the original 7.4 V pack.
-- Motor startup/stall current can disturb the Pi 5 V rail.
+## 2. Measured Live Power Budget & Chassis Fit
 
-For a proper single-battery build, keep the Pi 5 USB-C rail and the Motor HAT VIN rail separate, fed from the same battery pack.
+### Live Pi 5 PMIC measurements (`vcgencmd pmic_read_adc`, 2026-12-30)
 
-## 2. Requirements and Load Assumptions
+- **Pi 5 PMIC internal rails (idle `wake_listening`):** **`2.64 W`** (`VDD_CORE = 1.04 A`)
+- **Pi 5 PMIC internal rails (`llama-server` generation):** **`5.08 W` avg / `6.96 W` peak** (`VDD_CORE = 5.54 A`)
+- Adding PMIC loss + external peripherals (`3.5"` SPI display backlight ~0.7 W, IMX708 camera ~0.7 W active, Active Cooler ~0.5-1.0 W, upcoming USB conference speakerphone ~1.5-2.5 W peak audio):
+  - **Robot idle / voice standby:** **`~4.5 - 5.5 W`**
+  - **Active AI + camera + depth ONNX (no motors):** **`~8.5 - 11.0 W`**
+- **4x yellow 3-6 V TT gearmotors:**
+  - Rated `3-6 V` (`7.4 V` works with PWM but increases stall current and brush/gear wear): per motor ~`0.16-0.25 A` light load, `~1.2-1.5 A` stall at `6 V`, `~1.5-2.0 A` stall at `7.4 V`.
+  - **Normal exploring (4 motors @ 50-60% PWM):** `~0.6 - 1.0 A` total (`~4.5 - 7.5 W`).
+  - **Rug turn / hard accel:** `~1.5 - 2.2 A` (`~11 - 16 W`).
+  - **All 4 wheels stalled (e.g., chair crossbar):** up to `4-6 A` (`~30-44 W` brief spike; `TB6612FNG` is rated `1.2 A` cont / `3.2 A` peak per channel, and Phase A3b visual stall escape backs out after 2.5 s).
+- **Real total robot load:** **`~5 W` idle/chat**, **`~15 W` continuous autonomous exploring**, **`~25-35 W` normal peak**, **`~45 W` brief stall spike**.
 
-- Target: Raspberry Pi 5 (4 GB) + Camera Module 3 + 3.5" display + USB audio + Active Cooler + Waveshare Motor Driver HAT with four DC motors.
-- Pi 5 needs a stable **5 V** supply; the recommended **5 V / 5 A** USB-C PD profile (5 V 5 A optional PDO) unlocks the full 1.6 A USB peripheral budget. Without 5 V 5 A PD negotiation, Pi 5 limits USB peripherals to 600 mA and may show a low-power warning.
-- Motor HAT `VIN` is specified for **6-12 V** (original pack ~7.2-7.4 V). A **7.5 V / 5 A** buck from a 3S pack preserves original motor behavior and calibration.
-- Observed wall supply is 20 W and works; design the battery converters with **~30 W continuous and 45-60 W peak headroom** for simultaneous LLM/vision load and motor starts.
-- Preferred portable behavior: one battery source, **USB-C connection to the Pi 5** like wall power, easy in-place charging, and real-time battery data for a screen indicator.
+### Physical fit check (`rpi5_robot_openscad/robot-body-mecha.scad`)
 
-## 3. Single-Source Options Considered
+- Current dual rear slide-in pockets: **`37.5 x 80 x 25.5 mm`** (Anker power bank) + **`51 x 86 x 15 mm`** (7.4 V pack).
+- **No 3S/4S multi-cell UPS board fits inside the existing dual pockets** without modifying the body shell.
+- However, the torso interior cavity is **`~142 mm (W) x 145 mm (D) x 54 mm (H)`** (`torso_height = 60 mm`, `lid_thickness = 4 mm`). Reprinting the body without the old dual-pocket divider (`robot-body-v2.scad`) fits any candidate below (`60 x 93 x ~29 mm` UPS 3S, `56 x 88 x ~32 mm` UPS HAT E, or custom 3S 21700) with generous wiring room.
 
-| Option | How it works | Pi power | Motor power | Battery telemetry | Runtime estimate | Notes |
-|---|---|---|---|---|---|---|
-| **A. Waveshare UPS Module 3S + 3S 18650 pack + 7.5 V/5 A buck** (current preferred candidate) | 3x 18650 in series, charger, protection/balancing, 5 V/5 A USB-C output, raw battery output, INA219 I2C | USB-C 5 V/5 A cable to Pi 5 | 3S pack `BAT` output -> 7.5 V/5 A buck -> HAT VIN | INA219 gives V/I/W; Waveshare demo gives approximate percent | ~39 Wh pack: ~2-3 h at 12-15 W | Best compact onboard single-pack candidate; check motor current vs documented 2 A BAT lead; no PD handshake on 5 V output (use config override or PD-capable converter) |
-| **B. High-capacity USB-C PD power bank + 5 V/5 A converter + motor converter** | E.g. Anker Prime 27,650 mAh 250 W (99.5 Wh) + Geekworm `Pi5-5V5APD`/Yahboom `YB-MPP01` for Pi; second PD/DC branch -> 7.5 V buck for motors | Converter produces true 5 V/5 A PD USB-C | Same bank via second converter | No standard USB-C SoC telemetry; app/display only unless external INA226 added | ~5-7 h at 12-15 W | Sealed bank is convenient but needs two converters/wiring; high-wattage banks often only 5 V/3 A on USB-C (e.g. Anker Prime lists 5 V/3 A) |
-| **C. Waveshare UPS HAT (E) / Geekworm X1200/X1206** | Under-Pi UPS HAT with pogo power, 4x 21700 or 2x 18650, I2C fuel gauge, leaves 40-pin header free | Pogo pins, not USB-C (PD warning unless dongle/EEPROM override) | Still needs separate motor rail/battery | Best built-in telemetry: UPS HAT E I2C `0x2D` (V/I/W/%, remaining mAh/minutes, cell voltages); X1206 MAX17040 `0x36` (V/%) | UPS HAT E ~72 Wh: ~3-5 h Pi-only; X1206 ~74 Wh; X1200 ~22-26 Wh shorter | Best Pi-only UPS/telemetry, but not a true single source for a 6-12 V Motor HAT VIN |
-| **D. LFP portable power station** | Anker SOLIX C300 DC (288 Wh) or EcoFlow River 3 (245 Wh), 12 V car socket + USB-C | 12 V socket -> `Pi5-5V5APD`/`YB-MPP01` -> 5 V/5 A USB-C | 12 V socket -> 7.5 V/5 A buck -> HAT VIN | Station display/app; optional INA226 | 15-20+ h at 12-15 W | Long runtime, LFP safety, UPS on some models; heavy (2.8-3.5 kg) and bulky; not onboard |
-| **E. Custom 3S or 2S pack + BMS + INA226 + buck(s)** | Production-style robot power tree: 3S (11.1 V, two bucks) or **2S 21700** (7.4 V, 5000 mAh ~37 Wh, feeds Motor HAT VIN **directly** with no motor buck + single 5 V/5 A buck for Pi USB-C), 15-20 A BMS, fuse | USB-C 5 V/5 A | Direct 2S (6.0-8.4 V) or 7.5 V/5 A buck from 3S | INA226 on pack (`0x44`, no `0x41` arm conflict) | ~2-3 h on 2S 21700 5000 mAh (~37 Wh) | Eliminates the 2 A `BAT` bottleneck and motor buck on 2S; needs separate charger and more assembly work |
+## 3. Single-Source Options Compared (Verified)
 
-### Key power-bank lesson
+| Option | Battery / Topology | Pi 5 Power | Motor Power (6-7.5 V) | Percentage Telemetry | Charging UX | Real Runtime (Idle / Explore) | Approx. EU Cost | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| **A. Waveshare UPS Module 3S + Hobbywing UBEC 5A** (best compact off-the-shelf) | 3S 18650 (`3500 mAh`, `38.9 Wh`, ~33 Wh usable) | `SY8286` **`5.21 V / 5 A`** USB-C (`usb_max_current_enable=1`, no PD handshake) | `P3 BAT` (9-12.6 V) -> inline 2.5-3 A fuse -> `Hobbywing UBEC 5A` (`6.0 V` or `7.4 V` selectable) -> HAT VIN | Onboard `INA219` fixed **`0x41`** across net battery path (`R2 = 0.1 ohm`); OCV LUT + coulomb counting in Python | Rear `DC5521` jack + included `12.6 V 2 A` CC/CV charger (~2.5-3 h off; pass-through slow charge while on) | **~5.5-6.5 h** idle / **~2.0-2.3 h** explore | **~EUR 60-65** (incl. 3 cells) | **Best ready-made single-pack option** if motor branch is fused at `2.5-3 A` and HAT 5 V is isolated |
+| **B. Custom 3S 21700 + 15-20 A BMS + `YB-MPP01` + `Hobbywing UBEC 5A` + `INA226`** (best high-current / longest runtime) | 3S 21700 (`5000 mAh`, `55.5 Wh`, ~47 Wh usable) | `YB-MPP01` / `Pi5-5V5APD` -> **true `5 V / 5 A` USB-C PD handshake** (zero Pi warnings) | 3S BMS -> `Hobbywing UBEC 5A` (`6.0 V` or `7.4 V`) -> HAT VIN (no 2 A/3.2 A bottleneck) | External `INA226` (`0x44`, `0.01 ohm` shunt, zero `0x41` conflict) + OCV/coulomb counting (or `BQ34Z100-R2`) | Rear `DC5521` jack + `12.6 V 2-3 A` CC/CV charger (simultaneous charge/run with BMS power path) | **~8-9 h** idle / **~3.0-3.3 h** explore | **~EUR 80-95** (incl. 3 cells) | **Best engineering build** if you want zero `0.1 ohm` shunt bottleneck, true PD 5 V/5 A, and +43% runtime |
+| **C. Custom 2S 21700 direct-drive** | 2S 21700 (`5000 mAh`, `37 Wh`, ~31 Wh usable) | Needs low-dropout 5 V/5 A buck (`Pololu D24V50F5`, works down to `6.0 V`; **do NOT use `YB-MPP01`** which drops to 3 A below `7.0 V`) | Direct 2S (`6.0-8.4 V`) -> HAT VIN (no motor buck) | External `INA226` (`0x44`) | `8.4 V 2 A` DC5521 charger | **~5-6 h** idle / **~1.9-2.1 h** explore | **~EUR 75-90** | Saves motor buck, but `Pololu D24V50F5` (~EUR 35-40) costs more than `YB-MPP01` + `Hobbywing UBEC` and loses PD handshake |
+| **D. Waveshare UPS HAT (E) (`WS-27966`, EUR 39.90)** | **4S** 21700 (`72 Wh`), `IP2368` + smart fuel gauge (`0x2D`) | Pogo `5 V / 6 A` (no PD handshake on pogo) | **No fused raw 4S motor terminal** (only 5 V pogo, 5 V USB-A, and bidirectional USB-C shared with charging) | **Best built-in telemetry:** I2C `0x2D` gives true SoC %, remaining mAh/minutes, 4 individual cell voltages | **Best charging UX:** single **40 W USB-C PD 3.0** port | **~4-5 h** explore (if motors could tap 4S) | ~EUR 70-80 (excl. motor hack) | **Pi-only without hacking PCB** to tap internal 4S rails; do not run motors off 5 V pogo/USB-A |
+| **E. Geekworm X1200 / X1202 / X1206** | **1S parallel** (`3.7 V` 1S2P / 1S4P boosted to `5.1 V`) | Pogo `5.1 V / 5-6 A` | **Not usable for 6-7.5 V motors** (pack is 3.7 V parallel only) | `MAX17040` `0x36` (voltage/%) | USB-C / DC barrel | Pi-only | ~EUR 45-70 | Ruled out as single robot source (1S pack only) |
+| **F. USB-C PD power bank (`IP2368` / Anker Prime) + dual converters** | Sealed bank (e.g. 99.5 Wh) | Needs `Pi5-5V5APD`/`YB-MPP01` (Anker Prime USB-C is only `5 V / 3 A` on 5 V PDO) | Second PD trigger + buck | **No I2C battery % telemetry** | USB-C (cheap `IP2368` DIY modules glitch/reboot Pi on plug/unplug) | ~5-6 h | ~EUR 120-160 | Fails % telemetry goal (and cheap `IP2368` DIY boards lack glitch-free UPS switchover) |
 
-Do not assume a high-wattage USB-C PD bank supplies 5 V at 5 A. USB-C PD power is selected by profile; Raspberry Pi 5 only requests 5 V PDOs and ignores higher-voltage PDOs. For example, the official Anker Prime 27,650 mAh 250 W table lists USB-C output as `5V/3A`, `9V/3A`, `12V/3A`, `15V/3A`, `20V/5A`, `28V/5A` - the 5 V rail is 3 A, not 5 A. Converters such as Pichondria 5 V/5 A, Geekworm `Pi5-5V5APD`, or Yahboom `YB-MPP01` negotiate 9-20 V from a bank/DC source and produce a true 5 V/5 A USB-C output with Pi 5 PD handshake.
+## 4. Deep Schematic Audit of Candidate A (`Waveshare UPS Module 3S`, `Ups01.pdf`)
 
-## 4. Candidate A: Waveshare UPS Module 3S BOM
+Verified directly from Waveshare's official `Ups01.pdf` schematic (300 DPI inspection):
 
-Exact shopping list for the preferred compact candidate (not purchased/implemented yet):
+1. **What is genuinely strong on `UPS Module 3S`:**
+   - **Real 3S protection + balancing:** `S-8254AA` + quad `AO4407A` P-MOSFETs (`U1/U2/U5/U6`) with `R21 || R22 = 0.005 ohm` (~`20 A` BMS OCP), plus three real **`HY2213-BB3A`** cell-balancing ICs with `62 ohm` bleed resistors (`~68 mA` balancing per cell) and reverse-polarity warning LEDs.
+   - **Strong 5 V Pi rail:** `SY8286` synchronous buck with `R24 = 76.8K 1% / R28 = 10K 1%` -> **`5.21 V` / `5 A`** output (good cable-drop headroom for Pi 5).
+   - **True net battery current sensing:** `INA219` sits across `R2` directly between `EB+` and `BAT+` (`IN+` on `EB+`, `IN-` on `BAT+`), so it measures **net battery charge (`+I`) and discharge (`-I`)**, including both Pi and motor loads!
+   - **Level-shifted I2C header:** Onboard `NDC7002N` level shifters with `J1` defaulted to `3.3 V`, plus `RT9193-33` LDO.
+   - **EU price:** **EUR 22.90** in stock at BerryBase DE (plus ~EUR 18 for 3x Samsung 35E / Molicel M35A flat-top `< 67 mm` cells).
 
-| Item | Qty | Why / notes |
-|---|---:|---|
-| **Waveshare UPS Module 3S** with included **12.6 V 2 A DC5521 charger** | 1 | Select the kit with charger and the correct wall plug (EU/US/UK). Product includes module, charger, XH2.54-to-USB-C cable (~20 cm), XH2.54 switch cable (~15 cm), XH2.54-to-DC5521 female cable (~15 cm), XH2.54 dual connector cable (~15 cm), acrylic protection panels, screws. Board: 60 x 93 mm, four M3 mounting holes. |
-| **18650 Li-ion cells**, 3000-3500 mAh, flat-top, unprotected, length **< 67 mm**, matched same model/age/capacity | 3 | Example reputable cells: Samsung 35E, LG MJ1, Panasonic NCR18650B, Molicel M35A. Do not use protected/button-top cells (too long) and do not mix brands/ages. ~3500 mAh -> ~39 Wh nominal. |
-| **Pololu D36V50F7** (7.5 V, 5 A, input 8.3-50 V), or **Pololu D36V28F7** (7.5 V, 3.7 A, ~$18-22) / verified 5 A synchronous BEC | 1 | Feeds Motor HAT VIN at 7.5 V, close to original 7.4 V pack. D36V28F7 (~3.7 A) or a verified quality 5 A synchronous buck halves BOM cost vs D36V50F7 (~$45) while matching the UPS `BAT` current limit. Avoid low-quality LM2596 "5 A" modules that cannot sustain 5 A/heat. |
-| **XH2.54 2-pin pigtails**, 18-20 AWG | few | UPS `BAT` output -> buck input; buck output -> Motor HAT VIN connector/terminal. Reuse old battery plug if it matches. |
-| **Inline fuse holder + fuse** | 1 | Fuse near battery/motor branch; size to measured current and wire/connector rating. Start with 2-3 A if using UPS `BAT` lead; higher only with a separate high-current BMS path. |
-| **DC5521 panel-mount female socket** (5.5 x 2.1 mm) + XH2.54 pigtail or panel extension | 1 | Mount at rear of robot; wire to UPS charge input so included 12.6 V 2 A charger plugs in externally. No cell removal. |
-| **3 female-female DuPont jumper wires** | 3 | I2C SDA, SCL, GND from UPS module to Pi/HAT I2C header. Inbuilt INA219; no extra fuel-gauge board needed. |
-| **18 AWG red/black wire, heat-shrink, 2-pin connector** | as needed | 7.5 V motor rail wiring. Optional 470 uF 16 V low-ESR capacitor across 7.5 V rail near HAT VIN if wires are long. |
-| **Multimeter** | 1 | Verify 7.5 V buck output, cell polarity, continuity/fuse before connecting HAT. |
+2. **Four critical schematic caveats NOT in earlier drafts (must be respected!):**
+   - **Caveat 1 — `R2 = 0.1 ohm` (2512, 1 W) shunt bottleneck:** `R2` sits in series with the entire battery (`BAT+ <-> EB+`), feeding **both** `SY8286` (Pi 5) and `P3 OUTPUT` (motors).
+     - `INA219` max shunt voltage is `320 mV`, so current readings **saturate at `3.20 A`**.
+     - `R2` hits its `1.0 W` thermal rating at **`3.16 A`** (`P = I^2 * R`).
+     - Under normal exploring (`~15 W` = `1.4-1.6 A` at `10.5-11.5 V`), `R2` dissipates only `0.25 W` (totally safe). Under a hard 4-wheel stall + LLM (`~45 W` = `4.5 A`), `R2` would see `2.0 W` and `P3` (JST XH2.54, Waveshare rated `2 A`, JST max `3 A`) would be overloaded.
+     - **Mitigation:** Put an inline **`2.5 A` (or `3 A`) fuse** on `P3 -> UBEC`, and optionally set the UBEC to **`6.0 V`** (rated TT voltage, cuts stall current ~25%) or keep `7.4 V` with Phase A3b visual stall escape active.
+   - **Caveat 2 — No onboard CC/CV charger IC:** `P1 INPUT` connects to `EB+` straight through a `16 V 3 A` PTC polyfuse (`R4`) and reverse-blocking P-MOSFET (`M1`). Charging current/voltage regulation lives **100% inside the external `12.6 V 2 A` charger brick**.
+     - **Never plug a generic 12 V power supply** into the charge jack; use only a proper `12.6 V 2 A` CC/CV 3S lithium charger.
+     - While the robot is **OFF**, all `2 A` charges 3500 mAh cells in ~`2.5-3 h`. While the robot is **ON** (`~10-15 W` load = `0.9-1.3 A`), remaining `0.7-1.1 A` trickle-charges smoothly with zero Pi reboot.
+   - **Caveat 3 — `INA219` address is hardwired to `0x41`:** On `Ups01.pdf`, `A0 = 3V3` and `A1 = GND` with **no solder jumpers**. No conflict today (Motor HAT PCA9685 is `0x40`); set any future Arm PCA9685 to `0x42` (via its address pads).
+   - **Caveat 4 — `INA219` is NOT a chemical fuel gauge:** Waveshare's linear `(V - 9.0) / 3.6` formula jumps wildly under motor load sag. Fix this cleanly in software (since `R2` gives both `V` and signed `I`): apply **IR-compensated OCV** (`V_ocv = V_bus + I_discharge * R_pack`) into a 3S piecewise Li-ion LUT + EMA smoothing + optional coulomb counting anchored at `12.6 V` full charge.
 
-Approximate total: ~EUR/USD 100-130 with the Pololu regulator; less with a verified quality alternative buck.
+## 5. Exact Motor HAT 5 V Isolation Procedure (Verified from `Motor_Driver_HAT_Schematic.pdf`)
 
-### Wiring
+Do **NOT** leave the Motor HAT's `MP1584` (`4.98 V`) tied to Pi GPIO Pins 2 & 4 while powering the Pi from `UPS Module 3S` USB-C (`5.21 V`):
+- When USB-C voltage droops under Pi peak load, `MP1584` wakes up and injects motor-rail noise into the Pi 5 V header.
+- When `VIN_USER` droops during motor stall, Pi's `5.21 V` back-feeds into `VIN_USER` through `MP1584`'s body diode.
+- When the Pi is shut down / USB-C unplugged with Motor HAT switch `S1` ON, `MP1584` powers the Pi back on via GPIO Pins 2 & 4.
+
+Because `PCA9685` and `TB6612FNG` logic `3V3` come **only from `U2 (RT9193-33)` fed by the HAT's `5V` net** (Pi Pins 1/17 `P_3V3` are unconnected on the HAT), there are exactly two clean isolation methods:
+
+1. **Method 1 — Best (1 SMD part removed, 100% reversible):**
+   - Desolder inductor **`AVcc.Ind1` (`15 uH`)** on the Motor HAT (and optionally `R1 100K` so `MP1584` stays disabled).
+   - Result: `MP1584` is completely severed from the `5V` net. Pi's clean `5 V` rail supplies `U2 (RT9193-33)` (~5 mA) so `PCA9685` (`0x40`) stays alive on I2C even when motor switch `S1` is OFF; `VIN_USER` powers **only** `TB6612FNG VM`; **zero back-feed AND zero dual-5V conflict**.
+2. **Method 2 — Zero soldering:**
+   - Isolate GPIO **Pins 2 and 4** between Pi and Motor HAT (remove/insulate Pins 2 & 4 on a stacking header).
+   - Result: `MP1584` (`4.98 V`) powers only the HAT's own `RT9193-33` (`3V3`); Pi `5 V` is completely isolated.
+   - Trade-off: whenever motor switch `S1` is OFF, `PCA9685` (`0x40`) loses logic power and `i2cdetect` / `motor_controller` cannot talk to it.
+
+## 6. Corrected BOM & Direct EU Buy Links for Candidate A (~EUR 68 excl. shipping)
+
+*(Replaces the earlier ~EUR 100-130 BOM that used the overpriced `Pololu D36V50F7` at EUR 59.85 / `D36V28F7` at EUR 44.21 in Germany. All links verified `200 OK` and `InStock` on 2026-12-30.)*
+
+| Item | Qty | Verified Price | Direct DE/EU Buy Link | Notes |
+|---|---:|---:|---|---|
+| **Waveshare UPS Module 3S** (`WS-25603`) | 1 | **EUR 22.90** | [BerryBase DE](https://www.berrybase.de/waveshare-ups-module-3s-li-ion-3x18650-i2c-ueberwachung-usv-funktion-5v-5a) | `60 x 93 x 29 mm`. BerryBase kit already includes acrylic covers, screws, `XH2.54->USB-C` (20 cm), `XH2.54->Self-Lock Power Button` (15 cm), `XH2.54->DC5521` female cable (15 cm), and `XH2.54` double cable (15 cm). Does **not** list the wall charger in Lieferumfang. |
+| **DC5521 Panel-Mount Female Jack** (`5.5x2.1 mm`) | 1 | **EUR 1.15** | [BerryBase DE](https://www.berrybase.de/dc-einbaubuchse-fuer-hohlstecker-5-5x2-1mm-loetanschluss) | Flush rear-panel charge port (`P1 INPUT`). Order in the same BerryBase cart. |
+| **18650 Li-ion cells** (`3500 mAh`, flat-top, unprotected, `< 67 mm`, matched set) | 3 | **EUR 17.70** (3x 5.90) | [Samsung INR18650-35E (Akkuteile DE)](https://www.akkuteile.de/samsung-inr18650-35e-3-6v-3-7v-3500mah-pluspol-flach_100631) or [Molicel INR18650-M35A 10A (EUR 7.90 ea.)](https://www.akkuteile.de/molicel-inr18650-m35a-3500mah-10a-lithium-ionen-akku-3-6v-3-7v_100833) | `38.9 Wh` nominal (`~33 Wh` usable). Do **not** buy button-top or protected cells (`>= 68 mm` will not fit holder). |
+| **12.6 V 2 A 3S Li-ion CC/CV Charger** (`DC5521`, EU plug) | 1 | **EUR 10.90** | [Fuyuang 12.6V 2A 3S Charger (Akkuteile DE)](https://www.akkuteile.de/en/fuyuang-10-8v-11-1v-12-6v-li-ion-charger-3s-dc-plug-5-5mm-2-1mm/a-400615) | Required because `UPS Module 3S` has no onboard CC/CV charger IC and BerryBase Lieferumfang omits the brick. Never use a generic 12 V PSU. Order with the cells at Akkuteile. |
+| **Hobbywing UBEC 5A V2-Air** (`HW30607000`, 2S-8S -> `5.0 / 6.0 / 7.4 V`, `5 A` cont / `15 A` burst) | 1 | **EUR 12.89** | [MHM-Modellbau DE](https://www.mhm-modellbau.de/part-HW30607000.php) (alt: [Modellbau Berlinski](https://www.modellbau-berlinski.de/rc-elektronik-und-akkus/schalter-und-spannungsversorgung/bec-5a-v2-air-ubec-regler-fuer-2-8s), [Speedshop24](https://speedshop24.de/hobbywing-hw-30607000-bec-5a-v2-air-ubec-regler-fur-2-8s-en)) | `50 x 17 x 10 mm`, 21 g. Set jumper to `7.4 V` (matches current turn calibration) or `6.0 V` (gentler on 3-6 V TT motors and cuts stall current). |
+| **Inline 5x20 mm Fuse Holder (`6.3 A`) + Slow-Blow (`traege`) Fuses (`2.5 A` & `3.15 A`)** | 1 + 2 | **~EUR 2.50** | [ESKA Inline Holder (Reichelt DE)](https://www.reichelt.de/de/de/shop/produkt/sicherungshalter_in-line_5x20_6_3x32mm-376905), [ESKA 2.5 A T](https://www.reichelt.de/de/de/shop/produkt/feinsicherung_5x20mm_traege_t_2_5a-278669), [Littelfuse 3.15 A T](https://www.reichelt.de/de/de/shop/produkt/feinsicherung_5x20mm_traege_3_15_a-241981) | Mandatory on `P3 BAT -> UBEC` input to protect `XH2.54` and `R2 (0.1 ohm, 1 W)`. Start with `2.5 A` slow-blow; step up to `3.15 A` only if rug turns trip `2.5 A`. |
+| **3x female-female DuPont wires + 18 AWG wire + heat-shrink** | 1 set | on hand | Already on workbench | `EXT_SDA`, `EXT_SCL`, `GND` from UPS 4x2 header (`J1 = 3V3`) to Pi/HAT I2C1 (do **not** connect UPS `5V`/`3V3` header pins). |
+
+### Mechanical Torso Layout (Candidate A, `robot-body-v2`)
+
+Exact-scale 3-view layout derived from `robot-body-mecha.scad` (`150 x 151 mm` base -> `190 x 155 mm` top rim, `60 mm` torso height, `~142 x 143 x 54 mm` inner cavity):
+
+![Candidate A Mechanical Torso Layout](images/power-option-a-layout.png)
+
+- **Single-bay floor:** Removes the old Anker (`37.5 x 80 x 25.5 mm`) and `7.4 V` (`51 x 86 x 15 mm`) rear pockets. `Waveshare UPS Module 3S` (`93 x 60 x 29 mm`) bolts onto `4x M3` standoffs (3 mm tall) with **`+22 mm` overhead cable headroom** under the torso lid.
+- **Left bay:** `Hobbywing UBEC 5A V2-Air` (`50 x 17 x 10 mm`) sits flat beside the UPS with the inline `5x20 mm` fuse holder directly between `P3` and the UBEC input.
+- **Rear panel:** Flush `DC5521` charge jack (`Dia 8 mm`, left), kit self-lock power button (`Dia 12 mm`, right), optional `2.5 mm` `BOOT` pinhole (center), and upper rear convection vents.
+- **Neck pass-through (`100 x 20 mm`):** Only 3 harnesses rise into Head V2 (`P2` USB-C `5.21 V / 5 A`, `UBEC` `6.0/7.4 V` 18 AWG, and 3-wire `I2C`).
+
+### Electrical Wiring & Motor HAT Isolation (Candidate A)
+
+![Candidate A Wiring and Motor HAT Isolation](images/power-option-a-wiring.png)
 
 ```text
-3x 18650 in series (9.0-12.6 V)
+3x 18650 (9.0-12.6 V, matched flat-top < 67 mm)
         |
-   Waveshare UPS Module 3S
+   Waveshare UPS Module 3S (60 x 93 mm, I2C INA219 @ 0x41)
         |
-        +-- 5V/5A USB-C output (included XH2.54-to-USB-C cable) ----> Pi 5 USB-C power port
+        +-- P2 5V/5A (5.21 V SY8286 via XH2.54-to-USB-C) ----> Pi 5 USB-C port
+        |                                                       (config.txt: usb_max_current_enable=1)
+        +-- P3 BAT (9-12.6 V XH2.54) -> [2.5-3.15 A Fuse] -> Hobbywing UBEC 5A (6.0 or 7.4 V) -> Motor HAT VIN+/VIN-
+        |                                                       (Motor HAT AVcc.Ind1 15uH removed -> zero 5V conflict)
+        +-- 4x2 Header: EXT_SDA / EXT_SCL / GND (J1=3V3) ----> Pi GPIO2 / GPIO3 / GND (shared I2C1 bus)
         |
-        +-- BAT 12.6V XH2.54 output ----> Pololu D36V50F7 (7.5V 5A) ----> Motor HAT VIN+ / VIN-
-        |
-        +-- I2C header: SDA / SCL / GND ----> Pi GPIO2 (pin 3) / GPIO3 (pin 5) / GND (pin 6 or 9)
-        |
-        +-- Charge input (XH2.54 -> DC5521 female) ----> DC5521 panel jack <---- 12.6V 2A charger
+        +-- P1 INPUT (XH2.54 -> DC5521 rear panel jack)  <---- 12.6 V 2 A CC/CV 3S Li-ion charger
+        +-- P4 SWITCH (XH2.54 -> rear self-lock power button)
 ```
 
-1. Insert 3 matched cells; check reverse-polarity warning LEDs; press the module's **BOOT** button if there is initially no output.
-2. Set buck to 7.5 V and verify with a multimeter **before** connecting the Motor HAT.
-3. Connect buck output to Motor HAT VIN+ / VIN- (same terminals the old 7.4 V pack used). Keep HAT power switch ON; leave old 7.4 V pack disconnected/removed.
-4. Connect UPS 5 V USB-C output to Pi 5 USB-C power port. Use USB-C only for Pi power; do **not** connect UPS 5 V header pin to Pi GPIO 5 V.
-5. Connect UPS `SDA`/`SCL`/`GND` to Pi GPIO2/GPIO3/GND (or the Motor HAT's reserved 5-pin I2C header, SDA/SCL/GND only). Do not connect UPS 5V/3V3 header pins to Pi. Leave I2C level jumper at 3.3 V default.
-6. Connect charge input to rear DC5521 panel socket; plug in included 12.6 V 2 A charger to recharge in place.
-7. After wiring, measure with wheels raised before floor use.
+### Step-by-Step Assembly & Bench Test Order (Candidate A)
 
-### Pi 5 USB current / PD handshake
+1. **Modify Motor HAT (`AVcc.Ind1` removed):** Desolder inductor `AVcc.Ind1` (marked `150`, `15 uH`) + optionally `R1 (100K)`. Verify with a multimeter: `U1 MP1584` pin 1 to Pi Pin 2 (`5V`) is **open**, and Pi Pin 2 to `U2 RT9193-33` input is **shorted**.
+2. **Build motor branch:** Cut one end of the spare `XH2.54` cable -> wire **positive (+)** through the inline **`2.5 A` slow-blow (`traege`) fuse** -> `Hobbywing UBEC 5A` input (`+`/`-`). Set UBEC output jumper to **`7.4 V`** (matches current turn calibration) or **`6.0 V`** (gentler on 3-6 V TT motors and cuts stall current ~25%).
+3. **Bench-check UPS before connecting Pi:**
+   - Confirm UPS jumper **`J1 = 3.3 V`** (default).
+   - Insert 3 matched flat-top unprotected 18650 cells (`< 67 mm`); verify reverse-polarity LEDs stay **OFF**.
+   - Press `BOOT` once (or briefly plug the `12.6 V 2 A` charger) to wake the `S-8254AA` protection MOSFETs.
+   - Verify with a multimeter: `P2` USB-C = **`~5.21 V`**, UBEC output = **`6.0 V` or `7.4 V`**.
+4. **Wire I2C (3 wires only):** Connect **`EXT_SDA`**, **`EXT_SCL`**, and **`GND`** from UPS 4x2 header to Pi GPIO2 / GPIO3 / GND (via Motor HAT 5-pin I2C header). Leave UPS `5V` and `3V3` header pins **disconnected**.
+5. **Connect power & configure Pi 5:** Plug `P2` USB-C into Pi 5, wire UBEC output to Motor HAT `VIN+`/`VIN-`, add `usb_max_current_enable=1` to `/boot/firmware/config.txt`, and reboot.
+6. **Verify (wheels lifted):**
+   - `i2cdetect -y 1` shows both **`0x40`** (Motor HAT) and **`0x41`** (UPS `INA219`).
+   - `vcgencmd get_throttled` stays `0x0` under `llama-server` load.
+   - Plugging/unplugging the `12.6 V 2 A` charger causes zero Pi reboot and flips `INA219` current between positive (charging) and negative (discharging).
+   - With USB-C unplugged and UBEC powered, toggling Motor HAT `S1` does **not** power on the Pi 5.
 
-The UPS Module 3S 5 V USB-C output is fixed 5 V/5 A but does not provide the Pi 5 5 V/5 A PD handshake. The Pi will work (likely showing a low-power warning/USB 600 mA limit, similar to a non-PD wall supply). To use the full 5 A output and remove the limit, add to `/boot/firmware/config.txt`:
+## 7. Future Software Integration Path (Not Implemented Yet)
 
-```ini
-usb_max_current_enable=1
-```
+- Add a lightweight `power_monitor.py` polling `INA219` (`0x41`) or `INA226` (`0x44`) at 1 Hz:
+  - Computes **IR-compensated OCV + 3S Li-ion piecewise LUT** + EMA smoothing + charge/discharge state (`charging` when `I > +50 mA`) + optional coulomb counting anchored at full charge.
+  - Writes atomic `/run/ai-robot/power.json` (`{version, voltage_v, current_a, power_w, percent, charging, low_battery, ts}`).
+  - Feeds QML top-bar battery badge, Pulse `vitals` ("what is your battery level?"), and Android `/live` telemetry.
+  - Triggers graceful spoken low-battery warning (~15% / `9.9 V` OCV) and safe `POWER_PREP` + `shutdown -h now` (~5% / `9.5 V` OCV) well before the BMS cuts off at `~9.0 V`.
 
-or set `PSU_MAX_CURRENT=5000` via `sudo rpi-eeprom-config --edit`. Only do this because the UPS is genuinely rated 5 V / 5 A. Verify with `vcgencmd get_config usb_max_current_enable` (expect 1) and `vcgencmd get_throttled` (expect `0x0`). Positive note: the current 20 W wall supply works with the robot's low-power USB audio/GPIO display load, so this override is a headroom/warning improvement rather than a hard requirement for basic operation.
+## 8. Decision & Pre-Purchase Checklist
 
-### Motor current caveat
+- [ ] **Pick Candidate A vs Option B:**
+  - **Choose Candidate A (`UPS Module 3S` + `Hobbywing UBEC 5A`, ~EUR 60-65)** for fastest plug-and-play single-pack build (~2-2.3 h exploring, ~6 h idle, 1 board handles balancing/protection/5V-5A/INA219).
+  - **Choose Option B (Custom 3S 21700 + 15 A BMS + `YB-MPP01` + `Hobbywing UBEC 5A` + `INA226`, ~EUR 80-95)** if you want **true 5 V/5 A USB-C PD negotiation**, **3+ h exploring (~8-9 h idle)**, zero `0.1 ohm` 3.2 A shunt cap, and zero `0x41` conflict.
+- [ ] Measure actual 4-motor running & stall current on the floor at `6.0 V` and `7.4 V` with a multimeter before finalizing fuse size (`2.5 A` vs `3 A`) and UBEC voltage jumper (`6.0 V` vs `7.4 V`).
+- [ ] Decide on Motor HAT isolation: **Method 1** (desolder `AVcc.Ind1` 15 uH + `R1` — recommended) vs **Method 2** (isolate Pins 2 & 4 on stacking header).
+- [ ] Reprint `robot-body-v2.scad` (removing the old dual-pocket divider) with mounting bosses for the chosen UPS/pack + rear `DC5521` charge jack + master switch.
+- [ ] Bench-test UBEC output (`6.0 V` or `7.4 V`), cell polarity LEDs, `BOOT` wake, `i2cdetect -y 1` (`0x40` + `0x41`/`0x44`), `usb_max_current_enable=1`, charger plug/unplug seamless switchover, and zero Pi power-on when `S1` is toggled with USB-C unplugged.
 
-Waveshare documents the `BAT` XH2.54 output as **12.6 V / 2 A** (some retailer listings claim up to 5 A; verify your board/connector). Measure actual motor current at 7.5 V with wheels raised/in motion before relying on this lead. If motor peak exceeds ~2 A, do not feed motors through the thin BAT lead: use a separate 3S pack with a higher-current BMS and split the motor branch, or choose a different power distribution design (Option E).
+## 9. Primary Sources Verified
 
-Also note (**dual-5V regulator hazard**): when `VIN_USER` is powered at 7.5 V, the Motor HAT's onboard MP1584 outputs 5 V directly onto the Pi 40-pin header (Pins 2 and 4) with no anti-backfeed ideal diode. Powering the Pi simultaneously from UPS USB-C (SY8286 buck) ties two switching 5 V bucks in parallel: slight output-voltage differences cause cross-conduction/back-feeding and couple motor spikes into the Pi 5 V rail. Before permanent single-pack deployment, check the Waveshare Motor Driver HAT schematic and isolate the HAT's MP1584 5 V output from Pi GPIO Pins 2/4 (confirming first that PCA9685/TB6612FNG logic stays powered from 3.3 V), or do not dual-feed 5 V unintentionally.
-
-### Battery percentage I2C readout
-
-- The UPS Module 3S has an onboard **INA219** at I2C bus 1; typical address is **`0x41`** (verify; Motor HAT PCA9685 is `0x40`). There is no address conflict today, but note `0x41` is reserved for the future arm PCA9685 in `docs/plans/MOTION_PERCEPTION_ROADMAP.md`.
-- Enable I2C (already enabled for the Motor HAT), install `i2c-tools`/`python3-smbus`, and verify with `sudo i2cdetect -y 1` (expect `40` and `41`).
-- Waveshare's `INA219.py` demo reads voltage, current, power, and outputs an approximate battery percentage. The percentage is a linear estimate from pack voltage (~9.0 V = 0%, 12.6 V = 100%), not a true chemical BMS fuel gauge. Good enough for a screen indicator initially; later can improve with smoothing, load compensation, coulomb counting, and low-voltage safe shutdown.
-- Keep I2C wires short and reference-grounded, away from motor power leads; set module I2C level jumper to 3.3 V.
-
-### Easy in-place recharging
-
-- Leave the three cells installed permanently.
-- The board supports **simultaneous charging and output** and automatically switches to battery when external power is removed.
-- Use the included **12.6 V 2 A DC5521 charger** into the module charge input via the included XH2.54-to-DC5521 female cable. Route this to a **DC5521 panel-mount socket** at the rear of the robot for tool-free charging.
-- Charging a 3500 mAh pack at 2 A takes roughly **2.5-3 hours** including CV taper.
-- Use the supplied charger/polarity; do not feed a random 12 V or USB-C charger directly into the charge port. Keep the acrylic covers installed and ventilate the battery bay.
-
-### Capacity and runtime expectations
-
-- 3 x 3500 mAh 18650 = **38.9 Wh nominal**; usable after DC-DC conversion roughly 30-33 Wh.
-- At 12-15 W total robot load: roughly **2-3 hours**; at 18-20 W: roughly **1.5-2 hours**.
-- 3 x 3000 mAh is ~33 Wh, shorter (~1.8-2.5 h at 12-15 W).
-- The stock module fits only 3x 18650; if longer runtime is needed, consider a custom 3S2P pack with a separate high-current BMS/charger, or fall back to Option B/D if a larger sealed battery is acceptable.
-
-## 5. Battery Telemetry / BMS Options (Future Extension)
-
-- **Waveshare UPS Module 3S (onboard INA219, `0x41`):** real-time pack voltage, current, power; approximate percentage via Waveshare demo/voltage curve. Board has overcharge/overdischarge/overcurrent/short/reverse protection and cell balancing, but INA219 is not a full fuel gauge.
-- **Waveshare UPS HAT (E) (I2C `0x2D`):** full register map with battery voltage/current/power, percentage, remaining capacity/time, cell voltages, charging status - best ready-made "BMS-like" display data, but pogo-powers the Pi only and does not replace a 6-12 V motor battery.
-- **Geekworm X1200/X1206 (MAX17040, `0x36`):** voltage + percentage; X1206 4x21700 5 V/6 A pogo output, 9-18 V DC or 5 V/5 A USB-C input; leaves 40-pin header free; Pi-only motor caveat remains.
-- **SunFounder PiPower 5 (I2C `0x5C`):** input/output/battery V/I/%/charge status; 7.4 V 2000 mAh (14.8 Wh) pack, short runtime.
-- **Custom 3S/4S pack + INA226/INA219 (`0x44`/`0x45`, avoid `0x40`):** real-time V/I/W; add coulomb counting/capacity calibration for better SoC. Use **BQ34Z100-R2** (multi-chemistry Li-ion/LiFePO4/NiMH, 2-4+ cells, I2C, config required) or a smart BMS with UART/RS485/I2C (cell voltages, temperatures, SoC/protection) if true BMS data is desired.
-- **Sealed USB-C power bank:** no standard SoC telemetry over USB-C; only its own display/app. External INA226/USB meter can estimate consumed Wh but not true internal SoC.
-- **Repo integration path (not implemented yet):** Roadmap Tier B1 already anticipates INA219/INA226 at I2C `0x44`/`0x45`; `system_diagnostics.py` currently reports motor battery voltage unavailable. A future `battery_monitor.py`/`power_monitor.py` can poll I2C at 1 Hz and write atomic `/run/ai-robot/power.json`, feed a QML battery badge, add Pulse `vitals` fields, and expose battery data in Android `/live`; add low-battery warning and graceful shutdown before the BMS cuts power. Address `0x41` from UPS Module 3S should be accounted for versus the planned future arm PCA9685 `0x41`.
-
-## 6. Open Decision Checklist (Before Buying)
-
-- [ ] Confirm actual four-motor peak/continuous current on a 7.5 V rail versus UPS `BAT` connector/board rating (~2 A documented; some listings say 5 A).
-- [ ] Decide whether approximate INA219 percentage is enough initially or whether true SoC/BMS (BQ34Z100-R2/smart BMS) is required.
-- [ ] Confirm enclosure space for 60 x 93 mm UPS module + 3 cells + acrylic + ~25.4 x 25.4 mm buck + DC5521 panel jack.
-- [ ] Decide whether Pi `usb_max_current_enable=1` config override is acceptable with UPS Module 3S, or prefer a PD-handshake converter (`Pi5-5V5APD`/`YB-MPP01`) for full 5 V/5 A negotiation.
-- [ ] Choose 3000-3500 mAh cells (matched) and verify runtime target (~2-3 h expected with 3500 mAh).
-- [ ] Bench-test buck output (7.5 V), charger polarity, I2C detection (`0x41`), charge/unplug switchover, and motor operation with wheels raised before floor use.
-
-## 7. Sources
-
+- Waveshare Motor Driver HAT schematic (`Motor_Driver_HAT_Schematic.pdf`, verified at 300 DPI): [schematic](https://files.waveshare.com/upload/a/ab/Motor_Driver_HAT_Schematic.pdf)
+- Waveshare UPS Module 3S schematic (`Ups01.pdf`, verified at 300 DPI) & EU retail: [schematic](https://files.waveshare.com/wiki/UPS%20Module%203S/Ups01.pdf), [wiki](https://www.waveshare.com/wiki/UPS_Module_3S)
+- Waveshare UPS HAT (E) (`WS-27966`, 4S 21700, `IP2368`, I2C `0x2D` registers): [wiki](https://www.waveshare.com/wiki/UPS_HAT_(E)), [register manual](https://docs.waveshare.com/UPS-HAT-E-Tutorials-Register)
+- Geekworm X1200 / X1202 / X1206 (1S parallel confirmation): [X1200](https://wiki.geekworm.com/X1200), [X1206](https://wiki.geekworm.com/X1206/en)
+- Yahboom `YB-MPP01` / Geekworm `Pi5-5V5APD` (7-24 V required for 5 V/5 A PD; drops to 3 A at 6 V): [YB-MPP01](https://wiki.geekworm.com/YB-MPP01), [Pi5-5V5APD](https://wiki.geekworm.com/Pi5-5V5APD)
 - Raspberry Pi 5 USB PD white paper: [RP-009856-WP-1](https://pip-assets.raspberrypi.com/categories/685-app-notes-guides-whitepapers/documents/RP-009856-WP-1-USB%20Power%20delivery%20on%20Raspberry%20Pi%205.pdf)
-- Waveshare Motor Driver HAT wiki and schematic: [wiki](https://www.waveshare.com/wiki/Motor_Driver_HAT), [schematic](https://files.waveshare.com/upload/a/ab/Motor_Driver_HAT_Schematic.pdf)
-- Waveshare UPS Module 3S: [product](https://www.waveshare.com/ups-module-3s.htm), [wiki](https://www.waveshare.com/wiki/UPS_Module_3S), [schematic](https://files.waveshare.com/wiki/UPS%20Module%203S/Ups01.pdf)
-- Pololu D36V50F7: [product](https://www.pololu.com/product/4093)
-- Waveshare UPS HAT (E): [product](https://www.waveshare.com/ups-hat-e.htm), [register manual](https://docs.waveshare.com/UPS-HAT-E-Tutorials-Register)
-- Geekworm X1200 / X1206: [X1200](https://wiki.geekworm.com/X1200), [X1206](https://wiki.geekworm.com/X1206/en)
-- Geekworm `Pi5-5V5APD`: [wiki](https://wiki.geekworm.com/Pi5-5V5APD); Yahboom `YB-MPP01`: [wiki](https://wiki.geekworm.com/YB-MPP01)
-- Pichondria USB-PD to 5 V/5 A converter: [product/docs](https://pichondria.com/usb-pd-2-0-3-0-to-5v-5a-converter-for-raspberrypi-5)
-- Anker Prime 27,650 mAh 250 W official output table: [Anker service spec](https://service.anker.com/uk/product-description/a085g00000Gj24LAAR?recordId=a085g00000Gj24LAAR)
-- SunFounder PiPower 5 I2C docs: [docs](https://docs.sunfounder.com/projects/pipower5/en/latest/pipower_hat.html)
-- TI BQ34Z100-R2: [product](https://www.ti.com/product/BQ34Z100-R2)
-- Robot dual-rail references: [Pip robot power design](https://github.com/cperos-xr/pip-robot/blob/main/docs/POWER.md), [seba-robot hardware](https://github.com/shahinfi/seba-robot/blob/main/hardware/README.md), [ROSbot power](https://husarion.com/manuals/rosbot)
-- Portable power stations: [Anker SOLIX C300 DC](https://www.ankersolix.com/products/c300-dc), [EcoFlow RIVER 3](https://ecoflow.com/products/river-3-portable-power-station)
+- Pololu EU pricing (`D36V28F7`, `D36V50F7`, `D24V50F5`) & Hobbywing UBEC 5A V2-Air: [Pololu D36V28F7](https://www.pololu.com/product/3784), [Pololu D36V50F7](https://www.pololu.com/product/4093), [Pololu D24V50F5](https://www.pololu.com/product/2851)
