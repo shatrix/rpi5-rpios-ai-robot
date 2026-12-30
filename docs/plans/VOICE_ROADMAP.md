@@ -321,7 +321,35 @@ Results and measurements are recorded in
 
 ---
 
-## 6. Related Documents
+## 6. Post-Phase-2 English Stack Upgrade Candidates (2026-12-30 Review)
+
+Status: **Evaluated and parked pending Poly Calisto 3200 speakerphone arrival.** External model releases, licenses, and file sizes below were verified against GitHub, Hugging Face, and PyPI on 2026-12-30; all third-party Pi 5/Pi 4 WER, RTF, Elo, and RSS claims are **`not verified`** on our hardware until gated locally.
+
+### Summary Verdict for 4 GB Pi 5
+
+- **Keep as-is:** **Parakeet CTC 110M INT8** ASR (`6.5%` human WER, `90.0%` router, `126 ms` p50, `317 MiB` peak, zero silence hallucination) and **`Qwen3.5-0.8B-UD-Q4_K_XL` + `mmproj`** VLM (`1.43 GiB`, `9.2-10.2 tok/s` measured live; losing VLM breaks `what do you see`, `find` System 2 fallback, and `come here` false-positive guarding).
+- **Highest-value upgrades:** **TTS naturalness & streaming**, **wake-word recall**, **end-of-turn latency**, and **freeing idle VOSK RAM**.
+
+### Candidate Matrix
+
+| Component | Current Bottleneck | Candidate Upgrade (Verified Source / License / Size) | Trade-Offs & Gating Notes |
+|---|---|---|---|
+| **TTS (highest naturalness payoff)** | Archived Piper `2023.11.14-2` (`en_US-ryan-medium`); `tts_stream.py` spawns a fresh `piper` process per sentence (reloads `63 MB` ONNX each time) | 1. **OHF-Voice `piper1-gpl` `v1.9.3`** (`2026-12-28`, `aarch64` wheel `34.8 MB`, split-voice streaming, persistent `libpiper`, audition `lessac-high`/`libritts_r-medium`)<br>2. **`gradium/phonon-31m-en`** (`64.5 MB` q8 GGUF / `55.1 MB` q4k, Apache-2.0, Rust `gradium-ai/xn-ptts` 80 ms streaming)<br>3. Backup: **`VoxRT/LinnetTTS` `linnet-en-35m`** (`linnet-tts 0.4.0`, Apache-2.0, `83 MB` fp16) | Piper `1.9.3` is lowest-risk immediate TTFA win. Phonon 31M is the strongest human-naturalness candidate on 4 GB (`not verified` on our Pi: measure RSS, CPU alongside `llama-server`, cancellation, and safe RMS on speaker/dongle). Keep Piper as one-step fallback. Avoid Kokoro-82M (too slow/heavy on Pi 5 CPU). |
+| **Idle stop-control RAM** | `ai-chatbot.py` loads VOSK unconditionally at boot even when Parakeet is primary (~`140-198 MiB` idle RAM) | Lazy-load VOSK only when motion starts (or replace stop grammar with a tiny streaming KWS) | Free idle RAM win with zero ASR accuracy trade-off; keep `asr.backend = vosk` rollback intact. |
+| **Wake word** | OpenWakeWord `0.6.0` (`hey_jarvis_v0.1.onnx`, 2024); 0 false wakes in 60-min soak but older recall/noise curve | **`livekit/livekit-wakeword` `v2.2.0`** (`2026-12-16`, Apache-2.0, `hey_jarvis.onnx` `7.41 MB`, offline streaming ONNX) | Same wake phrase; drop-in A/B behind config flag with OWW rollback. Wait for Poly Calisto 3200 before tuning thresholds on real room audio. |
+| **VAD & end-of-turn** | Fixed `silence_threshold = 1.5 s` in `config/ai-chatbot.ini` adds dead air after commands and cuts mid-sentence pauses | **Silero VAD `v6.3`** (`2026-11-23`; check `pysilero-vad 3.4.1` bundled model) + optional **`pipecat-ai/smart-turn-v3`** (`smart-turn-v3.2-cpu.onnx`, `8.7 MB`, BSD-2) | Wait for Poly Calisto 3200. Watch `Smart Turn v3.2` ARM64 CPU latency (Whisper-Tiny encoder, `not verified` on Pi 5 -- likely `150-400 ms`); compare against simpler Silero v6.3 + adaptive silence timeout. Avoid LiveKit Turn Detector (license restricts to LiveKit Agents; ~`310-340 MiB`). |
+| **ASR (optional accuracy escalation)** | Parakeet CTC 110M INT8 is already near-optimal for 4 GB | Only if noisy-room WER still hurts after Calisto 3200: trial **`FluidVoice-Labs/fluid-speech-mini-onnx`** or **`fluid-speech-pro-onnx`** (`CC-BY-4.0`, Pro encoder `746 MB` int8) or **`CohereLabs/cohere-transcribe-2.0-nano`** | Costs `+160-700 MiB` RAM and 2-8x slower latency (`not verified` on our Pi); do not adopt unless noisy household WER/router win clearly justifies reduced soak margin. |
+| **LLM / VLM** | `Qwen3.5-0.8B` has weak general knowledge in non-thinking mode (`9.2-10.2 tok/s` measured live) | Text-only alternatives: **`IFM/Jais-3-0.9B`** (Apache-2.0; beat Qwen3.5 `5-2-1` in our English head-to-head at `11.0-11.7 tok/s`, `1.25 GiB`), **`LiquidAI/LFM2.5-1.2B-Instruct`** (non-Apache license), **`openbmb/MiniCPM5-1B`** | All lose VLM vision; do not run two LLMs resident on 4 GB. Keep `Qwen3.5-0.8B + mmproj` as default on 4 GB unless vision is dropped or hardware moves to 8 GB (CM5/Pi 5 8 GB). |
+
+### Recommended Execution Order
+
+1. **Before Poly Calisto 3200 (optional software-only wins):** Lazy-load VOSK during motion only; upgrade Piper to persistent `1.9.3` split-voice streaming; run an isolated `/var/lib/ai-chatbot/` spike of **`gradium/phonon-31m-en`** on the Pi speaker.
+2. **After Poly Calisto 3200 arrives (highest real-world impact):** Complete Phase 2A/2B acoustics & AEC first, then A/B **LiveKit WakeWord 2 (`hey_jarvis.onnx`)** and **Silero v6.3** (+ benchmark **Smart Turn v3.2** latency on Pi 5).
+3. **Mandatory gates for every swap:** 30 human English clips + noisy household clips, WER/router, p50/p95 ASR & acoustic TTFA, blind listening check (for TTS), `MemAvailable >= 300 MiB`, swap growth `<= 50 MiB`, zero throttling, 60-minute soak, and one-step config rollback.
+
+---
+
+## 7. Related Documents
 
 - [VOICE_ARCHITECTURE.md](../VOICE_ARCHITECTURE.md) - current Phase 1 runtime flows
 - [VOICE_PHASE0_BASELINE.md](../results/VOICE_PHASE0_BASELINE.md) - measured baseline and
@@ -330,6 +358,10 @@ Results and measurements are recorded in
   evidence paths
 - [VOICE_PHASE1_GATE_CLOSURE.md](../results/VOICE_PHASE1_GATE_CLOSURE.md) - gate rules and
   closure runbook
+- [VOICE_PHASE2C_RESULTS.md](../results/VOICE_PHASE2C_RESULTS.md) - Phase 2C Parakeet CTC
+  110M INT8 validation and VOSK rollback
+- [ARABIC_EGYPTIAN_FEASIBILITY_SPIKE.md](../results/ARABIC_EGYPTIAN_FEASIBILITY_SPIKE.md) -
+  on-device Pi 5 Egyptian Arabic TTS/LLM/ASR feasibility spike (includes live `Jais-3-0.9B` vs `Qwen3.5-0.8B` English head-to-head)
 - [../tools/phase1-gates/README.md](../../tools/phase1-gates/README.md) - reusable
   regression harnesses
 - [../AGENTS.md](../../AGENTS.md) - locked product decisions and project rules
