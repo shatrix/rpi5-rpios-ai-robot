@@ -98,8 +98,8 @@ Automated unit, contract, and mocked-E2E tests live in `tests/` (configured in `
 ```bash
 # Local automated checks (runs without Pi hardware)
 pytest -v
-python3 -m py_compile python/*.py
-bash -n setup.sh deploy-to-rpi.sh scripts/*.sh scripts/lib/*.sh scripts-helpers/*.sh scripts-helpers/speak scripts-helpers/explore qml/shatrox-display-start qml/shatrox-touch-monitor qml/shatrox-volume-monitor
+python3 -m py_compile python/*.py qml/shatrox-volume-monitor
+bash -n setup.sh deploy-to-rpi.sh scripts/*.sh scripts/lib/*.sh scripts-helpers/*.sh scripts-helpers/speak scripts-helpers/explore qml/shatrox-display-start qml/shatrox-touch-monitor
 
 # On RPi 5 (full live health, hardware bus, IPC, and SLA smoke suite)
 sudo bash scripts-helpers/verify-robot.sh           # Desk-safe (no motor motion)

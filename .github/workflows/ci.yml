@@ -24,17 +24,17 @@ jobs:
           python -m pip install -r requirements-dev.txt
 
       - name: Python compile check
-        run: python -m py_compile python/*.py tools/vision-nav-bench.py scripts-helpers/voice-bench scripts-helpers/record-human-corpus
+        run: python -m py_compile python/*.py tools/vision-nav-bench.py scripts-helpers/voice-bench scripts-helpers/record-human-corpus qml/shatrox-volume-monitor
 
       - name: Ruff lint
-        run: ruff check python/ tests/ tools/vision-nav-bench.py scripts-helpers/voice-bench scripts-helpers/record-human-corpus
+        run: ruff check python/ tests/ tools/vision-nav-bench.py scripts-helpers/voice-bench scripts-helpers/record-human-corpus qml/shatrox-volume-monitor
 
       - name: Shell syntax (bash -n)
         run: |
           bash -n setup.sh deploy-to-rpi.sh \
             scripts/*.sh scripts/lib/*.sh \
             scripts-helpers/*.sh scripts-helpers/speak scripts-helpers/explore \
-            qml/shatrox-display-start qml/shatrox-touch-monitor qml/shatrox-volume-monitor
+            qml/shatrox-display-start qml/shatrox-touch-monitor
 
       - name: ShellCheck (warning severity)
         run: |
@@ -42,7 +42,7 @@ jobs:
             setup.sh deploy-to-rpi.sh \
             scripts/*.sh scripts/lib/*.sh \
             scripts-helpers/*.sh scripts-helpers/speak scripts-helpers/explore \
-            qml/shatrox-display-start qml/shatrox-touch-monitor qml/shatrox-volume-monitor
+            qml/shatrox-display-start qml/shatrox-touch-monitor
 
   tests:
     name: Unit, Contract & Mocked E2E Tests
