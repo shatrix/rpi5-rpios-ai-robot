@@ -33,7 +33,7 @@ On the official Waveshare Motor Driver HAT schematic:
   - **All 4 wheels stalled (e.g., chair crossbar):** up to `4-6 A` (`~30-44 W` brief spike; `TB6612FNG` is rated `1.2 A` cont / `3.2 A` peak per channel, and Phase A3b visual stall escape backs out after 2.5 s).
 - **Real total robot load:** **`~5 W` idle/chat**, **`~15 W` continuous autonomous exploring**, **`~25-35 W` normal peak**, **`~45 W` brief stall spike**.
 
-### Physical fit check (`rpi5_robot_openscad/robot-body-mecha.scad`)
+### Physical fit check (`cad/scad/robot-body-mecha.scad`)
 
 - Current dual rear slide-in pockets: **`37.5 x 80 x 25.5 mm`** (Anker power bank) + **`51 x 86 x 15 mm`** (7.4 V pack).
 - **No 3S/4S multi-cell UPS board fits inside the existing dual pockets** without modifying the body shell.

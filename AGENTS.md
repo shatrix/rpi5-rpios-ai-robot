@@ -1,6 +1,6 @@
 # AGENTS.md - RPi 5 AI Robot (`rpi5-rpios-ai-robot`)
 
-Guide for AI agents working on this repo: automated setup and runtime stack for a Raspberry Pi 5 AI robot on Raspberry Pi OS 64-bit (Debian 13 / Trixie or Bookworm), ported from `meta-shatrox-rpi`. 3D enclosure files live in `shatrix/rpi5_robot_openscad`.
+Guide for AI agents working on this repo: automated setup, runtime stack, Android companion app, brand assets, and 3D-printable enclosure CAD (`cad/`) for a Raspberry Pi 5 AI robot on Raspberry Pi OS 64-bit (Debian 13 / Trixie or Bookworm), ported from `meta-shatrox-rpi`.
 
 ## 1. Repo Shape & Docs To Read
 - **Source of truth is the repo**, not installed copies on the Pi. Edit repo files, deploy, and reinstall via step `08`.
@@ -9,6 +9,7 @@ Guide for AI agents working on this repo: automated setup and runtime stack for 
 - `android/`: Native Android companion app (`dev.shatrox.robot`, Kotlin/Jetpack Compose/Material 3, TLS pinning, QR/manual pairing, live MJPEG view, diagnostics, power controls, light/dark brand themes, Gradle wrapper, JVM and instrumented tests); sideload-only.
 - `qml/`: QtQuick 2.15 robot face (`shatrox-display.qml`, `shatrox-display-start`, `shatrox-touch-monitor`, `shatrox-volume-monitor`); QML boots with the Rox app-icon badge installed to `/usr/share/shatrox/brand/` and shows the Android pairing overlay from `/run/ai-robot/pairing.json`.
 - `brand/`: canonical Shatrox visual identity (`v1.3 - Rox the Rover Kid`): Rox mascot + Shatrox lockups (dark/light/tagline/mono), app icon, brand sheet, SIL OFL fonts, vector sources, builder, and usage rules in `brand/README.md`; generated SVGs are outlined and must not be redrawn/recolored.
+- `cad/`: complete 3D-printable robot enclosure (`cad/README.md`, OpenSCAD sources in `cad/scad/` for torso, bottom interface, Head V1, and draft Head V2 for Poly Calisto 3200; production STLs in `cad/stl/`; Head V2 spec & renders in `cad/docs/`).
 - `services/`: 10 systemd unit files + `ollama-override.conf` installed to `/etc/systemd/system/` (`shatrox-api.service` and `shatrox-camera.service` are additive; Pulse `devices` checks the 8 core robot services).
 - `scripts-helpers/`: `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, `add-wifi.sh`, `voice-bench`, `voice-bench-corpus.json`, `record-human-corpus`, and deprecated `import-ollama-models.sh`.
 - `tools/phase1-gates/`: curated non-runtime Phase 1 gate/soak/acoustic-session/phone-analysis harnesses + README; run on Pi for hardware/mic/model regression, not installed by step 08.

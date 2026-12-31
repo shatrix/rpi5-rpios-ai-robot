@@ -18,7 +18,7 @@ Shatrox turns a Raspberry Pi 5 into a self-contained robot with natural voice in
 
 The repository includes a stateful installer, systemd services, hardware wiring references, automated tests, CI checks, and an on-device verification suite so the robot can be reproduced and maintained reliably.
 
-[Documentation Index](docs/README.md) | [Hardware Connections Guide](docs/HARDWARE_CONNECTIONS.md) | [Verification Guide](VERIFICATION_GUIDE.md) | [3D Printable Parts](https://github.com/shatrix/rpi5_robot_openscad) | [Contributor and Agent Notes](AGENTS.md)
+[Documentation Index](docs/README.md) | [Hardware Connections Guide](docs/HARDWARE_CONNECTIONS.md) | [Verification Guide](VERIFICATION_GUIDE.md) | [3D Printable Parts](cad/README.md) | [Contributor and Agent Notes](AGENTS.md)
 
 ---
 
@@ -970,7 +970,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 </tr>
 </table>
 
-3D printable enclosure files are available in [shatrix/rpi5_robot_openscad](https://github.com/shatrix/rpi5_robot_openscad).
+3D printable enclosure files (OpenSCAD sources, production STLs, and Head V2 draft) are included in [`cad/`](cad/README.md).
 
 ---
 
@@ -988,6 +988,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 | `tools/phase1-gates/` | Curated Phase 1 gate/soak/acoustic regression harnesses; not installed at runtime (see its `README.md`) |
 | `tools/vision-nav-bench.py` | Reproducible nav capture/VLM latency and answer benchmark harness |
 | `brand/` | Visual identity: Rox mascot, Shatrox lockups, app icon, brand sheet, SIL OFL fonts, vector sources, build script, and usage rules |
+| `cad/` | Complete 3D-printable enclosure: OpenSCAD sources (`cad/scad/`), production STLs (`cad/stl/`), print guide (`cad/README.md`), and Head V2 Poly Calisto 3200 draft (`cad/docs/`) |
 | `tests/` | Unit, contract, privacy, and mocked-E2E suites |
 | `docs/` | [Documentation Index](docs/README.md): current reference docs at top level (`HARDWARE_CONNECTIONS.md`, `BOM.md`, `VOICE_ARCHITECTURE.md`, `ANDROID_APP.md`), plans/roadmaps in `plans/`, and baselines/results/validation records in `results/` |
 | `.github/workflows/ci.yml` | Continuous integration |

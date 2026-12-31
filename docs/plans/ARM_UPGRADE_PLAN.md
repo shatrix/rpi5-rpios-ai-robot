@@ -27,7 +27,7 @@ Initial target:
 
 ## 2. Existing Body Arm Mounts (Important Discovery)
 
-Inspected in `~/projects/rpi5_robot_openscad/`:
+Inspected in `cad/scad/`:
 
 - `robot-body-mecha.scad` already has **arm mounts on both sides**
   (`enable_arm_mounts = true`).
@@ -193,7 +193,7 @@ only if stronger feedback/dual-arm needs emerge.
 
 ## 7. New 3D Printed Parts
 
-Add to `~/projects/rpi5_robot_openscad` (do not change main body
+Add to `cad/scad/` (do not change main body
 unless physical mounts are missing):
 
 1. `arm_mount_adapter.scad`
@@ -266,7 +266,7 @@ not put 5-second vision inference in the servo loop.
 - Implement/test arm controller one servo at a time.
 
 ### Phase 2 - Print and mount arm
-- Add arm OpenSCAD files to `rpi5_robot_openscad`.
+- Add arm OpenSCAD files to `cad/scad/` and rendered STLs to `cad/stl/`.
 - Print/assemble mount adapter, links, gripper; test stiffness, wheel/camera
   clearance, balance.
 - Calibrate joint min/max angles and pick/handover/stow poses.

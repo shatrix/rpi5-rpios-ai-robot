@@ -146,7 +146,7 @@ All Tier 1 work runs on the existing RPi 5 (4 GB) hardware with zero physical ch
 
 ## 5. Tier 2: High-ROI Hardware Pack (~EUR 35-55, Zero ROS Rewrite)
 
-These three compact modules solve physical sensing gaps that software alone cannot eliminate and pair cleanly with the `robot-head-v2.scad` redesign in `shatrix/rpi5_robot_openscad`.
+These three compact modules solve physical sensing gaps that software alone cannot eliminate and pair cleanly with the [`cad/scad/robot-head-v2.scad`](../../cad/scad/robot-head-v2.scad) redesign.
 
 ### 5.1 Sensor Selection and Trade-offs
 
@@ -167,7 +167,7 @@ RPi 5 I2C1 (GPIO 2 SDA / GPIO 3 SCL, 3.3 V)
   `-- 0x68  ICM-42688-P IMU (if I2C IMU chosen; else BNO085 UART)  [Tier 2]
 ```
 
-### 5.3 Head V2 Mechanical Coordination (`shatrix/rpi5_robot_openscad`)
+### 5.3 Head V2 Mechanical Coordination (`cad/scad/robot-head-v2.scad`)
 When finalizing `robot-head-v2.scad`:
 - Reserve a small front-chin pocket (below or beside Camera Module 3, clear 65 deg cone, zero overhang lip) for a `VL53L8CX` breakout (`~20 x 20 mm`).
 - Reserve a flat, rigid internal mounting boss on the base/tray near the chassis centerline for an IMU (aligned cleanly with robot X/Y/Z axes, away from speaker magnet and high-current motor leads).

@@ -1,6 +1,6 @@
 # Bill of Materials (BOM) & Cost Breakdown
 
-Complete hardware BOM for the current Shatrox RPi 5 AI Robot build, verified against live hardware probes (`lsblk`, `lspci`, `lsusb`, `hwmon`, `rpicam-hello`), wiring specs, and exact STL mesh volumes from `shatrix/rpi5_robot_openscad`.
+Complete hardware BOM for the current Shatrox RPi 5 AI Robot build, verified against live hardware probes (`lsblk`, `lspci`, `lsusb`, `hwmon`, `rpicam-hello`), wiring specs, and exact STL mesh volumes from [`cad/stl/`](../cad/stl/).
 
 Related docs: [Hardware Connections](HARDWARE_CONNECTIONS.md), [Power Supply Plan](plans/POWER_SUPPLY_PLAN.md), [Production DFM / Mass-Manufacturing Study](plans/PRODUCTION_DFM_PLAN.md), [Documentation Index](README.md)
 
@@ -77,7 +77,7 @@ Rock-bottom single-number build cost using the cheapest viable source per compon
 
 ## 3. 3D-Printed Enclosure Filament Breakdown
 
-Computed directly from the binary `.stl` mesh volumes in `shatrix/rpi5_robot_openscad/stl/` (PLA density `1.24 g/cm3`; thin `1.6-2.0 mm` shells print near-solid, thicker chassis base uses ~15-25% infill):
+Computed directly from the binary `.stl` mesh volumes in [`cad/stl/`](../cad/stl/) (PLA density `1.24 g/cm3`; thin `1.6-2.0 mm` shells print near-solid, thicker chassis base uses ~15-25% infill):
 
 | STL Part | Qty | Solid Volume | Solid Mass (100%) | Est. Printed Mass |
 |---|---:|---:|---:|---:|
