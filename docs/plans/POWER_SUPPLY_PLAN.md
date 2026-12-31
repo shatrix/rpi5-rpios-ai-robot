@@ -5,7 +5,7 @@ Related docs: [Hardware Connections](../HARDWARE_CONNECTIONS.md), [Motion, Obsta
 
 ## 1. Current Observed Setup & Schematic Proof
 
-- Pi 5 is powered by a **20 W wall USB-C supply** on the desk (`EXT5V_V = 5.27-5.29 V`, `usb_max_current_enable = 0`, `throttled = 0x0`).
+- Pi 5 is powered by a **20 W wall USB-C supply** on the desk (`EXT5V_V = 5.27-5.32 V`, `throttled = 0x0`; originally measured with `usb_max_current_enable = 0`, later updated to `usb_max_current_enable = 1` on 2026-12-31 for the 500 mA Poly Calisto 3200 speakerphone).
 - For untethered floor use, an **Anker Nano power bank** (`37.5 x 80 x 25.5 mm` pocket) powers the Pi 5 and a separate **7.4 V battery pack** (`51 x 86 x 15 mm` pocket) powers the Waveshare Motor Driver HAT.
 - Motors are **4x yellow 3-6 V TT DC gearmotors** (wired 2-parallel per `TB6612FNG` channel).
 

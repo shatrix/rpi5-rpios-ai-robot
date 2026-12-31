@@ -24,14 +24,14 @@ Related docs:
 
 ```mermaid
 flowchart LR
-    MIC["USB mic card 0<br/>48 kHz mono PCM"]
-    WAKE["wake_word_loop<br/>filtered 48k -> 16k<br/>OpenWakeWord + Silero VAD"]
+    MIC["USB audio input card 0<br/>16 kHz native or 48 kHz mono PCM"]
+    WAKE["wake_word_loop<br/>auto 16k native / filtered 48k -> 16k<br/>OpenWakeWord + Silero VAD"]
     ASR["ASR Engine (asr_engine.py)<br/>Parakeet CTC 110M INT8 / VOSK fallback<br/>batch WAV -> text"]
     ROUTER["AIChatBot router<br/>Stage 1 regex / Stage 2 LLM tools"]
     LLM["llama-server :8080<br/>Qwen3.5-0.8B + mmproj<br/>non-stream + SSE stream"]
     CHUNK["SentenceChunker<br/>sentence / clause chunks"]
     TTS["TTSStreamer<br/>piper synth prefetch<br/>aplay process groups<br/>spoken ledger"]
-    SPK["USB speaker card 0"]
+    SPK["USB speakerphone / speaker card 0"]
     ACT["Action layer<br/>system_tools + motor_controller<br/>generation-checked async motion"]
     PULSE["Pulse system_diagnostics.py<br/>deterministic parser + read-only collectors"]
     WEB["web_search.py<br/>Brave client + sanitizer<br/>grounded summary path"]
@@ -98,7 +98,7 @@ Key processes:
 
 | Process / file | Owns | Notes |
 |---|---|---|
-| `ai-chatbot.py` | Audio stream (with USB hot-plug PortAudio recovery), wake loop, recording, ASR, router, turn state, cancellation, follow-up, on-demand explore depth-worker manager | Single audio thread reads 48 kHz chunks and automatically reopens PortAudio + restores USB mic capture gain after hot-unplug/replug; post-recording worker runs transcribe/route/LLM/TTS under `_processing_lock`; direct `SYSTEM_DIAGNOSTICS`/`WEB_SEARCH`/`REPEAT_COMMAND` handlers bypass LLM; ExploreVisionManager polls `motion.json["explore"]` every 0.5 s and spawns/terminates `depth_clearance.py` with backoff + cleanup |
+| `ai-chatbot.py` | Audio stream (with USB hot-plug PortAudio recovery), wake loop, recording, ASR, router, turn state, cancellation, follow-up, on-demand explore depth-worker manager | Single audio thread auto-negotiates native 16 kHz (e.g. Poly Calisto 3200, zero decimation) or 48 kHz decimated 3x chunks and automatically reopens PortAudio + restores `Mic`/`Headset` capture state after hot-unplug/replug; post-recording worker runs transcribe/route/LLM/TTS under `_processing_lock`; direct `SYSTEM_DIAGNOSTICS`/`WEB_SEARCH`/`REPEAT_COMMAND` handlers bypass LLM; ExploreVisionManager polls `motion.json["explore"]` every 0.5 s and spawns/terminates `depth_clearance.py` with backoff + cleanup |
 | `system_diagnostics.py` | Pulse deterministic parser, read-only collectors, formatter, full diagnostic | Normalizes transcripts, compiled regex/keyword rules with general-knowledge/negative guards, fixed subprocess timeouts/no shell, warning-first <=2-sentence output, safe miss-hint telemetry |
 | `web_search.py` | Brave Search API client, secret loader, trigger parser, sanitizer, prompt/fallback helpers | Query text/count only leaves Pi; raw/prefixed key file formats; bounded timeout/results/size; in-memory TTL cache; snippets treated as untrusted data; no robot tools exposed; optional default-location weather rewrite and Celsius/Fahrenheit conversion |
 | `repeat_command.py` | Deterministic repeat-after-me parser, payload cleaner, config/CLI helper | Earliest-priority `REPEAT_COMMAND`; anchored triggers after wake/politeness prefixes, negation/ambiguous-again guards, exact payload preservation with bound; no LLM/tools/network |

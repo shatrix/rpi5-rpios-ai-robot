@@ -80,9 +80,9 @@ except ImportError:
     print("WARNING: webrtc-noise-gain not installed. Skipping audio enhancement.")
     WEBRTC_AUDIO_AVAILABLE = False
 
-# Ring buffer size for pre-speech audio (2 seconds at 48kHz, 16-bit mono)
+# Ring buffer size for pre-speech audio (2 seconds at 80 ms chunks, 16 kHz or 48 kHz)
 RING_BUFFER_SECONDS = 2
-RING_BUFFER_FRAMES = int(48000 * RING_BUFFER_SECONDS / (1280 * 3))  # frames
+RING_BUFFER_FRAMES = int(16000 * RING_BUFFER_SECONDS / 1280)  # 25 frames (80 ms each)
 
 # System tools for function calling
 try:
@@ -248,6 +248,12 @@ class AIChatBot:
         
         # Ring buffer for pre-speech audio (captures audio BEFORE wake word)
         self.ring_buffer = deque(maxlen=RING_BUFFER_FRAMES)
+        # Resolved capture stream parameters (auto-negotiated in _open_wake_audio_stream:
+        # 16000 Hz / 1280 frames / factor 1 on native 16 kHz speakerphones like Poly Calisto 3200,
+        # or 48000 Hz / 3840 frames / factor 3 on legacy 48 kHz USB audio adapters).
+        self._capture_rate = 16000
+        self._capture_decimation = 1
+        self._capture_frames_per_buffer = 1280
         
         # Silero VAD for end-of-speech detection (replaces webrtcvad)
         self.silero_vad = None
@@ -1361,7 +1367,9 @@ class AIChatBot:
     def start_recording(self):
         """Start audio recording (K1 button triggered)"""
         # Thread-safe recording with K1 priority (keep recording_lock short; no display I/O inside)
-        pre_roll_chunks = max(0, int(round(self.pre_roll_seconds * 48000.0 / 3840.0)))
+        capture_rate = float(getattr(self, "_capture_rate", 16000) or 16000)
+        frames_per_buf = float(getattr(self, "_capture_frames_per_buffer", 1280) or 1280)
+        pre_roll_chunks = max(0, int(round(self.pre_roll_seconds * capture_rate / frames_per_buf)))
         with self._ring_lock:
             pre_roll_data = list(self.ring_buffer)[-pre_roll_chunks:] if pre_roll_chunks else []
 
@@ -1545,18 +1553,24 @@ class AIChatBot:
         worker.start()
 
     def save_audio_buffer_to_wav(self, audio_data=None, audio_file=None):
-        """Convert PyAudio buffer (48kHz) to WAV file (16kHz) using local path/buffer args."""
+        """Convert captured PyAudio buffer (16 kHz native or 48 kHz) to 16 kHz mono WAV."""
         if audio_data is None:
             audio_data = self.audio_buffer
         if audio_file is None:
             audio_file = self.current_audio_file
 
-        # Concatenate all audio chunks
-        audio_48k_bytes = b''.join(audio_data)
-        audio_48k = np.frombuffer(audio_48k_bytes, dtype=np.int16)
+        capture_rate = int(getattr(self, "_capture_rate", 48000) or 48000)
+        decimation = int(getattr(self, "_capture_decimation", max(1, capture_rate // 16000)) or 1)
 
-        # Decimate from 48kHz to 16kHz (factor of 3) with safe int16 clipping
-        audio_16k = self._decimate_to_int16(audio_48k, 3)
+        # Concatenate all audio chunks
+        audio_bytes = b''.join(audio_data)
+        audio_raw = np.frombuffer(audio_bytes, dtype=np.int16)
+
+        # Decimate only when capturing above 16 kHz (e.g. 48 kHz -> 16 kHz legacy dongle)
+        if decimation > 1:
+            audio_16k = self._decimate_to_int16(audio_raw, decimation)
+        else:
+            audio_16k = audio_raw
 
         # Save to WAV file
         with wave.open(audio_file, 'wb') as wf:
@@ -1565,7 +1579,7 @@ class AIChatBot:
             wf.setframerate(16000)  # 16kHz
             wf.writeframes(audio_16k.tobytes())
 
-        self.log(f"Saved {len(audio_48k)/48000:.1f}s of audio to {audio_file}")
+        self.log(f"Saved {len(audio_raw)/capture_rate:.1f}s of audio ({capture_rate}Hz) to {audio_file}")
 
     def transcribe_audio(self, audio_file=None, turn_id=None):
         """Transcribe audio with VOSK using a captured local file path and turn_id guard."""
@@ -3961,7 +3975,8 @@ class AIChatBot:
             if int(info.get("maxInputChannels", 0)) <= 0:
                 continue
             name = str(info.get("name", ""))
-            if "usb" in name.lower():
+            name_lower = name.lower()
+            if any(tok in name_lower for tok in ("usb", "calisto", "plantronics", "poly", "p3200", "jabra", "anker", "speakerphone")):
                 return idx, info
             if idx == 0 and fallback_zero is None:
                 fallback_zero = (idx, info)
@@ -3974,21 +3989,25 @@ class AIChatBot:
         return None, None
 
     def _restore_usb_mic_mixer(self, device_name=""):
-        """Best-effort restore of USB mic capture gain after hot-replug."""
+        """Best-effort restore of USB mic / conference speakerphone capture state."""
         match = re.search(r"hw:(\d+),", str(device_name or ""))
         card = match.group(1) if match else "0"
-        try:
-            subprocess.run(
-                ["amixer", "-c", card, "sset", "Mic", "30", "cap"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=2,
-            )
-        except Exception:
-            pass
+        for cmd in (
+            ["amixer", "-c", card, "sset", "Mic", "30", "cap"],
+            ["amixer", "-c", card, "sset", "Headset", "cap"],
+        ):
+            try:
+                subprocess.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2,
+                )
+            except Exception:
+                pass
 
-    def _open_wake_audio_stream(self, native_rate=48000, frames_per_buffer=3840, restore_mixer=False):
-        """Open a fresh PyAudio context and input stream for wake-word/recording."""
+    def _open_wake_audio_stream(self, native_rate=None, frames_per_buffer=None, restore_mixer=False):
+        """Open a fresh PyAudio context and input stream, negotiating 16 kHz or 48 kHz capture."""
         audio = pyaudio.PyAudio()
         try:
             dev_idx, info = self._find_input_device(audio)
@@ -3996,15 +4015,35 @@ class AIChatBot:
                 raise OSError("No audio capture device available")
             if restore_mixer:
                 self._restore_usb_mic_mixer(info.get("name", ""))
-            stream = audio.open(
-                format=pyaudio.paInt16,
-                channels=1,
-                rate=native_rate,
-                input=True,
-                input_device_index=dev_idx,
-                frames_per_buffer=frames_per_buffer,
-            )
-            return audio, stream, dev_idx, info
+            if native_rate is None:
+                candidate_rates = [16000, 48000]
+            else:
+                req_rate = int(native_rate)
+                candidate_rates = [req_rate] + [r for r in (16000, 48000) if r != req_rate]
+            last_err = None
+            for rate in candidate_rates:
+                factor = max(1, rate // 16000)
+                chunk = (
+                    int(frames_per_buffer)
+                    if (frames_per_buffer is not None and native_rate is not None and rate == int(native_rate))
+                    else (1280 * factor)
+                )
+                try:
+                    stream = audio.open(
+                        format=pyaudio.paInt16,
+                        channels=1,
+                        rate=rate,
+                        input=True,
+                        input_device_index=dev_idx,
+                        frames_per_buffer=chunk,
+                    )
+                    self._capture_rate = rate
+                    self._capture_decimation = factor
+                    self._capture_frames_per_buffer = chunk
+                    return audio, stream, dev_idx, info
+                except Exception as exc:
+                    last_err = exc
+            raise last_err if last_err is not None else OSError("Unable to open audio capture stream")
         except Exception:
             self._close_wake_audio_stream(audio, None)
             raise
@@ -4056,11 +4095,9 @@ class AIChatBot:
             model_name = list(oww_model.models.keys())[0]
             self.log(f"Loaded wake word model: {model_name} (threshold: {threshold})")
 
-            # Record at 48kHz (mic's native rate) and decimate to 16kHz
-            NATIVE_RATE = 48000
-            TARGET_RATE = 16000
-            DECIMATION_FACTOR = NATIVE_RATE // TARGET_RATE  # = 3
-            FRAMES_PER_BUFFER = 1280 * DECIMATION_FACTOR  # 3840 samples (80ms)
+            # Auto-negotiate native capture rate (16 kHz preferred for conference
+            # speakerphones like Poly Calisto 3200; 48 kHz -> 16 kHz decimation fallback
+            # for legacy USB audio adapters). Both deliver exact 80 ms chunks.
             REOPEN_MIN_BACKOFF = getattr(self, "_audio_reopen_min_backoff", 1.0)
             REOPEN_MAX_BACKOFF = getattr(self, "_audio_reopen_max_backoff", 5.0)
 
@@ -4083,22 +4120,22 @@ class AIChatBot:
                     attempts += 1
                     try:
                         audio, stream, dev_idx, info = self._open_wake_audio_stream(
-                            native_rate=NATIVE_RATE,
-                            frames_per_buffer=FRAMES_PER_BUFFER,
                             restore_mixer=is_recovery,
                         )
+                        rate_desc = f"{self._capture_rate}Hz (decimation x{self._capture_decimation})"
                         if is_recovery:
                             self.log(
                                 f"Recovered audio input stream on device {dev_idx}: {info['name']} "
-                                f"(after {attempts} attempt(s))"
+                                f"@ {rate_desc} (after {attempts} attempt(s))"
                             )
                             self._metric_event(
                                 "audio_stream_recovered",
                                 device_index=dev_idx,
                                 attempts=attempts,
+                                capture_rate=self._capture_rate,
                             )
                         else:
-                            self.log(f"Using audio device {dev_idx}: {info['name']}")
+                            self.log(f"Using audio device {dev_idx}: {info['name']} @ {rate_desc}")
                         return True
                     except Exception as open_err:
                         now_mono = time.monotonic()
@@ -4122,9 +4159,11 @@ class AIChatBot:
             consecutive_read_errors = 0
 
             while self.wake_word_running and not self.shutdown_event.is_set():
+                frames_per_buffer = getattr(self, "_capture_frames_per_buffer", 1280)
+                decimation_factor = getattr(self, "_capture_decimation", 1)
                 # Always read audio from stream (never pause - needed for buffering)
                 try:
-                    audio_data = stream.read(FRAMES_PER_BUFFER, exception_on_overflow=False)
+                    audio_data = stream.read(frames_per_buffer, exception_on_overflow=False)
                     consecutive_read_errors = 0
                 except Exception as read_err:
                     if not self.wake_word_running or self.shutdown_event.is_set():
@@ -4148,13 +4187,16 @@ class AIChatBot:
                     continue
 
                 try:
-                    audio_array_48k = np.frombuffer(audio_data, dtype=np.int16)
-                    
-                    # Filtered decimation 48kHz -> 16kHz (anti-alias, clipped to int16) for VAD/stop/wake
-                    try:
-                        audio_16k_raw = self._decimate_to_int16(audio_array_48k, DECIMATION_FACTOR)
-                    except Exception:
-                        audio_16k_raw = audio_array_48k[::DECIMATION_FACTOR]
+                    audio_array = np.frombuffer(audio_data, dtype=np.int16)
+
+                    # Native 16 kHz passes straight through; higher rates (e.g. 48 kHz) use filtered decimation
+                    if decimation_factor > 1:
+                        try:
+                            audio_16k_raw = self._decimate_to_int16(audio_array, decimation_factor)
+                        except Exception:
+                            audio_16k_raw = audio_array[::decimation_factor]
+                    else:
+                        audio_16k_raw = audio_array
                     audio_16k = audio_16k_raw
                     
                     # Apply audio enhancement (noise suppression) if available

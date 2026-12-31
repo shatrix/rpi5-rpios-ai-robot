@@ -131,6 +131,44 @@ def test_set_volume_clamps_bounds(monkeypatch):
     assert "50%" in calls[-1]
 
 
+def test_set_volume_falls_back_to_pcm_for_speakerphone(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        m = MagicMock()
+        if cmd == ["aplay", "-l"]:
+            m.returncode = 0
+            m.stdout = "card 0: P3200 [Plantronics Calisto 3200], device 0: USB Audio [USB Audio]\n"
+            m.stderr = ""
+        elif "Speaker" in cmd:
+            m.returncode = 1
+            m.stderr = "amixer: Unable to find simple control 'Speaker',0"
+            m.stdout = ""
+        else:
+            m.returncode = 0
+            m.stderr = ""
+            m.stdout = "Mono: Playback 13 [65%] [-14.00dB] [on]"
+        return m
+
+    monkeypatch.setattr(system_tools.subprocess, "run", fake_run)
+
+    assert system_tools.set_volume(65) == "Volume set to 65%"
+    assert calls == [
+        ["aplay", "-l"],
+        ["amixer", "-c", "0", "set", "Speaker", "65%", "unmute"],
+        ["amixer", "-c", "0", "set", "PCM", "65%", "unmute"],
+    ]
+
+    calls.clear()
+    assert system_tools.set_volume(0) == "Volume set to 0%"
+    assert calls == [
+        ["aplay", "-l"],
+        ["amixer", "-c", "0", "set", "Speaker", "0%"],
+        ["amixer", "-c", "0", "set", "PCM", "0%"],
+    ]
+
+
 @pytest.mark.parametrize(
     "phrase,expected",
     [

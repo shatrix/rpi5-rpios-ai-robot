@@ -1,7 +1,7 @@
 # Shatrox Voice Roadmap: Phase 2 and Phase 3
 
-Status: **Phase 2C (Parakeet ASR upgrade) implemented and validated (2026-12-30); Phase 2A/2B (AEC & noisy wake/stop tuning) deferred pending hardware-AEC conference speaker; Phase 3 implemented and validated (2026-12-24); repeat-after-me echo command implemented and validated (2026-12-25)**
-Recorded: 2026-12-24 (updated 2026-12-30)
+Status: **Phase 2C (Parakeet ASR upgrade) implemented and validated (2026-12-30); Poly Calisto 3200 USB conference speakerphone installed & auto-detecting audio stack implemented (2026-12-31, live Pi 2A/2B acoustic verification next); Phase 3 implemented and validated (2026-12-24); repeat-after-me echo command implemented and validated (2026-12-25)**
+Recorded: 2026-12-24 (updated 2026-12-31)
 
 This document preserves the next voice-pipeline phases and their locked
 constraints. Phase 0 (baseline/telemetry), Phase 1 (conversational voice
@@ -19,12 +19,12 @@ routing/precedence chart is in
 [VOICE_ARCHITECTURE.md](../VOICE_ARCHITECTURE.md#11-command-routing-and-precedence).
 
 **Scope:** Phase 2 = acoustic robustness and ASR quality. Phase 2C
-(Parakeet ASR) is implemented and validated; Phase 2A/2B (hardware/software
-AEC, wake/stop tuning) are deferred pending evaluation of the USB conference
-speaker. Phase 3 = Brave web search — implemented and validated because it is
-independent and feature-flagged. Exact 2A/2B thresholds marked *(proposed)*
-must be confirmed before implementation; existing Phase 0/1 gates must never
-be weakened.
+(Parakeet ASR) is implemented and validated; the Poly Calisto 3200 USB
+conference speakerphone is installed with auto-detecting audio support
+(2026-12-31), and live Phase 2A/2B acoustic/AEC verification is next. Phase 3 =
+Brave web search -- implemented and validated because it is independent and
+feature-flagged. Exact 2A/2B thresholds marked *(proposed)* must be confirmed
+before implementation; existing Phase 0/1 gates must never be weakened.
 
 ---
 
@@ -43,10 +43,11 @@ Every phase/sub-phase must remain:
 - **Gated:** local `pytest`, `py_compile`, `bash -n`, Pi
   `scripts-helpers/verify-robot.sh` (`FAIL=0`, no new WARN), and 60-minute soak
   gates where applicable. Never lower a gate to pass.
-- **Locked hardware/product baseline:** RPi 5 4 GB. Phase 2A/2B are deferred
-  pending evaluation of the USB conference speaker; the existing simple USB
-  mic/speakers remain the fallback, and if AEC fails its gate, keep K1 +
-  follow-up and report. Pinned local `llama-server`
+- **Locked hardware/product baseline:** RPi 5 4 GB. Poly Calisto 3200 USB
+  conference speakerphone is installed with live Phase 2A/2B acoustic/AEC
+  verification pending; legacy USB mic/speakers remain supported automatically
+  as fallback, and if AEC fails its gate, keep K1 + follow-up and report. Pinned
+  local `llama-server`
   `Qwen3.5-0.8B-UD-Q4_K_XL.gguf` + `mmproj-F16.gguf` unless a measured
   replacement is approved, English only, wake phrase "Hey Jarvis", follow-up
   listening after every reply with 5 s timeout, only shutdown requires spoken
@@ -89,8 +90,8 @@ own vitals/storage/network/IP/devices/self-check/system info and explicit
 `run full diagnostic` without LLM calls. Connectivity questions such as
 "are you online" route to Pulse; actual web search intents ("search the web
 for ...", "look up ...", weather/news questions) are Phase 3 and do not route
-to Pulse. Phase 2A/2B acoustic work below remains deferred pending the USB
-conference speaker; Phase 2C ASR is implemented and validated.
+to Pulse. Phase 2A/2B acoustic verification below is now unblocked by the installed Poly
+Calisto 3200 speakerphone; Phase 2C ASR is implemented and validated.
 
 Phase 3 Brave web search (implemented ahead of Phase 2): feature-flagged
 `[web_search]` direct path with secure secret loading from
@@ -121,7 +122,7 @@ exact-token prompts). See
 
 ## 3. Phase 2 - Acoustic Robustness, Wake/Stop Reliability, ASR Quality
 
-Status: **2C implemented and validated (2026-12-30, see [VOICE_PHASE2C_RESULTS.md](../results/VOICE_PHASE2C_RESULTS.md)); 2A/2B deferred pending incoming hardware-AEC conference speaker**
+Status: **2C implemented and validated (2026-12-30, see [VOICE_PHASE2C_RESULTS.md](../results/VOICE_PHASE2C_RESULTS.md)); Poly Calisto 3200 speakerphone installed (2026-12-31), live 2A/2B acoustic/AEC verification pending**
 
 ### Goal
 
@@ -168,7 +169,7 @@ software processing.
 
 - **Implemented:** Modular `python/asr_engine.py` with **NVIDIA Parakeet TDT-CTC 110M EN-36000 INT8** (`sherpa-onnx`, `num_threads=3`, SHA-256 verified by step 09) as default `[asr] backend = parakeet`, keeping VOSK small for streaming stop-control grammar and one-step rollback (`[asr] backend = vosk`).
 - **Measured on Pi 5 (30-phrase real human corpus, `llama-server` active):** human WER dropped **23.5% -> 6.5%** (**-72.3% relative** vs `>=20%` target), router accuracy rose **19/30 (63.3%) / 21/30 (70.0%) -> 27/30 (90.0%)** (vs `>=85%` target), transcription latency improved **795.6 -> 125.9 ms p50** / **994.6 -> 133.7 ms p95** (**6.3x-7.4x faster**), `MemAvailable` `1913-1937 MiB`, `Swap 0 MiB`, `throttled=0x0`, `verify-robot.sh PASS=23 WARN=0 FAIL=0`, and live VOSK rollback verified. See [VOICE_PHASE2C_RESULTS.md](../results/VOICE_PHASE2C_RESULTS.md).
-- *Note:* Fine endpointing/VAD re-check and a 60-minute soak can be re-run alongside Phase `2A/2B` once the new conference speaker hardware is installed.
+- *Note:* Fine endpointing/VAD re-check and a 60-minute soak can now be run alongside Phase `2A/2B` on the installed Poly Calisto 3200 hardware.
 
 #### 2D. Custom OpenWakeWord (only if needed)
 
@@ -287,16 +288,17 @@ Results and measurements are recorded in
 ## 5. Ordering, Dependencies, and Open Decisions
 
 - **Ordering:** Phase 3 was implemented before Phase 2 at the user's request.
-  Phase 2C ASR was implemented and validated on 2026-12-30; Phase 2A/2B acoustic
-  robustness remains deferred pending the USB conference speaker and is
-  feature-gated. If Phase 2A/2B later changes wake/audio behavior, re-run Phase
-  3 voice acceptance checks against the final audio baseline.
+  Phase 2C ASR was implemented and validated on 2026-12-30; the Poly Calisto
+  3200 USB conference speakerphone is now installed and live Phase 2A/2B
+  acoustic/AEC verification is next. If Phase 2A/2B later changes wake/audio
+  behavior, re-run Phase 3 voice acceptance checks against the final audio
+  baseline.
 - **Phase 3 depended on:** Pi-local secret file format, `requests` (already an
   existing dependency), and the existing local LLM/TTS/follow-up pipeline.
   No new Raspberry Pi OS or pip package was required.
 - **Phase 2 open decisions to confirm before coding (2A/2B; 2C resolved):**
-  1. Preferred AEC approach compatible with the incoming USB conference
-     speaker and 4 GB Pi CPU budget.
+  1. Hardware AEC vs supplemental software AEC behavior on the installed Poly
+     Calisto 3200 within the 4 GB Pi CPU budget.
   2. Exact 2A/2B numeric targets for noisy wake/stop sample counts.
   3. Whether custom OpenWakeWord training is deferred with 2A/2B.
 - **Phase 3 decisions confirmed/implemented (details in
@@ -323,7 +325,7 @@ Results and measurements are recorded in
 
 ## 6. Post-Phase-2 English Stack Upgrade Candidates (2026-12-30 Review)
 
-Status: **Evaluated and parked pending Poly Calisto 3200 speakerphone arrival.** External model releases, licenses, and file sizes below were verified against GitHub, Hugging Face, and PyPI on 2026-12-30; all third-party Pi 5/Pi 4 WER, RTF, Elo, and RSS claims are **`not verified`** on our hardware until gated locally.
+Status: **Evaluated and parked pending live Phase 2A/2B verification on the installed Poly Calisto 3200 speakerphone.** External model releases, licenses, and file sizes below were verified against GitHub, Hugging Face, and PyPI on 2026-12-30; all third-party Pi 5/Pi 4 WER, RTF, Elo, and RSS claims are **`not verified`** on our hardware until gated locally.
 
 ### Summary Verdict for 4 GB Pi 5
 
@@ -343,8 +345,8 @@ Status: **Evaluated and parked pending Poly Calisto 3200 speakerphone arrival.**
 
 ### Recommended Execution Order
 
-1. **Before Poly Calisto 3200 (optional software-only wins):** Lazy-load VOSK during motion only; upgrade Piper to persistent `1.9.3` split-voice streaming; run an isolated `/var/lib/ai-chatbot/` spike of **`gradium/phonon-31m-en`** on the Pi speaker.
-2. **After Poly Calisto 3200 arrives (highest real-world impact):** Complete Phase 2A/2B acoustics & AEC first, then A/B **LiveKit WakeWord 2 (`hey_jarvis.onnx`)** and **Silero v6.3** (+ benchmark **Smart Turn v3.2** latency on Pi 5).
+1. **Independent software-only wins:** Lazy-load VOSK during motion only; upgrade Piper to persistent `1.9.3` split-voice streaming; run an isolated `/var/lib/ai-chatbot/` spike of **`gradium/phonon-31m-en`** on the Pi speaker.
+2. **Acoustic & endpointing upgrades (now unblocked by Poly Calisto 3200):** Complete Phase 2A/2B acoustics & AEC verification first, then A/B **LiveKit WakeWord 2 (`hey_jarvis.onnx`)** and **Silero v6.3** (+ benchmark **Smart Turn v3.2** latency on Pi 5).
 3. **Mandatory gates for every swap:** 30 human English clips + noisy household clips, WER/router, p50/p95 ASR & acoustic TTFA, blind listening check (for TTS), `MemAvailable >= 300 MiB`, swap growth `<= 50 MiB`, zero throttling, 60-minute soak, and one-step config rollback.
 
 ---

@@ -767,9 +767,60 @@ def test_check_audio_busy_mic_cards_muted_and_missing(monkeypatch):
     monkeypatch.setattr(diagnostics, "_run_cmd", partial_cmd)
     partial = diagnostics._check_audio()
     assert partial["playback_ok"] is True and partial["capture_ok"] is False
-    assert seen_mixer_args == [["amixer", "-c", "1", "sget", "Speaker"]]
+    assert seen_mixer_args == [
+        ["amixer", "-c", "1", "sget", "Speaker"],
+        ["amixer", "-c", "1", "sget", "PCM"],
+        ["amixer", "-c", "1", "sget", "Master"],
+    ]
     assert "microphone input device is not detected" in partial["warnings"]
     assert "speaker volume state is unavailable" in partial["warnings"]
+
+
+def test_check_audio_poly_calisto_3200_pcm_mixer(monkeypatch):
+    def calisto_cmd(args, timeout=0.8):
+        if args == ["aplay", "-l"]:
+            return {
+                "ok": True,
+                "missing": False,
+                "timeout": False,
+                "stdout": (
+                    "**** List of PLAYBACK Hardware Devices ****\n"
+                    "card 0: P3200 [Plantronics Calisto 3200], device 0: USB Audio [USB Audio]\n"
+                ),
+            }
+        if args == ["arecord", "-l"]:
+            return {
+                "ok": True,
+                "missing": False,
+                "timeout": False,
+                "stdout": (
+                    "**** List of CAPTURE Hardware Devices ****\n"
+                    "card 0: P3200 [Plantronics Calisto 3200], device 0: USB Audio [USB Audio]\n"
+                    "  Subdevices: 1/1\n"
+                ),
+            }
+        if args == ["amixer", "-c", "0", "sget", "Speaker"]:
+            return {"ok": False, "missing": False, "timeout": False, "stdout": ""}
+        if args == ["amixer", "-c", "0", "sget", "PCM"]:
+            return {
+                "ok": True,
+                "missing": False,
+                "timeout": False,
+                "stdout": (
+                    "Simple mixer control 'PCM',0\n"
+                    "  Mono: Playback 13 [65%] [-14.00dB] [on]\n"
+                ),
+            }
+        return {"ok": False, "missing": True, "timeout": False, "stdout": ""}
+
+    monkeypatch.setattr(diagnostics, "_run_cmd", calisto_cmd)
+    res = diagnostics._check_audio()
+    assert res["playback_ok"] is True and res["capture_ok"] is True
+    assert res["playback_card"] == 0 and res["capture_card"] == 0
+    assert res["mixer_ok"] is True and res["mixer_control"] == "PCM"
+    assert res["speaker_on"] is True and res["speaker_muted"] is False
+    assert res["speaker_percent"] == 65
+    assert res["warnings"] == []
 
 
 def test_check_camera_and_capture_test_cleanup(monkeypatch):

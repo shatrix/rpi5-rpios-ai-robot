@@ -825,3 +825,92 @@ def test_wake_word_loop_recovers_after_usb_stream_closed(chatbot_module, monkeyp
     assert mixer_restored == ["USB Audio Device: - (hw:0,0)"]
     assert bot.is_recording is False
     assert len(predictions_seen) >= 2
+
+
+def test_open_wake_audio_stream_negotiates_16k_and_falls_back_to_48k(chatbot_module, monkeypatch, tmp_path):
+    bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
+
+    def _run_case(device_name, allowed_rate):
+        attempted = []
+
+        class FakeAudio:
+            def get_device_count(self):
+                return 1
+
+            def get_device_info_by_index(self, idx):
+                return {"name": device_name, "maxInputChannels": 1, "defaultSampleRate": 48000.0}
+
+            def open(self, **kwargs):
+                attempted.append((kwargs["rate"], kwargs["frames_per_buffer"]))
+                if kwargs["rate"] != allowed_rate:
+                    raise OSError("[Errno -9997] Invalid sample rate")
+                return object()
+
+            def terminate(self):
+                pass
+
+        fake_mod = type("FakePyAudioMod", (), {"PyAudio": FakeAudio, "paInt16": 8})
+        monkeypatch.setattr(chatbot_module, "pyaudio", fake_mod, raising=False)
+        audio, stream, dev_idx, info = bot._open_wake_audio_stream()
+        return attempted, dev_idx, info
+
+    # Poly Calisto 3200: native 16 kHz mono capture only
+    att_16k, idx_16k, info_16k = _run_case("Plantronics Calisto 3200: USB Audio (hw:0,0)", 16000)
+    assert idx_16k == 0 and "Calisto" in info_16k["name"]
+    assert att_16k == [(16000, 1280)]
+    assert bot._capture_rate == 16000
+    assert bot._capture_decimation == 1
+    assert bot._capture_frames_per_buffer == 1280
+
+    # Verify save_audio_buffer_to_wav writes 16 kHz directly without calling decimate
+    decimate_called = []
+
+    class _FakeArr(list):
+        def tobytes(self):
+            return b"\x00\x00" * len(self)
+
+    monkeypatch.setattr(
+        bot,
+        "_decimate_to_int16",
+        lambda arr, factor=3: (decimate_called.append(factor), _FakeArr(arr[::factor]))[1],
+    )
+    if not hasattr(chatbot_module, "np"):
+        fake_np = type("FakeNp", (), {
+            "int16": "int16",
+            "frombuffer": staticmethod(lambda b, dtype=None: _FakeArr([0] * (len(b) // 2))),
+        })
+        monkeypatch.setattr(chatbot_module, "np", fake_np, raising=False)
+    wav_16k = tmp_path / "calisto_16k.wav"
+    bot.save_audio_buffer_to_wav([b"\x01\x00" * 1280], str(wav_16k))
+    assert decimate_called == []
+    import wave as _wave
+    with _wave.open(str(wav_16k), "rb") as wf:
+        assert wf.getframerate() == 16000
+        assert wf.getnframes() == 1280
+
+    # Legacy 48 kHz USB dongle: rejects 16 kHz, falls back cleanly to 48 kHz / factor 3
+    att_48k, idx_48k, _ = _run_case("USB Audio Device: - (hw:0,0)", 48000)
+    assert idx_48k == 0
+    assert att_48k == [(16000, 1280), (48000, 3840)]
+    assert bot._capture_rate == 48000
+    assert bot._capture_decimation == 3
+    assert bot._capture_frames_per_buffer == 3840
+
+    wav_48k = tmp_path / "legacy_48k.wav"
+    bot.save_audio_buffer_to_wav([b"\x01\x00" * 3840], str(wav_48k))
+    assert decimate_called == [3]
+
+
+def test_restore_usb_mic_mixer_calls_mic_and_headset(chatbot_module, monkeypatch, tmp_path):
+    bot = _make_phase1_bot(chatbot_module, tmp_path, monkeypatch)
+    seen = []
+    monkeypatch.setattr(
+        chatbot_module.subprocess,
+        "run",
+        lambda cmd, **kwargs: seen.append(cmd),
+    )
+    bot._restore_usb_mic_mixer("Plantronics Calisto 3200: USB Audio (hw:2,0)")
+    assert seen == [
+        ["amixer", "-c", "2", "sset", "Mic", "30", "cap"],
+        ["amixer", "-c", "2", "sset", "Headset", "cap"],
+    ]

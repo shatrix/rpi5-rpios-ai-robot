@@ -390,6 +390,26 @@ else
     echo "  ⚠ Warning: logrotate config not found, skipping..."
 fi
 
+# Disable Wi-Fi power save on RPi 5 (prevents brcmfmac idle drops)
+echo "→ Configuring NetworkManager Wi-Fi stability..."
+if [ -f "$SCRIPT_DIR/configs/wifi-powersave-off.conf" ] && [ -d /etc/NetworkManager/conf.d ]; then
+    smart_install 644 "$SCRIPT_DIR/configs/wifi-powersave-off.conf" /etc/NetworkManager/conf.d/wifi-powersave-off.conf
+    IW_BIN=$(command -v iw || ([ -x /usr/sbin/iw ] && echo /usr/sbin/iw) || true)
+    if [ -n "$IW_BIN" ]; then
+        "$IW_BIN" dev wlan0 set power_save off 2>/dev/null || true
+    fi
+    echo "✓ Wi-Fi power save disabled (wifi.powersave = 2)"
+fi
+
+# Enable bounded persistent systemd journal so previous-boot logs survive reboots
+echo "→ Configuring persistent bounded journald..."
+if [ -f "$SCRIPT_DIR/configs/journald-persistent.conf" ]; then
+    mkdir -p /etc/systemd/journald.conf.d /var/log/journal
+    smart_install 644 "$SCRIPT_DIR/configs/journald-persistent.conf" /etc/systemd/journald.conf.d/shatrox-persistent.conf
+    systemctl restart systemd-journald 2>/dev/null || true
+    echo "✓ Persistent journald enabled (max 100M)"
+fi
+
 echo ""
 echo "  Services installed:"
 echo "    - ai-chatbot.service (AI orchestration)"

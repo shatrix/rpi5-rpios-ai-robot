@@ -1286,12 +1286,15 @@ def _motor_status(timeout=0.7):
     return {"ok": False, "error": "invalid_response"}
 
 
+_AUDIO_CARD_RE = re.compile(
+    r"card\s+(\d+):[^\n]*(?:USB Audio|USB-Audio|Calisto|Plantronics|Poly|Jabra|Speakerphone)",
+    re.IGNORECASE,
+)
+_PLAYBACK_MIXER_CONTROLS = ("Speaker", "PCM", "Master")
+
+
 def _find_audio_card(text):
-    match = re.search(
-        r"card\s+(\d+):[^\n]*(?:USB Audio|USB-Audio)",
-        text or "",
-        re.IGNORECASE,
-    )
+    match = _AUDIO_CARD_RE.search(text or "")
     return int(match.group(1)) if match else None
 
 
@@ -1306,8 +1309,15 @@ def _check_audio():
     capture_ok = capture_card is not None
     capture_busy = bool(re.search(r"Subdevices:\s*0/\d+", capture_text))
     mixer_card = playback_card if playback_card is not None else 0
-    mixer = _run_cmd(["amixer", "-c", str(mixer_card), "sget", "Speaker"], timeout=0.8)
-    mixer_text = mixer.get("stdout", "") if mixer.get("ok") else ""
+    mixer_text = ""
+    mixer_control = None
+    for control in _PLAYBACK_MIXER_CONTROLS:
+        mixer = _run_cmd(["amixer", "-c", str(mixer_card), "sget", control], timeout=0.8)
+        candidate = mixer.get("stdout", "") if mixer.get("ok") else ""
+        if candidate:
+            mixer_text = candidate
+            mixer_control = control
+            break
     mixer_ok = bool(mixer_text)
     speaker_on = "[on]" in mixer_text
     speaker_muted = "[off]" in mixer_text and not speaker_on
@@ -1331,6 +1341,7 @@ def _check_audio():
         "playback_card": playback_card,
         "capture_card": capture_card,
         "mixer_ok": mixer_ok,
+        "mixer_control": mixer_control,
         "speaker_on": speaker_on,
         "speaker_muted": speaker_muted,
         "speaker_percent": percent,

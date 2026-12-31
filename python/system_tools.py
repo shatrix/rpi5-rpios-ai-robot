@@ -388,24 +388,50 @@ def detect_command_category(
     return None
 
 
+PLAYBACK_MIXER_CONTROLS = ("Speaker", "PCM", "Master")
+_USB_AUDIO_CARD_RE = re.compile(
+    r"card\s+(\d+):[^\n]*(?:USB Audio|USB-Audio|Calisto|Plantronics|Poly|P3200|Jabra|Speakerphone)",
+    re.IGNORECASE,
+)
+
+
+def _detect_playback_audio_card():
+    """Return ALSA card index string for USB audio / speakerphone, or None for default."""
+    try:
+        res = subprocess.run(["aplay", "-l"], capture_output=True, text=True, timeout=1.5)
+        if res.returncode == 0 and res.stdout:
+            m = _USB_AUDIO_CARD_RE.search(res.stdout)
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
+    return None
+
+
 def set_volume(percent):
-    """Set speaker volume to specified percentage (0-100)"""
+    """Set speaker volume to specified percentage (0-100) across supported ALSA mixers."""
     try:
         # Clamp to valid range
         percent = max(0, min(100, int(percent)))
-        
-        # Use 'Speaker' control (not PCM) for this hardware
-        result = subprocess.run(
-            ['amixer', 'set', 'Speaker', f'{percent}%'],
-            capture_output=True,
-            text=True,
-            timeout=2
-        )
-        
-        if result.returncode == 0:
-            return f"Volume set to {percent}%"
-        else:
-            return f"Failed to set volume: {result.stderr}"
+        card = _detect_playback_audio_card()
+        base_cmd = ['amixer', '-c', card] if card is not None else ['amixer']
+
+        last_err = ""
+        for control in PLAYBACK_MIXER_CONTROLS:
+            cmd = [*base_cmd, 'set', control, f'{percent}%']
+            if percent > 0:
+                cmd.append('unmute')
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if result.returncode == 0:
+                return f"Volume set to {percent}%"
+            last_err = (result.stderr or result.stdout or "").strip()
+
+        return f"Failed to set volume: {last_err}"
     except Exception as e:
         return f"Error setting volume: {str(e)}"
 

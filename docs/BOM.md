@@ -26,7 +26,7 @@ Related docs: [Hardware Connections](HARDWARE_CONNECTIONS.md), [Power Supply Pla
 | Yellow `3-6 V` TT DC Gearmotors + `48 mm` Mecanum Wheels | 4+4 | EUR 18 - 26 | EUR 18 - 26 | 2-parallel left (`MA`), 2-parallel right (`MB`) |
 | `HC-SR04-P` Ultrasonic Sensors (`3.3 V` compatible) | 2 | EUR 4 - 6 | EUR 4 - 6 | Must be `3.3 V` `-P` version |
 | `8 Push Buttons V1.1` Tactile Key PCB (`37 x 32 mm`) | 1 | EUR 2 - 4 | EUR 2 - 4 | 5 keys wired (`K1-K4`, `K8`) |
-| Current Audio Stack (`Unitek Y-247A` USB + 3.5 mm mic + 2x mini speakers) | 1 set | EUR 20 - 30 | EUR 20 - 30 | C-Media `0d8c:0014`, `9.5 mm` mic, `40x33.6x21 mm` speakers |
+| Installed Audio Stack (Poly / Plantronics Calisto 3200 USB Conference Speakerphone) | 1 | EUR 20 - 50 | EUR 20 - 50 | USB `047f:014c`, built-in hardware AEC/AGC; replaces legacy C-Media USB + 3.5 mm mic + 2x mini speakers (EUR 20-30 retail, still supported as budget option in Sec. 2) |
 | Anker Nano Power Bank (`10,000 mAh / 30 W`, built-in USB-C) | 1 | EUR 30 - 40 | EUR 35 - 42 | Fits `37.5 x 80 x 25.5 mm` rear torso pocket |
 | `7.2 V / 7.4 V` Motor Battery Pack + Charger | 1 | EUR 15 - 25 | EUR 15 - 25 | Fits `51 x 86 x 15 mm` rear torso pocket |
 | 3D-Printed PLA Enclosure (~`0.9 - 1.1 kg`, see Section 3) | 7 pcs | EUR 18 - 25 | EUR 18 - 25 | ~1 kg PLA spool |
@@ -94,4 +94,4 @@ Computed directly from the binary `.stl` mesh volumes in `shatrix/rpi5_robot_ope
 ## 4. Planned Upgrade Cost Deltas
 
 - **Single-battery power upgrade (Option A):** ~**EUR 68** parts (Waveshare UPS Module 3S + 3x 18650 + 12.6 V 2 A CC/CV charger + Hobbywing UBEC 5A V2-Air + inline fuse + DC5521 panel jack) replacing the Anker power bank + 7.4 V motor pack (~EUR 45-65). See [Power Supply Plan](plans/POWER_SUPPLY_PLAN.md) for verified DE/EU links, mechanical layout, and wiring.
-- **Conference speakerphone audio upgrade:** A wired USB conference speakerphone (e.g., Poly / Plantronics Calisto 3200, used/new EUR 20-50) replaces the USB audio dongle, mini mic, and dual side speakers (~EUR 20-30 retail / EUR 9.00 budget).
+- **Conference speakerphone audio upgrade (INSTALLED 2026-12-31):** Wired USB conference speakerphone (**Poly / Plantronics Calisto 3200**, `047f:014c`, EUR 20-50 used/new) installed in the head enclosure, replacing the legacy C-Media USB audio dongle, mini mic, and dual side speakers (~EUR 20-30 retail / EUR 9.00 budget). Both hardware options remain supported automatically in software.

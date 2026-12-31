@@ -3,8 +3,8 @@
 # detect-audio.sh - Detect USB Audio device and return ALSA device string
 ################################################################################
 
-# Try to find USB Audio device
-USB_CARD=$(aplay -l | grep -i "USB Audio" | head -n 1 | sed -n 's/card \([0-9]\+\):.*/\1/p')
+# Try to find USB Audio / conference speakerphone device
+USB_CARD=$(aplay -l 2>/dev/null | grep -iE "USB Audio|USB-Audio|Calisto|Plantronics|Poly|Jabra|Speakerphone" | head -n 1 | sed -n 's/card \([0-9]\+\):.*/\1/p')
 
 if [ -n "$USB_CARD" ]; then
     echo "plughw:${USB_CARD},0"

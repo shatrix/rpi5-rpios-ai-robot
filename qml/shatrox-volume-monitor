@@ -1,29 +1,283 @@
-#!/bin/bash
-# Volume Monitor - Monitors speaker volume and updates status file
-# Used by QML display to show real-time volume indicator
+#!/usr/bin/env python3
+"""Volume Monitor & USB HID Media-Key Bridge for Shatrox.
 
-RUNTIME_DIR="/run/ai-robot"
-mkdir -p "$RUNTIME_DIR"
-STATUS_FILE="$RUNTIME_DIR/volume-status"
+1. Auto-detects the active USB audio / conference speakerphone ALSA card and
+   playback mixer control (Speaker -> PCM -> Master) and atomically writes
+   the volume percentage (0-100) to /run/ai-robot/volume-status for the QML
+   HUD and Android remote API.
+2. Listens to USB HID Consumer Control /dev/input/event* devices (such as the
+   Poly Calisto 3200 top +/- touch keys) on headless Linux without PipeWire/
+   PulseAudio so hardware volume taps adjust ALSA playback volume and reflect
+   immediately on the QML HUD and Android app.
+"""
 
-echo "Volume monitor starting - watching speaker volume"
+import os
+import re
+import select
+import signal
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
 
-while true; do
-    # Get current speaker volume percentage and mute state from ALSA
-    # amixer output example: "Front Left: Playback 18 [49%] [-19.00dB] [on]"
-    AMIXER_OUT=$(amixer -c 0 get Speaker 2>/dev/null)
-    if grep -q '\[off\]' <<< "$AMIXER_OUT"; then
-        VOLUME_PERCENT="0"
-    else
-        VOLUME_PERCENT=$(grep -o '\[[0-9]\+%\]' <<< "$AMIXER_OUT" | head -n 1 | tr -d '[]%')
-    fi
+RUNTIME_DIR = Path("/run/ai-robot")
+STATUS_FILE = RUNTIME_DIR / "volume-status"
+PLAYBACK_CONTROLS = ("Speaker", "PCM", "Master")
+AUDIO_CARD_RE = re.compile(
+    r"card\s+(\d+):[^\n]*(?:USB Audio|USB-Audio|Calisto|Plantronics|Poly|P3200|Jabra|Anker|Speakerphone)",
+    re.IGNORECASE,
+)
+HID_DEVICE_TOKENS = (
+    "calisto",
+    "plantronics",
+    "poly",
+    "p3200",
+    "jabra",
+    "anker",
+    "speakerphone",
+    "usb audio",
+)
 
-    if [ -n "$VOLUME_PERCENT" ]; then
-        # Atomically update volume status file so QML never reads a truncated write
-        TMP_FILE="${STATUS_FILE}.tmp.$$"
-        echo "$VOLUME_PERCENT" > "$TMP_FILE" && mv -f "$TMP_FILE" "$STATUS_FILE"
-    fi
+# Linux input_event on 64-bit (aarch64/x86_64): struct timeval (2x long) + u16 type + u16 code + s32 value
+INPUT_EVENT_FMT = "llHHi"
+INPUT_EVENT_SIZE = struct.calcsize(INPUT_EVENT_FMT)
+EV_KEY = 1
+KEY_MUTE = 113
+KEY_VOLUMEDOWN = 114
+KEY_VOLUMEUP = 115
 
-    # Check every 500ms (same as QML polling rate)
-    sleep 0.5
-done
+VOLUME_STEP_PERCENT = 5
+POLL_INTERVAL_S = 0.5
+HID_RESCAN_INTERVAL_S = 3.0
+
+
+def detect_audio_card():
+    """Return ALSA card index string for USB audio/speakerphone (default '0')."""
+    try:
+        res = subprocess.run(["aplay", "-l"], capture_output=True, text=True, timeout=1.5)
+        if res.returncode == 0 and res.stdout:
+            m = AUDIO_CARD_RE.search(res.stdout)
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
+    return "0"
+
+
+def parse_amixer_volume(output):
+    """Parse amixer sget output into integer percent (0-100) or None."""
+    if not output:
+        return None
+    if "[off]" in output and "[on]" not in output:
+        return 0
+    m = re.search(r"\[(\d+)%\]", output)
+    return int(m.group(1)) if m else None
+
+
+def read_playback_volume(card):
+    """Return (percent, control_name) for the first valid ALSA playback mixer."""
+    for ctrl in PLAYBACK_CONTROLS:
+        try:
+            res = subprocess.run(
+                ["amixer", "-c", str(card), "sget", ctrl],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+            )
+            if res.returncode == 0 and res.stdout:
+                pct = parse_amixer_volume(res.stdout)
+                if pct is not None:
+                    return pct, ctrl
+        except Exception:
+            continue
+    return None, None
+
+
+def write_status_atomic(percent, status_file=STATUS_FILE):
+    """Atomically write volume percentage for QML and robot_api."""
+    status_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = status_file.with_name(f"{status_file.name}.tmp.{os.getpid()}")
+    tmp.write_text(f"{int(percent)}\n", encoding="utf-8")
+    os.replace(tmp, status_file)
+
+
+def find_consumer_control_event_devices(proc_devices_text=None):
+    """Return list of /dev/input/eventN paths for USB audio/speakerphone volume keys."""
+    if proc_devices_text is None:
+        try:
+            proc_devices_text = Path("/proc/bus/input/devices").read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            return []
+
+    paths = []
+    for block in proc_devices_text.split("\n\n"):
+        name_m = re.search(r'^N:\s*Name="([^"]+)"', block, re.MULTILINE)
+        handlers_m = re.search(r"^H:\s*Handlers=(.+)$", block, re.MULTILINE)
+        if not name_m or not handlers_m:
+            continue
+        name_lower = name_m.group(1).lower()
+        if not any(tok in name_lower for tok in HID_DEVICE_TOKENS):
+            continue
+        if "consumer control" not in name_lower:
+            continue
+        for tok in handlers_m.group(1).split():
+            if tok.startswith("event"):
+                paths.append(f"/dev/input/{tok}")
+    return paths
+
+
+def parse_input_event(raw):
+    """Decode one raw Linux input_event struct into (ev_type, code, value) or None."""
+    if not raw or len(raw) < INPUT_EVENT_SIZE:
+        return None
+    _, _, ev_type, code, value = struct.unpack(INPUT_EVENT_FMT, raw[:INPUT_EVENT_SIZE])
+    return ev_type, code, value
+
+
+def should_handle_key_event(ev_type, code, value):
+    """Accept press+repeat for +/- volume, but press-only (no repeat) for mute."""
+    if ev_type != EV_KEY:
+        return False
+    if code == KEY_MUTE:
+        return value == 1
+    if code in (KEY_VOLUMEUP, KEY_VOLUMEDOWN):
+        return value in (1, 2)
+    return False
+
+
+def drain_hid_fd(fd, on_key, read_fn=os.read):
+    """Read pending input_event structs from non-blocking fd.
+
+    Returns True while fd stays open, or False on EOF (empty read) / OSError
+    so callers close the dead fd immediately and avoid select() busy-spinning.
+    """
+    try:
+        while True:
+            raw = read_fn(fd, INPUT_EVENT_SIZE)
+            if not raw:
+                return False
+            if len(raw) < INPUT_EVENT_SIZE:
+                return True
+            ev = parse_input_event(raw)
+            if ev is not None and should_handle_key_event(*ev):
+                on_key(ev[1])
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+
+
+def apply_hid_volume_key(code, card, control):
+    """Translate KEY_VOLUMEUP / KEY_VOLUMEDOWN / KEY_MUTE into an amixer update."""
+    if not control:
+        return None
+    if code == KEY_VOLUMEUP:
+        cmd = ["amixer", "-c", str(card), "set", control, f"{VOLUME_STEP_PERCENT}%+", "unmute"]
+    elif code == KEY_VOLUMEDOWN:
+        cmd = ["amixer", "-c", str(card), "set", control, f"{VOLUME_STEP_PERCENT}%-"]
+    elif code == KEY_MUTE:
+        cmd = ["amixer", "-c", str(card), "set", control, "toggle"]
+    else:
+        return None
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=1.5)
+        if res.returncode == 0:
+            return parse_amixer_volume(res.stdout)
+    except Exception:
+        pass
+    return None
+
+
+def main():
+    running = True
+
+    def _stop(_signum, _frame):
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    print("Volume monitor starting - watching ALSA playback volume and USB HID volume keys", flush=True)
+    open_fds = {}  # path -> fd
+    last_hid_scan = 0.0
+    last_poll = 0.0
+    last_written = None
+    card = detect_audio_card()
+    active_ctrl = None
+
+    def _close_fd(path):
+        fd = open_fds.pop(path, None)
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def _sync_hid_devices():
+        wanted = set(find_consumer_control_event_devices())
+        for stale in list(open_fds.keys()):
+            if stale not in wanted:
+                _close_fd(stale)
+        for path in sorted(wanted):
+            if path in open_fds:
+                continue
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                open_fds[path] = fd
+                print(f"Listening for USB HID volume keys on {path}", flush=True)
+            except OSError:
+                pass
+
+    try:
+        while running:
+            now = time.monotonic()
+            if (now - last_hid_scan) >= HID_RESCAN_INTERVAL_S:
+                _sync_hid_devices()
+                last_hid_scan = now
+
+            if (now - last_poll) >= POLL_INTERVAL_S:
+                card = detect_audio_card()
+                pct, ctrl = read_playback_volume(card)
+                if ctrl:
+                    active_ctrl = ctrl
+                if pct is not None and pct != last_written:
+                    write_status_atomic(pct)
+                    last_written = pct
+                last_poll = now
+
+            wait_s = max(0.05, POLL_INTERVAL_S - (time.monotonic() - last_poll))
+            if open_fds:
+                try:
+                    ready, _, _ = select.select(list(open_fds.values()), [], [], wait_s)
+                except (OSError, ValueError):
+                    ready = []
+                fd_to_path = {fd: p for p, fd in open_fds.items()}
+
+                def _handle_key(code):
+                    nonlocal card, active_ctrl, last_written
+                    if not active_ctrl:
+                        card = detect_audio_card()
+                        _, active_ctrl = read_playback_volume(card)
+                    new_pct = apply_hid_volume_key(code, card, active_ctrl)
+                    if new_pct is None:
+                        new_pct, _ = read_playback_volume(card)
+                    if new_pct is not None:
+                        write_status_atomic(new_pct)
+                        last_written = new_pct
+
+                for fd in ready:
+                    path = fd_to_path.get(fd)
+                    if not drain_hid_fd(fd, _handle_key):
+                        if path:
+                            _close_fd(path)
+            else:
+                time.sleep(wait_s)
+    finally:
+        for path in list(open_fds.keys()):
+            _close_fd(path)
+
+
+if __name__ == "__main__":
+    main()

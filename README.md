@@ -121,7 +121,7 @@ Services start automatically after reboot.
 | **Storage** | 16 GB+ SD card or NVMe SSD (32 GB+ recommended) |
 | **Display** | 3.5" SPI Touch Display (`piscreen` compatible, 480x320) |
 | **Camera** | Raspberry Pi Camera Module 3 (IMX708), mounted upside down (`--rotation 180`) |
-| **Audio** | USB microphone and USB speakers |
+| **Audio** | Wired USB conference speakerphone (recommended: Poly/Plantronics Calisto 3200 with hardware AEC/AGC) or USB audio adapter + microphone + speakers (auto-detected: 16 kHz native or 48 kHz decimated; `Speaker`/`PCM`/`Master` mixers) |
 | **Buttons** | K1=GPIO 5, K2=GPIO 6, K3=GPIO 13, K4=GPIO 19, K8=GPIO 26 |
 | **Motor HAT** | Waveshare Motor Driver HAT (I2C1, PCA9685 at `0x40`, TB6612FNG) |
 | **Drive** | 4x DC geared motors with 48 mm Mecanum wheels (left/right channels), 7.2V motor battery |
@@ -142,7 +142,7 @@ See [docs/HARDWARE_CONNECTIONS.md](docs/HARDWARE_CONNECTIONS.md) for the complet
 - **Hands-free conversation:** "Hey Jarvis" wake word followed by natural speech; VAD detects the end of the utterance automatically. After every reply the robot opens a 5 s follow-up window without requiring the wake word again; say "that's all", "thank you", or "stop listening" to end the conversation.
 - **Push-to-talk fallback and barge-in:** Hold K1 to speak; press K1 again to stop if release detection is missed. Pressing K1 while the robot is thinking or speaking cancels the active LLM/TTS/action and starts listening immediately (with pre-roll capture).
 - **Emergency stop while moving:** When exploring or vision-navigating, K1 immediately stops the robot and cancels the motion task; the next K1 press talks normally. While moving, always-listening stop phrases (`stop`, `halt`, `cancel`, ...) also work without the wake word, with an optional double-clap trigger.
-- **Offline ASR (Phase 2C):** Primary speech recognition uses **NVIDIA Parakeet TDT-CTC 110M EN-36000 INT8** via `sherpa-onnx` (`asr_engine.py`, `[asr] backend = parakeet`, `/usr/share/asr-models/parakeet-tdt-ctc-110m-en-int8`, `6.5%` human WER / `27/30` router / `126 ms` p50 on Pi 5; see [docs/results/VOICE_PHASE2C_RESULTS.md](docs/results/VOICE_PHASE2C_RESULTS.md)). VOSK `vosk-model-small-en-us-0.15` at `/usr/share/vosk-models/default` stays loaded for streaming stop-control grammar during motion and as a one-step rollback (`[asr] backend = vosk`). Wake word detection uses filtered 48 kHz -> 16 kHz decimation and automatically reopens the PortAudio/USB audio stream (restoring mic capture gain) if the USB audio adapter is unplugged and reconnected.
+- **Offline ASR (Phase 2C):** Primary speech recognition uses **NVIDIA Parakeet TDT-CTC 110M EN-36000 INT8** via `sherpa-onnx` (`asr_engine.py`, `[asr] backend = parakeet`, `/usr/share/asr-models/parakeet-tdt-ctc-110m-en-int8`, `6.5%` human WER / `27/30` router / `126 ms` p50 on Pi 5; see [docs/results/VOICE_PHASE2C_RESULTS.md](docs/results/VOICE_PHASE2C_RESULTS.md)). VOSK `vosk-model-small-en-us-0.15` at `/usr/share/vosk-models/default` stays loaded for streaming stop-control grammar during motion and as a one-step rollback (`[asr] backend = vosk`). Wake word detection auto-negotiates native 16 kHz capture (e.g., Poly Calisto 3200, zero decimation overhead) or filtered 48 kHz -> 16 kHz decimation (legacy USB audio adapters) and automatically reopens the PortAudio/USB audio stream (restoring `Mic`/`Headset` capture state) if the USB audio device is unplugged and reconnected.
 - **Offline streaming TTS:** `llama-server` responses stream token-by-token into sentence-chunked Piper voice output (`tts_stream.py`) at `/usr/share/piper-voices/default.onnx`; playback is process-group cancellable and only completed spoken sentences are kept in history. Legacy `/usr/local/bin/speak` remains as fallback.
 - **Unified multimodal model:** `llama-server` serves text, tool calling, and vision from one pinned model, avoiding model swaps on 4 GB RAM. `llama-server.service` disables llama.cpp's prompt cache (`--cache-ram 0`), and setup installs `vm.swappiness = 10` (`/etc/sysctl.d/99-ai-robot.conf`) so RSS and swap stay flat under continuous use.
 - **Optional Ollama backend:** Switch `[llm] backend = ollama` for local `qwen3.5:0.8b-q8_0` or a network Ollama server with automatic fallback.
@@ -307,8 +307,9 @@ no-LLM spoken echo; see
 [docs/plans/REPEAT_COMMAND_PLAN.md](docs/plans/REPEAT_COMMAND_PLAN.md). Phase 2C
 Parakeet ASR is implemented and validated (see
 [docs/results/VOICE_PHASE2C_RESULTS.md](docs/results/VOICE_PHASE2C_RESULTS.md));
-Phase 2A/2B acoustic robustness remains deferred pending the USB conference
-speaker in [docs/plans/VOICE_ROADMAP.md](docs/plans/VOICE_ROADMAP.md).
+the Poly Calisto 3200 USB conference speakerphone is installed with
+auto-detecting audio support and live Phase 2A/2B acoustic verification is
+tracked in [docs/plans/VOICE_ROADMAP.md](docs/plans/VOICE_ROADMAP.md).
 
 ### Runtime Services
 
@@ -1033,15 +1034,22 @@ Expected overlay: `dtoverlay=piscreen,speed=18000000,drm,rotate=0,penirq_recheck
 
 ```bash
 aplay -l
+arecord -l
 /usr/local/bin/speak "Testing audio"
-amixer -c 0 sget Mic        # Capture gain is 30 / Auto Gain Control on after boot
+amixer -c 0                   # Conference speakerphones expose PCM/Headset; legacy USB dongles expose Speaker/Mic
 cat /etc/asound.conf
 sudo systemctl status shatrox-volume-monitor
 ```
 
-If the microphone was re-plugged and sounds quiet, restore the capture gain:
+If capture was muted or a legacy USB microphone sounds quiet after replugging:
 
 ```bash
+# Conference speakerphone (e.g. Poly Calisto 3200)
+sudo amixer -c 0 set PCM 80% unmute
+sudo amixer -c 0 sset Headset cap
+
+# Legacy USB audio dongle (e.g. C-Media)
+sudo amixer -c 0 set Speaker 80% unmute
 sudo amixer -c 0 cset name='Mic Capture Volume' 30
 sudo amixer -c 0 cset name='Mic Capture Switch' on
 ```

@@ -271,6 +271,45 @@ if command -v gpioinfo >/dev/null 2>&1; then
     fi
 fi
 
+# 6b. USB audio device + playback/capture mixer presence check
+AUDIO_PB_LINE=$(aplay -l 2>/dev/null | grep -iE "USB Audio|USB-Audio|Calisto|Plantronics|Poly|P3200|Jabra|Speakerphone" | head -n 1 || true)
+AUDIO_CAP_LINE=$(arecord -l 2>/dev/null | grep -iE "USB Audio|USB-Audio|Calisto|Plantronics|Poly|P3200|Jabra|Speakerphone" | head -n 1 || true)
+if [ -n "$AUDIO_PB_LINE" ] && [ -n "$AUDIO_CAP_LINE" ]; then
+    AUDIO_CARD=$(sed -n 's/card \([0-9]\+\):.*/\1/p' <<< "$AUDIO_PB_LINE")
+    AUDIO_CARD=${AUDIO_CARD:-0}
+    AUDIO_CTRL=""
+    AUDIO_VOL=""
+    for ctrl in Speaker PCM Master; do
+        OUT=$(amixer -c "$AUDIO_CARD" sget "$ctrl" 2>/dev/null || true)
+        if grep -q '\[[0-9]\+%\]' <<< "$OUT"; then
+            AUDIO_CTRL="$ctrl"
+            AUDIO_VOL=$(grep -o '\[[0-9]\+%\]' <<< "$OUT" | head -n 1 | tr -d '[]%')
+            break
+        fi
+    done
+    CAP_STATE="unverified"
+    for cap_ctrl in Headset Mic; do
+        CAP_OUT=$(amixer -c "$AUDIO_CARD" sget "$cap_ctrl" 2>/dev/null || true)
+        if [ -n "$CAP_OUT" ]; then
+            if grep -q '\[on\]' <<< "$CAP_OUT"; then
+                CAP_STATE="${cap_ctrl}=on"
+            elif grep -q '\[off\]' <<< "$CAP_OUT"; then
+                CAP_STATE="${cap_ctrl}=off"
+            fi
+            break
+        fi
+    done
+    if [ -n "$AUDIO_CTRL" ] && [[ "$CAP_STATE" != *"=off" ]]; then
+        pass "USB audio devices & mixers ready on card ${AUDIO_CARD} (playback=${AUDIO_CTRL} ${AUDIO_VOL}%, capture=${CAP_STATE})"
+    elif [[ "$CAP_STATE" == *"=off" ]]; then
+        warn "USB audio capture is muted on card ${AUDIO_CARD} (${CAP_STATE})"
+    else
+        warn "USB audio detected on card ${AUDIO_CARD} but no playback mixer control (Speaker/PCM/Master) found"
+    fi
+else
+    fail "USB audio playback or capture device missing (aplay/arecord)"
+fi
+
 # 7. Camera capture check (prefers persistent camera hub when enabled; falls back to rpicam-still)
 CAM_CMD=$(command -v rpicam-still || command -v libcamera-still || true)
 CAM_OK=false

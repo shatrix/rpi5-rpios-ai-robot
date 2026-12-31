@@ -111,8 +111,10 @@ Verified available/readable sources on the target robot:
 - `nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status` -> Wi-Fi/Ethernet
   state (preferred over `iwgetid`, which is not installed)
 - `rpicam-hello --list-cameras` -> detects IMX708 quickly without capturing
-- `aplay -l`, `arecord -l`, `amixer -c 0 sget Speaker` -> USB audio presence
-  and mixer state. Note: while `ai-chatbot` holds the microphone,
+- `aplay -l`, `arecord -l`, `amixer -c <card> sget <Speaker|PCM|Master>` -> USB
+  audio presence and auto-detected playback mixer state (supports both USB
+  conference speakerphones such as Poly Calisto 3200 using `PCM` and legacy USB
+  audio adapters using `Speaker`). Note: while `ai-chatbot` holds the microphone,
   `arecord -l` reports `Subdevices: 0/1`; this is expected/busy, not a
   microphone fault. Use service/card presence rather than trying to open the
   busy capture device.

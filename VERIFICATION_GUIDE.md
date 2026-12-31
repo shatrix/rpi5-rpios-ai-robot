@@ -48,6 +48,7 @@ Should show: "Command category detected: TIME_COMMAND" followed by direct tool e
 **Expected:**
 - ASR-tolerant absolute volume values are recognized as `VOLUME_COMMAND` even if "set" is dropped/misheard ("volume to forty percent", "sit volume to forty percent").
 - Parsed directly by `parse_volume_percentage()` and executed via `set_volume()` with **no LLM call** (fast, deterministic).
+- ALSA playback control is auto-detected in order `Speaker` -> `PCM` -> `Master` (supporting both USB conference speakerphones like Poly Calisto 3200 using `PCM` and legacy USB audio dongles using `Speaker`), and `shatrox-volume-monitor` reflects both voice/Android changes and physical speakerphone `+`/`-` buttons on the QML HUD and Android app.
 - Volume sets to 40%; response: "Volume is set to 40 percent."
 
 **Alternative absolute tests:**
