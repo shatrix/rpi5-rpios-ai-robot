@@ -38,6 +38,8 @@ cat >> "$CONFIG_FILE" << 'EOF'
 ################################################################################
 
 # 3.5" SPI Touch Display (piscreen)
+# Keep rotate=0: Head V2.3 mounts the panel rotated 180 physically and the QML
+# UI compensates via root displayRotation=180 (changing both would double-rotate).
 dtoverlay=piscreen,speed=18000000,drm,rotate=0,penirq_recheck_delay_usecs=100
 dtparam=spi=on
 dtparam=i2c_arm=on

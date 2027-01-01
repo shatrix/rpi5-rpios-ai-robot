@@ -29,7 +29,7 @@
 //                        * Covers the 90 mm wide forehead opening with 2x M2.5
 //                          screws into internal base bosses; 11.4 x 11.4 mm square
 //                          lens/VCM opening, no PCB mounting holes, 0 deg vertical
-//                          (--rotation 180)
+//                          (camera rotated 180 deg vs Head V1; software rotation 0)
 //                        * Removable forward after lid off -> display slides up
 //                          along its 8.5-degree tilted rails
 //                        * Camera pocket open at rear + bottom side for CSI ribbon
@@ -154,7 +154,7 @@ cam_square_w = 11.0;          // Square lens/VCM housing measured on module
 cam_square_clear = 0.4;       // 0.2 mm/side print clearance -> 11.4 x 11.4 opening
 cam_square_opening = cam_square_w + cam_square_clear;
 cam_lens_z_offset = -2.47;    // Shift opening down/away from top wall (lens-side orientation used in head)
-cam_z = 78.0;                 // 0 deg vertical (--rotation 180)
+cam_z = 78.0;                 // 0 deg vertical (camera rotated 180 vs Head V1 -> software rotation 0)
 cam_bay_w = 90.0;             // Clear forehead opening for 85.5 mm display PCB slide
 cam_plate_w = 104.0;          // Front plate overlap (7 mm each side of opening)
 cam_plate_h = split_z - forehead_z - 0.2; // 27.8 mm (top at z=91.8)

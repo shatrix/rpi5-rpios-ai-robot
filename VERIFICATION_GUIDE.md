@@ -18,6 +18,25 @@ Should show: "Camera command - executing directly (no LLM needed)"
 
 ---
 
+## Test 1b: Camera Orientation (Head V2.3)
+
+Head V2.3 mounts the Camera Module 3 rotated 180 degrees relative to Head V1, so the default camera software rotation is **0 degrees** (`[camera] rotation_180 = false`). This must cover the camera hub stills/lores/FPV streams, assistant captures, vision navigation, diagnostics, and the legacy `rpicam-*` fallback paths.
+
+```bash
+grep -n 'rotation_180' /etc/ai-chatbot/config.ini
+sudo python3 /usr/local/bin/camera_hub.py --status
+sudo systemctl status shatrox-camera ai-chatbot shatrox-api --no-pager
+```
+
+**Expected:**
+- `/etc/ai-chatbot/config.ini` shows `rotation_180 = false` under `[camera]`.
+- `camera_hub.py --status` reports `"rotation_180": false` (and the journal shows `rotation_180=False` on the next camera wake).
+- Take a camera capture/vision command or open Android live view; the room image, `/run/ai-robot/latest-photo.jpg` QML overlay, and VLM description must all be upright to the viewer.
+- Verify the legacy fallback path (when `[camera] hub_enabled = false`): `rpicam-still`/`rpicam-vid` commands must include `--rotation 0`; temporarily stop `shatrox-camera` if testing directly. Camera hub fallback still path is covered by `pytest -q` (`test_camera_hub.py`, `test_vision_navigation.py`).
+- **Rollback to legacy Head V1 upside-down camera mounting:** set `rotation_180 = true` in `/etc/ai-chatbot/config.ini`, then restart `shatrox-camera`, `ai-chatbot`, and `shatrox-api` (`sudo systemctl restart shatrox-camera ai-chatbot shatrox-api`).
+
+---
+
 ## Test 2: Time/Date Commands (Instant Direct Execution)
 
 **Try these variations:**
@@ -98,6 +117,28 @@ VOLUME command - executing directly (percent=40, no LLM needed)
 sudo journalctl -u ai-chatbot -f | grep -E "No speech|clear"
 ```
 Should show: "No speech detected" followed by state returning to wake_listening
+
+---
+
+## Test 4c: Display Orientation and Touch (Head V2.3 Inverted Panel)
+
+Head V2.3 mounts the 3.5" SPI display rotated 180 degrees in the tilted side rails (26-pin ribbon/header edge at top for front cable clearance). The QML UI rotates all visual layers via its root `displayRotation: 180`; the `piscreen` overlay stays `rotate=0`.
+
+```bash
+grep -n "displayRotation" /usr/share/shatrox/shatrox-display.qml
+grep -E 'piscreen|rotate' /boot/firmware/config.txt
+grep -n "QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS" /usr/local/bin/shatrox-display-start
+sudo systemctl restart shatrox-display
+cat /run/ai-robot/display.log
+```
+
+**Expected:**
+- QML contains `readonly property int displayRotation: 180`; `display.log` reports `displayRotation=180 deg`.
+- Overlay line is `dtoverlay=piscreen,speed=18000000,drm,rotate=0,penirq_recheck_delay_usecs=100` (never combine with overlay `rotate=180`).
+- Touch config remains `QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS="rotate=0:invertx=1"`.
+- Boot splash, idle face, top HUD, Q&A drawer, camera viewfinder overlay, and Android pairing QR overlay all appear upright to the viewer.
+- Tap all four screen corners and the face; confirm the full-face laugh handler/touch-monitor behavior still works and a camera capture displays upright in the viewfinder.
+- **Rollback to upright display mounting:** set `displayRotation: 0` in `qml/shatrox-display.qml`, run `sudo ./setup.sh --force --step 08`, and restart `shatrox-display`; leave the overlay and touch parameters unchanged.
 
 ---
 

@@ -24,7 +24,9 @@ echo "" >> "$LOG_FILE"
 export QT_QPA_PLATFORM=eglfs
 export QT_QPA_EGLFS_INTEGRATION=eglfs_kms
 # Let libinput handle touch (it auto-detects the touchscreen)
-# But add transformation for proper coordinate mapping
+# Head V2.3 mounts the panel rotated 180 deg; shatrox-display.qml rotates the
+# whole UI via its root displayRotation, so keep this panel/touch transform
+# unchanged (and keep piscreen overlay rotate=0).
 export QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS="rotate=0:invertx=1"
 export QT_LOGGING_RULES="qt.qpa.input=true;qt.qpa.input.events=true"
 export QML_XHR_ALLOW_FILE_READ=1

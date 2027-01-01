@@ -119,8 +119,8 @@ Services start automatically after reboot.
 |-----------|-------------|
 | **Board** | Raspberry Pi 5 (4 GB RAM minimum, 8 GB recommended for development) |
 | **Storage** | 16 GB+ SD card or NVMe SSD (32 GB+ recommended) |
-| **Display** | 3.5" SPI Touch Display (`piscreen` compatible, 480x320) |
-| **Camera** | Raspberry Pi Camera Module 3 (IMX708), mounted upside down (`--rotation 180`) |
+| **Display** | 3.5" SPI Touch Display (`piscreen` compatible, 480x320; mounted rotated 180 deg in Head V2.3, QML rotates UI 180) |
+| **Camera** | Raspberry Pi Camera Module 3 (IMX708); Head V2.3 camera is rotated 180 deg vs Head V1, default software rotation 0 (`[camera] rotation_180 = false`; legacy V1 `true` restores 180 deg) |
 | **Audio** | Wired USB conference speakerphone (recommended: Poly/Plantronics Calisto 3200 with hardware AEC/AGC) or USB audio adapter + microphone + speakers (auto-detected: 16 kHz native or 48 kHz decimated; `Speaker`/`PCM`/`Master` mixers) |
 | **Buttons** | K1=GPIO 5, K2=GPIO 6, K3=GPIO 13, K4=GPIO 19, K8=GPIO 26 |
 | **Motor HAT** | Waveshare Motor Driver HAT (I2C1, PCA9685 at `0x40`, TB6612FNG) |
@@ -319,12 +319,12 @@ tracked in [docs/plans/VOICE_ROADMAP.md](docs/plans/VOICE_ROADMAP.md).
 | `ollama.service` | Optional alternative LLM runtime when `[llm] backend = ollama` |
 | `ai-chatbot.service` | Wake word, audio capture/VAD, Parakeet/VOSK ASR (`asr_engine.py`), router, LLM/VLM client, camera, filler audio, Piper TTS, on-demand explore depth-worker manager (spawns only while exploring; no 11th service) |
 | `shatrox-buttons.service` | GPIO button monitor -> chatbot socket commands or direct display/TTS actions |
-| `shatrox-display.service` | Qt5 EGLFS/KMS QML robot face (`480x320`) |
+| `shatrox-display.service` | Qt5 EGLFS/KMS QML robot face (`480x320`, root `displayRotation: 180` for inverted Head V2.3 panel) |
 | `shatrox-touch-monitor.service` | ADS7846 interrupt watcher for reliable touch detection |
 | `shatrox-volume-monitor.service` | ALSA speaker volume watcher for the QML volume badge |
 | `shatrox-motor-control.service` | PCA9685 drive, 10 Hz dual-ultrasonic monitoring, avoidance, explore mode + TTL-guarded visual clearance hints, motor socket |
 | `startup-sound.service` | Oneshot boot greeting and initial speaker volume |
-| `shatrox-camera.service` | Persistent Picamera2 dual-stream camera hub (`640x480` main + `320x240` lores RGB, `/run/ai-robot/camera-hub.sock`, idle auto-sleep) |
+| `shatrox-camera.service` | Persistent Picamera2 dual-stream camera hub (`640x480` main + `320x240` lores RGB, orientation via `[camera] rotation_180` default `false`/0 deg for Head V2.3, `/run/ai-robot/camera-hub.sock`, idle auto-sleep) |
 | `shatrox-api.service` | HTTPS remote API + mDNS discovery, TLS pairing/token revocation, SSE live updates, diagnostics proxy, MJPEG teleop stream, confirmed power actions |
 
 ### Runtime IPC and Paths
@@ -554,7 +554,7 @@ Restart `ai-chatbot` after changing backend settings. Network Ollama mode falls 
 Key runtime defaults:
 
 - `[llm] think = false`, `keep_alive = -1`, `num_ctx = 2048`, `max_tokens = 60`
-- `[camera] vision_resolution = 336x252`, `nav_vision_resolution = 224x168`, `nav_capture_timeout_ms = 50`, `nav_jpeg_quality = 75`, `nav_immediate_capture = true`, `hub_enabled = true`, `hub_idle_timeout = 15`, `hub_fps = 10`
+- `[camera] vision_resolution = 336x252`, `nav_vision_resolution = 224x168`, `nav_capture_timeout_ms = 50`, `nav_jpeg_quality = 75`, `nav_immediate_capture = true`, `hub_enabled = true`, `hub_idle_timeout = 15`, `hub_fps = 10`, `rotation_180 = false`
 - `[vision_nav] fast_tracker_enabled = true`, `model_path = /usr/share/yolo-models/yolo11n_320.onnx`, `target_fps = 12`; `[world_state] enabled = true`, `max_entries = 20`, `ttl_seconds = 600`
 - `[visual_explore] enabled = true`, `model_path = /usr/share/yolo-models/depth_anything_v2_small_uint8.onnx`, `input_width = 168`, `input_height = 126`, `num_threads = 3`, `target_fps = 10`, `hint_ttl_s = 0.6`
 - `[wake_word] model_path = /usr/share/openwakeword-models/hey_jarvis_v0.1.onnx`, `threshold = 0.5`, `audio_auto_gain = 0`, `audio_noise_suppression = 0`
@@ -575,6 +575,7 @@ Configured under `[vision_nav]`, `[world_state]`, and `[camera]`; `VISION_SEARCH
 | `[world_state] enabled` / `max_entries` / `ttl_seconds` | `true` / `20` / `600` | Rolling in-RAM room memory (`/run/ai-robot/world_state.json`, never logged to disk); `false` disables recording and recall |
 | `[camera] nav_vision_resolution` | `224x168` | System 2 VLM nav frame size (`280x210` legacy baseline) |
 | `[camera] nav_capture_timeout_ms` / `nav_jpeg_quality` / `nav_immediate_capture` | `50` / `75` / `true` | Fallback `rpicam-still` nav capture tuning when `hub_enabled = false` |
+| `[camera] rotation_180` | `false` | Camera software 180-deg flip across hub, MJPEG, stills, vision, and diagnostic fallbacks; `false` = 0 deg for Head V2.3, `true` restores legacy Head V1 180-deg mounting (restart `shatrox-camera`, `ai-chatbot`, `shatrox-api`) |
 
 - **Two-speed perception:** `come here` uses zero-blur 45-degree step-and-peek acquisition when searching, then System 1 continuous `drive_twist` visual servoing over `camera_hub` `320x240` lores frames (~22 Hz warm detector loop on Pi 5, gated by `< 70 C` and `MemAvailable >= 400 MiB`); immediate/first-frame or full-width person arrivals are sanity-checked with one System 2 VLM frame (`_verify_person_with_vlm`) to reject close-up furniture false positives before declaring arrival, while normal multi-frame approaches stay on System 1; `find <COCO item>` runs a zero-blur 8-position 45-degree step-and-peek scan (3 sharp frames per position, 2-hit confirmation, ~5 s full 360 deg, checking last-known `world_state` side first, stopping facing the target on hit, restoring heading on miss). Open-vocabulary items (e.g. `find my keys`) or `fast_tracker_enabled = false` escalate/fall back cleanly to System 2 `Qwen3.5-0.8B` VLM (`temperature=0.0`, `num_predict=8`).
 - **Spatial awareness & recall:** `"what is around you"` combines a live 1-frame System 1 scan with live dual ultrasonic sensors deterministically; `"what blocked you"` and `"what did you see earlier"` answer deterministically from `/run/ai-robot/world_state.json`; specific `"did you see ..."` questions use a strictly grounded physical-robot prompt; normal chat stays token-neutral.
@@ -970,7 +971,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 </tr>
 </table>
 
-3D printable enclosure files (OpenSCAD sources, production STLs, and Head V2.3 flat-Pi camera-above draft) are included in [`cad/`](cad/README.md).
+3D printable enclosure files (OpenSCAD sources, production STLs, Head V2.3 flat-Pi camera-above draft, and the Bambu Lab A1 PETG print project `cad/stl/robot-v2.3mf`) are included in [`cad/`](cad/README.md).
 
 ---
 
@@ -980,7 +981,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 |------|----------|
 | `python/` | Runtime daemons: `robot_ipc.py`, `ai-chatbot.py`, `asr_engine.py`, `tts_stream.py`, `voice_metrics.py`, `system_tools.py`, `system_diagnostics.py`, `web_search.py`, `repeat_command.py`, `filler_audio.py`, `stop_control.py`, `shatrox-buttons.py`, `motor_controller.py`, `WavesharePCA9685.py`, `robot_api.py`, `camera_hub.py`, `camera_lease.py`, `fast_vision.py`, `world_state.py`, `depth_clearance.py` |
 | `android/` | Native Android companion app (Kotlin, Jetpack Compose, Material 3, TLS pinning, QR pairing, MJPEG live view, diagnostics, power, light/dark brand themes, Gradle wrapper, unit/instrumented tests) |
-| `qml/` | Tactile Amber robot face (including pairing overlay) and display/touch/volume helpers |
+| `qml/` | Tactile Amber robot face (including pairing overlay and root 180-degree display rotation) and display/touch/volume helpers |
 | `services/` | systemd units (`llama-server`, `ai-chatbot`, `shatrox-camera`, `shatrox-api`, display/buttons/motor/monitors/sound), Ollama override drop-in |
 | `scripts/` | Setup steps `00`-`11` and state helper library |
 | `scripts-helpers/` | `speak`, `explore`, `detect-audio.sh`, `startup-sound.sh`, `test-motors.sh`, `verify-robot.sh`, `add-wifi.sh`, `voice-bench`, `voice-bench-corpus.json`, `record-human-corpus`, deprecated `import-ollama-models.sh` |
@@ -988,7 +989,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 | `tools/phase1-gates/` | Curated Phase 1 gate/soak/acoustic regression harnesses; not installed at runtime (see its `README.md`) |
 | `tools/vision-nav-bench.py` | Reproducible nav capture/VLM latency and answer benchmark harness |
 | `brand/` | Visual identity: Rox mascot, Shatrox lockups, app icon, brand sheet, SIL OFL fonts, vector sources, build script, and usage rules |
-| `cad/` | Complete 3D-printable enclosure: OpenSCAD sources (`cad/scad/`), production STLs (`cad/stl/`), print guide (`cad/README.md`), and Head V2.3 flat-Pi camera-above Poly Calisto 3200 draft (`cad/docs/`) |
+| `cad/` | Complete 3D-printable enclosure: OpenSCAD sources (`cad/scad/`), production STLs + Bambu Lab A1 PETG project (`cad/stl/robot-v2.3mf`), print guide (`cad/README.md`), and Head V2.3 flat-Pi camera-above Poly Calisto 3200 draft (`cad/docs/`) |
 | `tests/` | Unit, contract, privacy, and mocked-E2E suites |
 | `docs/` | [Documentation Index](docs/README.md): current reference docs at top level (`HARDWARE_CONNECTIONS.md`, `BOM.md`, `VOICE_ARCHITECTURE.md`, `ANDROID_APP.md`), plans/roadmaps in `plans/`, and baselines/results/validation records in `results/` |
 | `.github/workflows/ci.yml` | Continuous integration |
@@ -1027,9 +1028,12 @@ If it is still stuck, `sudo systemctl restart ai-chatbot` restores `wake_listeni
 ```bash
 grep -E 'piscreen|dtparam=spi|dtparam=i2c' /boot/firmware/config.txt
 sudo journalctl -u shatrox-display -n 50 --no-pager
+cat /run/ai-robot/display.log
 ```
 
 Expected overlay: `dtoverlay=piscreen,speed=18000000,drm,rotate=0,penirq_recheck_delay_usecs=100`
+
+**Display upside down / Head V2.3 inverted mounting:** Head V2.3 installs the 3.5" module rotated 180 degrees in the tilted front rails (26-pin ribbon/header edge at top) so the display cables clear the front HAT/GPIO area. `qml/shatrox-display.qml` rotates all UI layers together with its root `displayRotation: 180`; keep the `piscreen` overlay at `rotate=0` and leave `QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS="rotate=0:invertx=1"` unchanged (do not combine kernel overlay rotation with QML rotation). To roll back to the original upright display mounting, set `displayRotation: 0` in the QML, redeploy via `sudo ./setup.sh --force --step 08`, and restart `shatrox-display`.
 
 ### Audio Not Working
 
@@ -1058,9 +1062,13 @@ sudo amixer -c 0 cset name='Mic Capture Switch' on
 ### Camera Not Working
 
 ```bash
-rpicam-still -o ~/camera-test.jpg --rotation 180 --nopreview --width 336 --height 252
+grep -n 'rotation_180' /etc/ai-chatbot/config.ini
+sudo python3 /usr/local/bin/camera_hub.py --status 2>/dev/null || true
+rpicam-still -o ~/camera-test.jpg --rotation 0 --nopreview --width 336 --height 252
 sudo journalctl -u ai-chatbot -n 100 --no-pager | grep -i camera
 ```
+
+**Camera upside down / Head V2.3 orientation:** Head V2.3 mounts the camera rotated 180 degrees relative to Head V1, so the default `[camera] rotation_180 = false` applies 0-degree software rotation (`rpicam-* --rotation 0`, Picamera2 identity transform). Keep this default for Head V2.3; set `rotation_180 = true` only for the legacy Head V1 mounting and restart `shatrox-camera`, `ai-chatbot`, and `shatrox-api`.
 
 ### Buttons or Ultrasonic Sensors Not Responding
 

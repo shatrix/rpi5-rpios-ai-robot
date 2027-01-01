@@ -113,7 +113,9 @@ systemd units on the Pi.
     snapshot from `/api/v1/camera/latest`.
   - Control live view ran `rpicam-vid --codec mjpeg --width 480 --height 360
     --framerate 8 --quality 55 --rotation 180 --nopreview --timeout 0` and
-    displayed real frames (Medium profile).
+    displayed real frames (Medium profile). *(Historical validation used the
+    legacy Head V1 180-deg camera orientation; current Head V2.3 default is
+    `[camera] rotation_180=false` -> `--rotation 0`.)*
   - Triggering `POST /api/v1/control/camera` while streaming succeeded
     (`ok=true`, ~14.9 s including capture + VLM description); camera lease
     preempted the stream, capture succeeded, and the app reconnected the

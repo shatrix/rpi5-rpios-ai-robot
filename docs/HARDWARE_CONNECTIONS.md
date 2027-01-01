@@ -16,8 +16,8 @@ Complete hardware wiring reference for the RPi5 AI Robot project.
 
 | Component | Interface | Connection |
 |-----------|-----------|------------|
-| **Display** | SPI | GPIO Header (SPI0) |
-| **Camera** | CSI | Camera Port (CSI-2) |
+| **Display** | SPI | GPIO Header (SPI0; Head V2.3 mounts module rotated 180 deg, QML compensates) |
+| **Camera** | CSI | Camera Port (CSI-2; Head V2.3 camera is rotated 180 deg vs Head V1, default software rotation 0) |
 | **Audio (Mic + Speaker)** | USB | Single USB Conference Speakerphone (recommended: Poly Calisto 3200) or USB Audio Adapter + Mic + Speakers |
 | **Buttons (5x)** | GPIO | GPIO 5, 6, 13, 19, 26 |
 | **Motor HAT** | I2C | GPIO 2 (SDA), GPIO 3 (SCL) |
@@ -54,6 +54,9 @@ Complete hardware wiring reference for the RPi5 AI Robot project.
 > dtparam=spi=on
 > ```
 
+> [!NOTE]
+> **Head V2.3 mounting orientation:** the 3.5" module is installed rotated 180 degrees in the base's tilted side rails (26-pin ribbon/header edge at top) so its ribbon clears the front GPIO/HAT wiring and the PCB seats fully in the rail rest. Keep the `piscreen` overlay at `rotate=0`; `qml/shatrox-display.qml` rotates the entire UI as one unit via root `displayRotation: 180` (set to `0` for the original upright mounting). The touch digitizer rotates with the module, so `QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS="rotate=0:invertx=1"` in `shatrox-display-start` stays unchanged. Do not enable overlay `rotate=180` while QML rotation is active.
+
 > [!CAUTION]
 > **Piscreen GPIO Conflicts - AVOID THESE PINS:**
 > The piscreen overlay and ADS7846 touch controller cause conflicts with certain GPIO pins. Using these pins for other purposes may cause phantom touch events or display issues:
@@ -82,7 +85,10 @@ Complete hardware wiring reference for the RPi5 AI Robot project.
 camera_auto_detect=1
 ```
 
-**Runtime ownership:** By default (`[camera] hub_enabled = true`), `shatrox-camera.service` (`python/camera_hub.py`) owns the CSI-2 pipeline via `picamera2` (180-degree flip, full-FoV `2304x1296` sensor mode, dual `640x480` main + `320x240` lores RGB888 streams, 15 s idle auto-sleep) and serves Android FPV, assistant captures, vision navigation, explore visual clearance (`depth_clearance.py` reads `snapshot_lores` RGB24 only, never opens CSI directly), and Pulse diagnostics concurrently over `/run/ai-robot/camera-hub.sock`. When rolled back (`hub_enabled = false` and `shatrox-camera` stopped), consumers fall back to `rpicam-still`/`rpicam-vid` arbitrated by `/run/ai-robot/camera.*` lease files; the optional visual clearance worker exits/backs off and explore uses ultrasonic/APF (or set `[visual_explore] enabled = false` explicitly).
+> [!NOTE]
+> **Head V2.3 camera orientation:** the Camera Module 3 is physically rotated 180 degrees compared with Head V1, so the default `[camera] rotation_180 = false` applies 0-degree software rotation. `shatrox-camera.service` uses Picamera2's identity transform (`Transform()`) and all `rpicam-still`/`rpicam-vid` fallback paths pass `--rotation 0`, keeping hub stills/lores/FPV, assistant captures, vision navigation, diagnostics, and Android MJPEG upright. Set `rotation_180 = true` only for the legacy Head V1 mounting (restores the 180-degree flip) and restart `shatrox-camera`, `ai-chatbot`, and `shatrox-api`.
+
+**Runtime ownership:** By default (`[camera] hub_enabled = true`), `shatrox-camera.service` (`python/camera_hub.py`) owns the CSI-2 pipeline via `picamera2` (orientation via `[camera] rotation_180`, default false/0 deg for Head V2.3; full-FoV `2304x1296` sensor mode, dual `640x480` main + `320x240` lores RGB888 streams, 15 s idle auto-sleep) and serves Android FPV, assistant captures, vision navigation, explore visual clearance (`depth_clearance.py` reads `snapshot_lores` RGB24 only, never opens CSI directly), and Pulse diagnostics concurrently over `/run/ai-robot/camera-hub.sock`. When rolled back (`hub_enabled = false` and `shatrox-camera` stopped), consumers fall back to `rpicam-still`/`rpicam-vid` arbitrated by `/run/ai-robot/camera.*` lease files; the optional visual clearance worker exits/backs off and explore uses ultrasonic/APF (or set `[visual_explore] enabled = false` explicitly).
 
 ---
 
@@ -386,6 +392,9 @@ sudo i2cdetect -y 1
 ls /dev/spi*
 # Should show: /dev/spidev0.0 /dev/spidev0.1
 ```
+If the image is upside down, confirm the `piscreen` overlay is still `rotate=0`, check `displayRotation` in `qml/shatrox-display.qml` (`180` for Head V2.3 inverted mounting, `0` for upright mounting), and inspect `/run/ai-robot/display.log` after restarting `shatrox-display`.
+
+If only the **camera image** is upside down, check `[camera] rotation_180` in `/etc/ai-chatbot/config.ini`: it should be `false` for Head V2.3 and `true` only for legacy Head V1 camera mounting. Restart `shatrox-camera`, `ai-chatbot`, and `shatrox-api` after changing it.
 
 ### GPIO Issues (Buttons not responding)
 ```bash

@@ -780,7 +780,7 @@ def _run_vision_motion(command_dict, cancel_event, timeout=_VISION_MOTION_TIMEOU
 
 
 def _capture_vision_frame(camera_cmd, prefix, chatbot, cancel_event=None):
-    """Capture an upside-down-corrected JPEG frame for fast local vision navigation."""
+    """Capture an orientation-corrected JPEG frame for fast local vision navigation."""
     os.makedirs(_CAMERA_DIR, exist_ok=True)
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     image_path = os.path.join(_CAMERA_DIR, f"{prefix}_{timestamp}.jpg")
@@ -810,6 +810,14 @@ def _capture_vision_frame(camera_cmd, prefix, chatbot, cancel_event=None):
     timeout_ms = max(1, min(2000, timeout_ms))
     quality = max(10, min(100, quality))
 
+    camera_cfg = getattr(chatbot, 'config', None)
+    rotation_180 = False
+    if camera_cfg is not None and hasattr(camera_cfg, 'getboolean'):
+        try:
+            rotation_180 = bool(camera_cfg.getboolean('camera', 'rotation_180', fallback=False))
+        except Exception:
+            rotation_180 = False
+
     args = [camera_cmd, '-o', image_path]
     if immediate:
         args.append('--immediate')
@@ -819,7 +827,7 @@ def _capture_vision_frame(camera_cmd, prefix, chatbot, cancel_event=None):
         '--height', cam_h,
         '-q', str(quality),
         '--thumb', 'none',
-        '--rotation', '180',
+        '--rotation', '180' if rotation_180 else '0',
         '--nopreview',
     ])
     if cancel_event is not None and cancel_event.is_set():
@@ -827,9 +835,8 @@ def _capture_vision_frame(camera_cmd, prefix, chatbot, cancel_event=None):
     # Prefer persistent Picamera2 hub when enabled (~15-30ms warm, zero FPV restart)
     hub_enabled = False
     try:
-        cfg = getattr(chatbot, 'config', None)
-        if cfg is not None and hasattr(cfg, 'getboolean'):
-            hub_enabled = cfg.getboolean('camera', 'hub_enabled', fallback=False)
+        if camera_cfg is not None and hasattr(camera_cfg, 'getboolean'):
+            hub_enabled = camera_cfg.getboolean('camera', 'hub_enabled', fallback=False)
     except Exception:
         hub_enabled = False
     if camera_hub is not None and hub_enabled:

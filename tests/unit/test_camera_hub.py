@@ -88,6 +88,7 @@ def test_hub_cold_and_warm_snapshots_and_lores_rgb(running_hub, tmp_path):
     st0 = camera_hub.hub_status(socket_path=sock_path)
     assert st0["ok"] is True
     assert st0["camera_active"] is False
+    assert st0["rotation_180"] is False
     assert backend.start_count == 0
 
     # Cold snapshot wakes camera, waits for warmup, returns valid JPEG
@@ -199,7 +200,20 @@ def test_hub_config_fallback_and_robot_api_selection(isolated_runtime, running_h
     cfg_on.write_text("[camera]\nhub_enabled = true\nhub_idle_timeout = 20\nhub_fps = 12\n", encoding="utf-8")
     assert camera_hub.is_hub_enabled(str(cfg_on)) is True
     loaded = camera_hub.load_camera_hub_config(str(cfg_on))
-    assert loaded == {"hub_enabled": True, "hub_idle_timeout": 20.0, "hub_fps": 12.0}
+    assert loaded == {
+        "hub_enabled": True,
+        "hub_idle_timeout": 20.0,
+        "hub_fps": 12.0,
+        "rotation_180": False,
+    }
+    assert camera_hub.Picamera2Backend().rotation_180 is False
+
+    cfg_legacy = tmp_path / "legacy.ini"
+    cfg_legacy.write_text(
+        "[camera]\nhub_enabled = true\nrotation_180 = true\n", encoding="utf-8"
+    )
+    legacy_loaded = camera_hub.load_camera_hub_config(str(cfg_legacy))
+    assert legacy_loaded["rotation_180"] is True
 
     cfg_off = tmp_path / "off.ini"
     cfg_off.write_text("[camera]\nhub_enabled = false\n", encoding="utf-8")
@@ -247,6 +261,52 @@ def test_hub_config_fallback_and_robot_api_selection(isolated_runtime, running_h
     session_off = svc_off._default_camera_stream_factory("medium")
     assert isinstance(session_off, robot_api.CameraStreamSession)
     assert robot_ipc.RUNTIME_DIR == str(isolated_runtime)
+
+
+def test_picamera2_backend_transform_follows_rotation_flag(monkeypatch):
+    import sys
+    import types
+
+    transforms = []
+
+    class FakeTransform:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            transforms.append(kwargs)
+
+    class FakePicam2:
+        def create_video_configuration(self, **kwargs):
+            self.kwargs = kwargs
+            return {}
+
+        def configure(self, config):
+            pass
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def close(self):
+            pass
+
+    fake_libcamera = types.ModuleType("libcamera")
+    fake_libcamera.Transform = FakeTransform
+    fake_picamera2 = types.ModuleType("picamera2")
+    fake_picamera2.Picamera2 = FakePicam2
+    monkeypatch.setitem(sys.modules, "libcamera", fake_libcamera)
+    monkeypatch.setitem(sys.modules, "picamera2", fake_picamera2)
+
+    backend_default = camera_hub.Picamera2Backend(rotation_180=False)
+    backend_default.start()
+    backend_default.stop()
+    assert transforms[-1] == {}
+
+    backend_legacy = camera_hub.Picamera2Backend(rotation_180=True)
+    backend_legacy.start()
+    backend_legacy.stop()
+    assert transforms[-1] == {"hflip": 1, "vflip": 1}
 
 
 def test_hub_stream_profile_fps_pacing(isolated_runtime):
@@ -478,19 +538,23 @@ def test_chatbot_capture_camera_hub_and_fallback(chatbot_module, isolated_runtim
     )
     bot.capture_camera()
     assert len(seen_images) == 2 and Path(seen_images[1]).exists()
-    assert any(cmd and cmd[0] == "rpicam-still" for cmd in subproc_calls)
+    fallback_cmds = [cmd for cmd in subproc_calls if cmd and cmd[0] == "rpicam-still"]
+    assert len(fallback_cmds) == 1
+    assert fallback_cmds[0][fallback_cmds[0].index("--rotation") + 1] == "0"
 
 
 def test_system_diagnostics_camera_capture_hub_and_invalid_fallback(monkeypatch):
     valid_jpeg = b"\xff\xd8" + b"a" * 3000 + b"\xff\xd9"
     fallback_jpeg = b"\xff\xd8" + b"b" * 3200 + b"\xff\xd9"
     fallback_calls = []
+    fallback_commands = []
 
     def fake_rpicam(commands, timeout=8.0):
         args = commands[0]
         out = args[args.index("-o") + 1]
         Path(out).write_bytes(fallback_jpeg)
         fallback_calls.append(out)
+        fallback_commands.append(list(args))
         return {"ok": True, "missing": False, "timeout": False, "stdout": "", "stderr": ""}
 
     monkeypatch.setattr(system_diagnostics, "_run_first_available", fake_rpicam)
@@ -507,12 +571,31 @@ def test_system_diagnostics_camera_capture_hub_and_invalid_fallback(monkeypatch)
     res_fb = system_diagnostics._camera_capture_test()
     assert res_fb["ok"] is True and res_fb["source"] == "rpicam_fallback"
     assert len(fallback_calls) == 1
+    assert fallback_commands[-1][fallback_commands[-1].index("--rotation") + 1] == "0"
 
     # 3. Hub disabled skips hub completely
     monkeypatch.setattr(camera_hub, "is_hub_enabled", lambda *a, **k: False)
     res_off = system_diagnostics._camera_capture_test()
     assert res_off["ok"] is True and res_off["source"] == "rpicam_fallback"
     assert len(fallback_calls) == 2
+    assert fallback_commands[-1][fallback_commands[-1].index("--rotation") + 1] == "0"
+
+    # 4. Legacy Head V1 rollback restores the 180-deg fallback flip
+    monkeypatch.setattr(camera_hub, "is_camera_rotation_180_enabled", lambda *a, **k: True)
+    res_legacy = system_diagnostics._camera_capture_test()
+    assert res_legacy["ok"] is True and res_legacy["source"] == "rpicam_fallback"
+    assert fallback_commands[-1][fallback_commands[-1].index("--rotation") + 1] == "180"
+
+
+def test_robot_api_camera_stream_fallback_rotation_uses_config(monkeypatch):
+    monkeypatch.setattr(robot_api.shutil, "which", lambda name: f"/usr/bin/{name}")
+    ctx_default = SimpleNamespace(info={"camera_rotation_180": False})
+    cmd_default = robot_api.CameraStreamSession(ctx_default, "medium")._build_command()
+    assert cmd_default[cmd_default.index("--rotation") + 1] == "0"
+
+    ctx_legacy = SimpleNamespace(info={"camera_rotation_180": True})
+    cmd_legacy = robot_api.CameraStreamSession(ctx_legacy, "medium")._build_command()
+    assert cmd_legacy[cmd_legacy.index("--rotation") + 1] == "180"
 
 
 def test_robot_api_camera_stream_via_hub_auth_revocation_and_cleanup(isolated_runtime, running_hub, tmp_path):

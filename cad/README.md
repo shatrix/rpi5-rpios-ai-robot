@@ -25,7 +25,8 @@ cad/
 │   ├── head-v2-cam-plate.stl          # V2.3 final print: front camera plate (square opening, open-bottom CSI exit)
 │   ├── head-v2-btn-pod.stl            # V2.3 final print: external screw-on 8-key cheek pod (open-bottom cable exit)
 │   ├── head-v2-test-calisto.stl       # V2.3 validation: Calisto deep-seat socket ring coupon
-│   └── head-v2-test-cam.stl           # V2.3 validation: camera plate frame + 90 mm opening/2x M2.5 boss coupon
+│   ├── head-v2-test-cam.stl           # V2.3 validation: camera plate frame + 90 mm opening/2x M2.5 boss coupon
+│   └── robot-v2.3mf                   # Head V2.3 Bambu Studio project for Bambu Lab A1 (0.4 mm) + PETG
 └── docs/
     ├── HEAD_V2_DRAFT.md               # Head V2.3 spec, renders, fit-coupon checklist, export commands
     └── images/head-v2/                # Head V2.3 preview renders
@@ -39,7 +40,8 @@ cad/
 |  Head V1: scad/robot-head-mecha.scad |
 |  Head V2.3: scad/robot-head-v2.scad  |
 |  - RPi 5 + Active Cooler + NVMe      |
-|  - 3.5" SPI Display + Camera Mod 3   |
+|  - 3.5" SPI Display (rotated 180)    |
+|  - Camera Module 3 above display     |
 |  - Audio (Calisto 3200 or legacy)    |
 |  - 8-Key Button PCB (K1-K4, K8)      |
 +--------------------------------------+
@@ -100,7 +102,9 @@ Filament mass & cost breakdown for all 7 printed parts (~`0.9 - 1.1 kg` PLA tota
 
 ## Head V2.3 (Lean Poly Calisto 3200 Speakerphone Redesign)
 
-`scad/robot-head-v2.scad` is the caliper-grounded Head V2.3 redesign for the installed **Poly / Plantronics Calisto 3200** USB conference speakerphone (`176.01 cm3` total solid volume across 4 support-free parts: `PRINT_BASE`, `PRINT_LID`, front-mounted `PRINT_CAM_PLATE`, and external `PRINT_BTN_POD` — `-52.1%` vs V2.2, `-33.1%` vs Head V1, `-12.6%` vs the prior V2.3 draft). It integrates a deeper tapered Calisto 3200 tape seat directly into the magnetic lid (7.5 mm depth: full 4.5 mm red base + 3 mm silver band, 0.4 mm radial clearance, 7.5 mm side wall for double-sided tape, no separate cup), raises Camera Module 3 above the 8.5-degree tilted 3.5" display behind a removable front forehead plate (11.4 x 11.4 mm square lens/VCM opening, no PCB mounting holes, pocket open at rear and bottom side for the CSI ribbon) so the display slides out along its tilted rails through a 90 x 28 mm opening, lays the **measured 88.2 x 57.6 mm** Pi 5 + case **flat horizontal in a rear-mounted screwless drop-in four-corner L-cradle** with `0.4 mm` per-side clearance (rear wall fused to the rear inner shell, NVMe down, fan up, rear shelves + front pedestals under the case, front corner support wedges, no separate HAT floor post, exact 100 x 20 mm neck floor slot kept clear) with a single wide-open rear USB-C/micro-HDMI bay (`46 x 20 mm`, `z = 14..34 mm`) and clean aligned upper vent row, opens the floor to one continuous large area with **thicker/wider fully connected rails, ribs and side shelves** (16.50 cm3 saved; `2.8 mm` ribs, `8 mm` width, `10 mm` ring), preserves unobstructed access to all 4 neck M3 bolts, and mounts the `8 Push Buttons V1.1` PCB in an **external screw-on cheek pod** with open-bottom cable exit and a `24 x 10 mm` cheek wire slot.
+`scad/robot-head-v2.scad` is the caliper-grounded Head V2.3 redesign for the installed **Poly / Plantronics Calisto 3200** USB conference speakerphone (`176.01 cm3` total solid volume across 4 support-free parts: `PRINT_BASE`, `PRINT_LID`, front-mounted `PRINT_CAM_PLATE`, and external `PRINT_BTN_POD` — `-52.1%` vs V2.2, `-33.1%` vs Head V1, `-12.6%` vs the prior V2.3 draft). It integrates a deeper tapered Calisto 3200 tape seat directly into the magnetic lid (7.5 mm depth: full 4.5 mm red base + 3 mm silver band, 0.4 mm radial clearance, 7.5 mm side wall for double-sided tape, no separate cup), raises Camera Module 3 above the 8.5-degree tilted 3.5" display behind a removable front forehead plate (11.4 x 11.4 mm square lens/VCM opening, no PCB mounting holes, pocket open at rear and bottom side for the CSI ribbon) so the display slides out along its tilted rails through a 90 x 28 mm opening, lays the **measured 88.2 x 57.6 mm** Pi 5 + case **flat horizontal in a rear-mounted screwless drop-in four-corner L-cradle** with `0.4 mm` per-side clearance (rear wall fused to the rear inner shell, NVMe down, fan up, rear shelves + front pedestals under the case, front corner support wedges, no separate HAT floor post, exact 100 x 20 mm neck floor slot kept clear) with a single wide-open rear USB-C/micro-HDMI bay (`46 x 20 mm`, `z = 14..34 mm`) and clean aligned upper vent row, opens the floor to one continuous large area with **thicker/wider fully connected rails, ribs and side shelves** (16.50 cm3 saved; `2.8 mm` ribs, `8 mm` width, `10 mm` ring), preserves unobstructed access to all 4 neck M3 bolts, and mounts the `8 Push Buttons V1.1` PCB in an **external screw-on cheek pod** with open-bottom cable exit and a `24 x 10 mm` cheek wire slot. The printed base accepts the 3.5" display PCB in the same 8.5-degree side rails rotated 180 degrees (26-pin ribbon/header edge at top) for front cable clearance; `qml/shatrox-display.qml` compensates with root `displayRotation: 180` while the `piscreen` overlay stays `rotate=0`. The Camera Module 3 is also mounted rotated 180 degrees relative to Head V1, so camera software rotation is 0 deg by default (`[camera] rotation_180 = false`; set `true` only for legacy Head V1 mounting).
+
+A ready **Bambu Studio project for the Bambu Lab A1 (0.4 mm nozzle) using PETG** is included at [`stl/robot-v2.3mf`](stl/robot-v2.3mf) (two plates: base; lid + camera plate + button pod). Use it as the A1/PETG starting point and review the filament profile/plate before slicing; the STL exports remain canonical for other printers and slicers.
 
 See [cad/docs/HEAD_V2_DRAFT.md](docs/HEAD_V2_DRAFT.md) for previews, measured dimensions, volume breakdown, fit-coupon checklist, and print settings.
 

@@ -1,5 +1,6 @@
 """Unit tests for safe, cancel-aware vision navigation (search / come-here)."""
 
+import configparser
 import os
 import threading
 import time
@@ -189,9 +190,16 @@ def test_capture_vision_frame_uses_nav_speed_flags_and_cancel(nav_env, monkeypat
     assert "-t" in args and args[args.index("-t") + 1] == "50"
     assert args[args.index("--width") + 1] == "224"
     assert args[args.index("--height") + 1] == "168"
-    assert args[args.index("--rotation") + 1] == "180"
+    assert args[args.index("--rotation") + 1] == "0"
     assert "--thumb" in args and args[args.index("--thumb") + 1] == "none"
     assert "--nopreview" in args
+
+    legacy_cfg = configparser.ConfigParser()
+    legacy_cfg["camera"] = {"rotation_180": "true"}
+    nav_env.bot.config = legacy_cfg
+    path_legacy = system_tools._capture_vision_frame("rpicam-still", "search_legacy", nav_env.bot)
+    assert path_legacy and os.path.exists(path_legacy)
+    assert seen["args"][seen["args"].index("--rotation") + 1] == "180"
 
     class HangingProc(FakeProc):
         def poll(self):

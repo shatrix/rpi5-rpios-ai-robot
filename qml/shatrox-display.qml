@@ -9,6 +9,11 @@ ApplicationWindow {
     title: "Shatrox"
     color: "#000000"
 
+    // Head V2.3 mounts the 3.5" display rotated 180 deg in its tilted front
+    // rails (ribbon/header edge at top for cable clearance). Rotate the whole
+    // UI as one unit; set to 0 to roll back to the original upright mounting.
+    readonly property int displayRotation: 180
+
     // Brand boot badge (Rox app icon) fades out into the live face
     property real splashOpacity: 1.0
 
@@ -1689,7 +1694,10 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
-        console.log("Shatrox Tactile Amber Robot Face Started")
+        // Apply the single root-level orientation transform to all visual layers.
+        root.contentItem.rotation = root.displayRotation
+        root.contentItem.transformOrigin = Item.Center
+        console.log("Shatrox Tactile Amber Robot Face Started (displayRotation=" + root.displayRotation + " deg)")
         // Seed existing trigger timestamps so restarts do not replay stale events
         touchMonitor.lastTouch = fileReader.readFile(touchMonitor.touchFile)
         photoMonitor.lastTrigger = fileReader.readFile(photoMonitor.triggerFile)

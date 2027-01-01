@@ -3,10 +3,12 @@
 
 Owns the single Raspberry Pi CSI-2 camera via ``picamera2`` with dual hardware
 ISP streams:
-- ``main`` (640x480 RGB888, 180-deg rotated): MJPEG FPV streaming & VLM stills
-- ``lores`` (320x240 RGB888, 180-deg rotated): low-latency CV frames (Phase A3)
+- ``main`` (640x480 RGB888): MJPEG FPV streaming & VLM stills
+- ``lores`` (320x240 RGB888): low-latency CV frames (Phase A3)
 
 Key properties:
+- Camera orientation follows ``[camera] rotation_180`` (default false/0 deg
+  for Head V2.3; true restores the legacy Head V1 180-deg flip).
 - Zero teardown/preemption between Android MJPEG FPV and still captures
   (assistant, vision navigation, Pulse full diagnostics).
 - On-demand wake and idle auto-sleep (default 15 s) so idle CPU is ~0% and the
@@ -57,6 +59,24 @@ def get_hub_socket_path(socket_path=None):
     return os.path.join(robot_ipc.RUNTIME_DIR, "camera-hub.sock")
 
 
+def is_camera_rotation_180_enabled(config_path=DEFAULT_CONFIG_PATH, cfg=None):
+    """Return True only when [camera] rotation_180 is explicitly enabled."""
+    if cfg is None:
+        cfg = configparser.ConfigParser()
+        if not config_path or not os.path.exists(config_path):
+            return False
+        try:
+            cfg.read(config_path)
+        except Exception:
+            return False
+    try:
+        if not cfg.has_section("camera"):
+            return False
+        return bool(cfg.getboolean("camera", "rotation_180", fallback=False))
+    except Exception:
+        return False
+
+
 def load_camera_hub_config(config_path=DEFAULT_CONFIG_PATH):
     """Read [camera] hub settings with safe defaults and bounds."""
     cfg = configparser.ConfigParser()
@@ -72,6 +92,7 @@ def load_camera_hub_config(config_path=DEFAULT_CONFIG_PATH):
         "hub_enabled": bool(enabled),
         "hub_idle_timeout": max(2.0, min(600.0, float(idle_timeout))),
         "hub_fps": max(2.0, min(30.0, float(fps))),
+        "rotation_180": is_camera_rotation_180_enabled(cfg=cfg),
     }
 
 
@@ -174,7 +195,7 @@ class Picamera2Backend:
         main_size=DEFAULT_MAIN_SIZE,
         lores_size=DEFAULT_LORES_SIZE,
         fps=DEFAULT_FPS,
-        rotation_180=True,
+        rotation_180=False,
     ):
         self.main_size = tuple(main_size)
         self.lores_size = tuple(lores_size)
@@ -249,6 +270,7 @@ class CameraHub:
         cold_warmup_frames=COLD_WARMUP_FRAMES,
         main_size=DEFAULT_MAIN_SIZE,
         lores_size=DEFAULT_LORES_SIZE,
+        rotation_180=False,
     ):
         self.socket_path = get_hub_socket_path(socket_path)
         self.fps = max(2.0, min(30.0, float(fps)))
@@ -256,11 +278,12 @@ class CameraHub:
         self.cold_warmup_frames = max(1, int(cold_warmup_frames))
         self.main_size = tuple(main_size)
         self.lores_size = tuple(lores_size)
+        self.rotation_180 = bool(rotation_180)
         self.backend = backend or Picamera2Backend(
             main_size=self.main_size,
             lores_size=self.lores_size,
             fps=self.fps,
-            rotation_180=True,
+            rotation_180=self.rotation_180,
         )
         self.pixel_order = getattr(self.backend, "pixel_order", "BGR")
 
@@ -330,7 +353,8 @@ class CameraHub:
                         self._last_activity = time.monotonic()
                     self.log(
                         f"Camera awake (main={self.main_size[0]}x{self.main_size[1]}, "
-                        f"lores={self.lores_size[0]}x{self.lores_size[1]}, fps={self.fps:.0f})"
+                        f"lores={self.lores_size[0]}x{self.lores_size[1]}, fps={self.fps:.0f}, "
+                        f"rotation_180={getattr(self.backend, 'rotation_180', self.rotation_180)})"
                     )
                 except Exception as exc:
                     with self._state_lock:
@@ -406,6 +430,9 @@ class CameraHub:
                 "main_size": list(self.main_size),
                 "lores_size": list(self.lores_size),
                 "backend": type(self.backend).__name__,
+                "rotation_180": bool(
+                    getattr(self.backend, "rotation_180", self.rotation_180)
+                ),
                 "last_error": self._last_error,
             }
 
@@ -974,6 +1001,7 @@ def main(argv=None):
         socket_path=args.socket,
         fps=cfg["hub_fps"],
         idle_timeout_s=cfg["hub_idle_timeout"],
+        rotation_180=cfg["rotation_180"],
     )
 
     stop_event = threading.Event()

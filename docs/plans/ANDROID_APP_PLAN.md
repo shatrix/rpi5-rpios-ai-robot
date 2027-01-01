@@ -223,7 +223,7 @@ sequenceDiagram
 
 - `GET /api/v1/camera/stream` returns
   `multipart/x-mixed-replace; boundary=...` JPEG frames over authenticated TLS.
-- Pi uses `rpicam-vid` (`--codec mjpeg`, `--rotation 180`, `--nopreview`,
+- Pi uses `rpicam-vid` (`--codec mjpeg`, `--rotation 0` by default for Head V2.3; `--rotation 180` only when `[camera] rotation_180 = true` for legacy Head V1, `--nopreview`,
   `--inline`), configurable resolution/fps/quality with low defaults
   (e.g. 320x240 at 5-10 fps, quality 40-60).
 - Camera lease manager guarantees one camera owner:

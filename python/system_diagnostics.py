@@ -1373,8 +1373,13 @@ def _check_camera():
 def _camera_capture_test():
     path = None
     try:
+        rotation_arg = "0"
         try:
             import camera_hub
+            try:
+                rotation_arg = "180" if camera_hub.is_camera_rotation_180_enabled() else "0"
+            except Exception:
+                rotation_arg = "0"
             if camera_hub.is_hub_enabled():
                 hub_data, _ = camera_hub.hub_capture_bytes(
                     width=336,
@@ -1412,12 +1417,12 @@ def _camera_capture_test():
                     [
                         "rpicam-still", "-o", path, "-t", "350",
                         "--width", "336", "--height", "252",
-                        "--rotation", "180", "--nopreview",
+                        "--rotation", rotation_arg, "--nopreview",
                     ],
                     [
                         "libcamera-still", "-o", path, "-t", "350",
                         "--width", "336", "--height", "252",
-                        "--rotation", "180", "--nopreview",
+                        "--rotation", rotation_arg, "--nopreview",
                     ],
                 ],
                 timeout=8.0,

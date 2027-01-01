@@ -42,7 +42,7 @@ flowchart LR
     ANDROID["Android companion app<br/>TLS pinning / QR pairing / MJPEG"]
     API["robot_api.py (shatrox-api)<br/>HTTPS REST/SSE/pairing/camera lease"]
     PAIR["Pairing manager<br/>6-digit code / QR PNG / hashed tokens"]
-    QML["QML Tactile Amber face<br/>state.json / motion.json / pairing overlay"]
+    QML["QML Tactile Amber face (root 180 deg rotation)<br/>state.json / motion.json / pairing overlay"]
     MET["VoiceMetrics<br/>/var/log/robot-voice-metrics.jsonl"]
     CFG["/etc/ai-chatbot/config.ini<br/>[conversation] [streaming] [telemetry]<br/>[diagnostics] [web_search] [repeat_command] [api]<br/>[vision_nav] [world_state] [visual_explore]"]
 
@@ -106,9 +106,9 @@ Key processes:
 | `motor_controller.py` | PCA9685 motors (1000 Hz PWM, 30 Hz ramping, TB6612FNG short-brake), median-filtered dual ultrasonic safety + APF steering, TTL-guarded visual clearance hint layer, motion JSON (`explore` flag), motor Unix socket | Timed socket moves/turns ACK immediately (`async: true`); `hold_drive` and continuous `drive_twist(linear, angular)` dead-man watchdogs; generation-checked stop timers; `set_visual_hint` is ML-free, clamped, TTL-guarded, explore-only, and ignored during avoidance while ultrasonic `<20 cm`, K1/voice/API stop, `explore_stop`, shutdown, and power always win |
 | `system_tools.py` | Tool functions, command regex category detection, Pulse/web/repeat Stage 1 categories, motor socket client | Naturalized response text before TTS; repeat checked first when enabled so payload command words are never actions; Pulse checked last so explicit action commands keep precedence; vision cancel events |
 | `voice_metrics.py` | Privacy-aware JSONL telemetry and summarizer | `include_text=false` by default; text/secret fields redacted |
-| `qml/shatrox-display.qml` | Robot face, Q&A drawer, and pairing overlay | Boots with the Rox app-icon badge (fades into the live face); `follow_up` renders as listening (or retains the `qa_hold` answer while a post-speech Q&A hold is active); polls `pairing.json`/`pairing-qr.png` to show QR, 6-digit code, fingerprint, countdown, and success/timeout/error states |
+| `qml/shatrox-display.qml` | Robot face, Q&A drawer, and pairing overlay | Boots with the Rox app-icon badge (fades into the live face); root `displayRotation: 180` rotates all layers as one unit for the physically inverted Head V2.3 panel (set `0` for upright mounting); `follow_up` renders as listening (or retains the `qa_hold` answer while a post-speech Q&A hold is active); polls `pairing.json`/`pairing-qr.png` to show QR, 6-digit code, fingerprint, countdown, and success/timeout/error states |
 | `robot_api.py` | `shatrox-api.service` HTTPS API, mDNS advertisement, pairing/token manager, SSE live stream, diagnostics proxy, camera stream lease, confirmed power | TLS-only; per-device tokens stored hashed; pairing app-driven with robot screen/speech; access logs omit tokens/codes/bodies |
-| `camera_hub.py` | `shatrox-camera.service` persistent Picamera2 dual-stream hub (`640x480` main + `320x240` lores RGB888, `/run/ai-robot/camera-hub.sock`) | Serves MJPEG FPV, VLM/nav stills, vision navigation, explore depth clearance, and full diagnostics simultaneously with zero stream restarts and idle auto-sleep; rollback via `[camera] hub_enabled = false` |
+| `camera_hub.py` | `shatrox-camera.service` persistent Picamera2 dual-stream hub (`640x480` main + `320x240` lores RGB888, `/run/ai-robot/camera-hub.sock`) | Serves MJPEG FPV, VLM/nav stills, vision navigation, explore depth clearance, and full diagnostics simultaneously with zero stream restarts and idle auto-sleep; camera orientation follows `[camera] rotation_180` (default false/0 deg for Head V2.3; true/180 deg legacy Head V1); rollback via `[camera] hub_enabled = false` |
 | `fast_vision.py` | Phase A3 System 1 on-demand `YOLO11n` ONNX detector (`onnxruntime`), COCO alias mapping, NMS, ROS REP-103 visual servoing, thermal/RAM guard | Loads `/usr/share/yolo-models/yolo11n_320.onnx` lazily and unloads after every run (zero idle RAM); ~22 Hz warm on Pi 5; rollback via `[vision_nav] fast_tracker_enabled = false` |
 | `depth_clearance.py` | Phase A3b on-demand explore-mode depth worker (`Depth Anything V2 Small uint8` ONNX, 168x126, 3 threads, nice +10) | Spawned only when `motion.json["explore"]` is true and terminated on explore end (zero idle RAM); reads `camera_hub` `snapshot_lores` only; 8-column EMA/deadband/slew/4-frame-block hint math; TTL-guarded `set_visual_hint`; thermal/RAM guard; rollback via `[visual_explore] enabled = false` |
 | `world_state.py` | Phase A3 rolling in-RAM room memory (`/run/ai-robot/world_state.json`) and deterministic spatial awareness/recall answers | Cross-process flocked atomic JSON (20-entry ring, 600 s TTL, zero disk logs); deterministic answers for `what is around you`/`what blocked you`/`what did you see earlier`; grounded prompt for `did you see ...`; rollback via `[world_state] enabled = false` |
@@ -422,9 +422,9 @@ flowchart LR
     logged in telemetry).
 - **`run full diagnostic`:** explicit `full_test` path runs all base checks
   plus one temporary `rpicam-still` (fallback `libcamera-still`) 336x252
-  upside-down JPEG capture that is validated and deleted. It never moves
-  motors, changes volume/mixer, saves user photos, or shuts down. Camera
-  missing skips capture with a warning.
+  orientation-corrected JPEG capture that is validated and deleted. It never
+  moves motors, changes volume/mixer, saves user photos, or shuts down.
+  Camera missing skips capture with a warning.
 - **Observability/privacy:** `diagnostic_completed` carries intent names,
   `intent_count`/`multi_intent`, `full_test`, `ok`, warning count, parse/collect
   timings, `matched_rules`, and confidence. Suspected unmatched diagnostics may
@@ -881,6 +881,8 @@ clearance is a motor-only subprocess path with no voice turn/telemetry events
 | On-demand explore depth worker, hint math, manager lifecycle | `python/depth_clearance.py`, `python/ai-chatbot.py` | `tests/unit/test_visual_explore.py`, `tests/unit/test_contracts.py` |
 | Telemetry schema/privacy/summary | `python/voice_metrics.py` | `tests/unit/test_voice_metrics.py` |
 | QML follow-up listening state | `qml/shatrox-display.qml` | `tests/unit/test_phase1_voice.py` config/QML contract test |
+| QML root 180-degree display rotation (Head V2.3 inverted panel) | `qml/shatrox-display.qml`, `qml/shatrox-display-start` | `tests/unit/test_contracts.py` QML display-rotation contract |
+| Camera orientation `[camera] rotation_180` (default 0 deg for Head V2.3) | `camera_hub.py`, `system_tools.py`, `ai-chatbot.py`, `robot_api.py`, `system_diagnostics.py` | `tests/unit/test_camera_hub.py`, `tests/unit/test_vision_navigation.py`, `tests/unit/test_robot_api.py`, `tests/unit/test_contracts.py` |
 | Baseline/bench commands | `scripts-helpers/voice-bench`, `voice-bench-corpus.json` | smoke via Pi runs |
 | Human corpus recording | `scripts-helpers/record-human-corpus` | `tests/unit/test_contracts.py` install-contract check |
 | Install/config migration + sysctl | `scripts/08-install-services.sh`, `configs/sysctl-ai-robot.conf` | `tests/unit/test_contracts.py` |
@@ -904,10 +906,16 @@ clearance is a motor-only subprocess path with no voice turn/telemetry events
 | `[repeat_command] enabled` | `true` (template; code fallback `false`) | No REPEAT_COMMAND routing; repeat phrases follow existing chat path |
 | `[api] enabled` | `true` (template; code fallback `true`) | `shatrox-api` still answers `/api/v1/health` with `enabled=false`; all other endpoints return HTTP 503 `api_disabled`; no pairing/control/stream from the app |
 | `[visual_explore] enabled` | `true` (template; code fallback `false`) | No depth worker spawned; explore runs ultrasonic/APF-only (existing behavior); `model_path`/input/threads/FPS/hint tuning keys also configurable |
+| `[camera] rotation_180` | `false` | `false` applies 0-deg software rotation for Head V2.3; `true` restores the legacy Head V1 180-deg camera flip (restart `shatrox-camera`, `ai-chatbot`, `shatrox-api`) |
+| `qml/shatrox-display.qml` `displayRotation` | `180` | `0` restores the original upright display mounting (redeploy step 08 + restart `shatrox-display`; keeps overlay `rotate=0`) |
 
-Rollback procedure: edit `/etc/ai-chatbot/config.ini`, set the flags to false,
-and `sudo systemctl restart ai-chatbot` (and `shatrox-api` for `[api]`); no
-schema/database migration is required.
+Rollback procedure: edit `/etc/ai-chatbot/config.ini`, set the flags to false
+(or `rotation_180 = true` for legacy Head V1 camera orientation), and restart
+the affected services (`ai-chatbot`; `shatrox-api` for `[api]`/camera stream;
+`shatrox-camera` for camera hub orientation); no schema/database migration is
+required. For the display flip, set `displayRotation: 0` in
+`qml/shatrox-display.qml`, run `sudo ./setup.sh --force --step 08`, and
+restart `shatrox-display`.
 
 ## 15. Deployment, Config Migration, and Memory Safety
 
@@ -915,7 +923,7 @@ schema/database migration is required.
 flowchart LR
     REPO["repo source of truth"] -->|"./deploy-to-rpi.sh"| PI["~/rpi5-rpios-ai-robot on Pi"]
     PI -->|"sudo ./setup.sh --force --step 08"| INST["Install runtime code, QML, services, helpers<br/>includes depth_clearance.py (/usr/local/bin)"]
-    INST --> CFG["Config migration: old prompts -> final spoken prompt<br/>threshold 0.3 -> 0.5<br/>audio_auto_gain 15 -> 0; audio_noise_suppression 2 -> 0<br/>adds [diagnostics] keys (enabled=true)<br/>adds [web_search] keys (enabled=true)<br/>adds [repeat_command] keys (enabled=true)<br/>adds [api] keys (enabled=true, TLS/pairing/stream)<br/>adds [visual_explore] keys (enabled=true)<br/>camera nav keys + 280x210 -> 224x168"]
+    INST --> CFG["Config migration: old prompts -> final spoken prompt<br/>threshold 0.3 -> 0.5<br/>audio_auto_gain 15 -> 0; audio_noise_suppression 2 -> 0<br/>adds [diagnostics] keys (enabled=true)<br/>adds [web_search] keys (enabled=true)<br/>adds [repeat_command] keys (enabled=true)<br/>adds [api] keys (enabled=true, TLS/pairing/stream)<br/>adds [visual_explore] keys (enabled=true)<br/>adds camera.rotation_180=false (Head V2.3)<br/>camera nav keys + 280x210 -> 224x168"]
     PI -->|"sudo ./setup.sh --force --step 09"| MODEL["Download + SHA-256 verify ONNX models:<br/>yolo11n_320.onnx + depth_anything_v2_small_uint8.onnx<br/>(depth failure warns; safe fallback)"]
     INST --> SVC["llama-server.service:<br/>--cache-ram 0; drop --cache-reuse 256<br/>shatrox-api.service: HTTPS API"]
     INST --> SYS["/etc/sysctl.d/99-ai-robot.conf:<br/>vm.swappiness = 10"]

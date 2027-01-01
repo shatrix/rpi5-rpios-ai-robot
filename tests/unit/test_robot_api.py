@@ -1111,6 +1111,7 @@ def test_load_api_config_defaults_and_overrides(tmp_path):
     assert loaded["tls_cert_file"].endswith("api-tls/cert.pem")
     assert loaded["pairing_ttl_seconds"] == 120
     assert loaded["stream_profile"] == "medium"
+    assert loaded["info"]["camera_rotation_180"] is False
 
     cfg = tmp_path / "custom.ini"
     cfg.write_text(
@@ -1127,6 +1128,8 @@ stream_profile = fast
 backend = ollama
 [ollama]
 text_model = demo-model
+[camera]
+rotation_180 = true
 """,
         encoding="utf-8",
     )
@@ -1140,6 +1143,7 @@ text_model = demo-model
     assert loaded["stream_profile"] == "medium"
     assert loaded["info"]["backend"] == "ollama"
     assert loaded["info"]["model"] == "demo-model"
+    assert loaded["info"]["camera_rotation_180"] is True
 
 
 def test_mdns_advertiser_properties_and_lifecycle(api_env, monkeypatch):

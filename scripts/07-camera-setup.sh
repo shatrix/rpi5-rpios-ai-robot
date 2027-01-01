@@ -59,7 +59,7 @@ fi
 
 echo ""
 echo "  Camera configuration complete"
-echo "  Test manually: libcamera-still -o test.jpg --nopreview"
+echo "  Test manually: rpicam-still -o test.jpg --rotation 0 --nopreview  # Head V2.3 default; use 180 only for legacy Head V1"
 echo ""
 
 exit 0

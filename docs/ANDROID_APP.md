@@ -82,7 +82,9 @@ flowchart LR
   before power actions.
 - `qml/shatrox-display.qml` polls `/run/ai-robot/pairing.json` and shows the
   pairing overlay: QR code (`/run/ai-robot/pairing-qr.png`), large 6-digit
-  code, safety fingerprint, countdown, and success/timeout/error states.
+  code, safety fingerprint, countdown, and success/timeout/error states. The
+  overlay is part of the same QML root as the robot face, so it follows the
+  `displayRotation: 180` compensation for the inverted Head V2.3 display.
 
 ### Android app structure
 
@@ -221,14 +223,18 @@ request bodies.
 - When `[camera] hub_enabled = true` (default), `shatrox-camera.service`
   (`python/camera_hub.py`) owns Camera Module 3 persistently via `picamera2`
   (full-FoV `2304x1296` sensor -> `640x480` main + `320x240` lores RGB888,
-  180-deg flip, TurboJPEG encode, 15 s idle auto-sleep). Android MJPEG
-  streaming, assistant captures, vision navigation, and full diagnostics all
-  share the warm hub over `/run/ai-robot/camera-hub.sock` with **zero stream
-  restarts** (`capabilities.camera_hub = true` in `/api/v1/info`).
+  orientation from `[camera] rotation_180` default `false`/0 deg for Head V2.3,
+  TurboJPEG encode, 15 s idle auto-sleep). Android MJPEG streaming, assistant
+  captures, vision navigation, and full diagnostics all share the warm hub
+  over `/run/ai-robot/camera-hub.sock` with **zero stream restarts**
+  (`capabilities.camera_hub = true` in `/api/v1/info`). `/api/v1/info` also
+  reports `camera_rotation_180` from the same `[camera]` config section.
 - Fallback (`[camera] hub_enabled = false` with `shatrox-camera` stopped):
   `robot_api.py` falls back automatically to `rpicam-vid` + `camera_lease.py`
-  lock files under `/run/ai-robot`; when a still capture requests the camera,
-  the stream pauses and reconnects automatically afterward. Control commands
+  lock files under `/run/ai-robot` (same `[camera] rotation_180` setting ->
+  `--rotation 0` for Head V2.3, `--rotation 180` for legacy Head V1); when a
+  still capture requests the camera, the stream pauses and reconnects
+  automatically afterward. Control commands
   use separate HTTPS requests, Emergency Stop uses a dedicated short-timeout
   client, and backgrounding the app pauses live SSE and MJPEG streams
   automatically and resumes live view with a visible connecting/error/retry

@@ -863,6 +863,7 @@ def test_check_camera_and_capture_test_cleanup(monkeypatch):
     def fake_capture(commands, timeout=8.0):
         assert timeout == 8.0
         args = commands[0]
+        assert args[args.index("--rotation") + 1] == "0"
         out = args[args.index("-o") + 1]
         Path(out).write_bytes(b"\xff\xd8" + b"j" * 3000 + b"\xff\xd9")
         written["path"] = out

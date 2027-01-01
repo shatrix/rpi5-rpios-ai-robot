@@ -3696,13 +3696,20 @@ class AIChatBot:
                 with _camera_capture_context(timeout=8.0, wait_for_stream=6.0) as camera_ok:
                     if not camera_ok:
                         raise RuntimeError("Camera is busy")
+                    rotation_180 = False
+                    try:
+                        rotation_180 = bool(
+                            self.config.getboolean('camera', 'rotation_180', fallback=False)
+                        )
+                    except Exception:
+                        rotation_180 = False
                     subprocess.run([
                         camera_cmd,
                         '-o', image_path,
                         '-t', '350',
                         '--width', cam_w,
                         '--height', cam_h,
-                        '--rotation', '180',  # Rotate 180° for upside-down camera
+                        '--rotation', '180' if rotation_180 else '0',
                         '--nopreview'
                     ], timeout=10, check=True)
                 self.log(f"Captured image: {image_path}")

@@ -47,6 +47,7 @@ def test_config_ini_required_sections_and_keys():
             "hub_enabled",
             "hub_idle_timeout",
             "hub_fps",
+            "rotation_180",
         },
         "fillers": {"enabled", "initial_delay", "repeat_min", "repeat_max", "max_count", "cache_dir", "phrases"},
         "wake_word": {"enabled", "model_path", "threshold"},
@@ -542,6 +543,7 @@ def test_camera_hub_installed_and_migration_preserves_rollback(tmp_path):
     old.remove_option("camera", "hub_enabled")
     old.remove_option("camera", "hub_idle_timeout")
     old.remove_option("camera", "hub_fps")
+    old.remove_option("camera", "rotation_180")
     target = tmp_path / "target.ini"
     with target.open("w", encoding="utf-8") as f:
         old.write(f)
@@ -554,12 +556,15 @@ def test_camera_hub_installed_and_migration_preserves_rollback(tmp_path):
         check=True,
     )
     assert "camera.hub_enabled" in res.stdout
+    assert "camera.rotation_180" in res.stdout
 
-    # Explicit rollback hub_enabled = false must survive rerun
+    # Explicit rollbacks must survive rerun
     migrated = configparser.ConfigParser()
     migrated.read(target)
     assert migrated.getboolean("camera", "hub_enabled") is True
+    assert migrated.getboolean("camera", "rotation_180") is False
     migrated.set("camera", "hub_enabled", "false")
+    migrated.set("camera", "rotation_180", "true")
     with target.open("w", encoding="utf-8") as f:
         migrated.write(f)
 
@@ -573,6 +578,7 @@ def test_camera_hub_installed_and_migration_preserves_rollback(tmp_path):
     after = configparser.ConfigParser()
     after.read(target)
     assert after.getboolean("camera", "hub_enabled") is False
+    assert after.getboolean("camera", "rotation_180") is True
 
 
 def test_remote_api_config_migration_preserves_explicit_false(tmp_path):
@@ -657,6 +663,20 @@ def test_qml_ipc_paths_match_runtime_dir_and_writers():
     for path in props:
         assert path in allowed, f"Unexpected QML file path: {path}"
         assert not path.startswith("/tmp/"), f"Legacy /tmp path left in QML: {path}"
+
+
+def test_qml_display_rotation_contract():
+    qml = (REPO_ROOT / "qml" / "shatrox-display.qml").read_text(encoding="utf-8")
+    assert "readonly property int displayRotation: 180" in qml
+    assert "root.contentItem.rotation = root.displayRotation" in qml
+    assert "root.contentItem.transformOrigin = Item.Center" in qml
+
+    display_start = (REPO_ROOT / "qml" / "shatrox-display-start").read_text(encoding="utf-8")
+    assert 'QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS="rotate=0:invertx=1"' in display_start
+    assert "QT_QPA_EGLFS_ROTATION" not in display_start
+
+    hardware_cfg = (REPO_ROOT / "scripts" / "02-hardware-config.sh").read_text(encoding="utf-8")
+    assert "dtoverlay=piscreen,speed=18000000,drm,rotate=0,penirq_recheck_delay_usecs=100" in hardware_cfg
 
 
 def test_unified_state_schema_across_all_writers(isolated_runtime, buttons_module, chatbot_module, monkeypatch):

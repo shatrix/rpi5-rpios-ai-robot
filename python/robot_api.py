@@ -264,6 +264,7 @@ def load_api_config(config_file=DEFAULT_CONFIG_FILE):
             "wake_word_enabled": _as_bool(get("wake_word", "enabled", "true"), True),
             "camera_enabled": _as_bool(get("camera", "enable", "true"), True),
             "camera_hub_enabled": _as_bool(get("camera", "hub_enabled", "false"), False),
+            "camera_rotation_180": _as_bool(get("camera", "rotation_180", "false"), False),
             "features": {
                 "diagnostics": _as_bool(get("diagnostics", "enabled", "true"), True),
                 "web_search": _as_bool(get("web_search", "enabled", "true"), True),
@@ -1059,6 +1060,10 @@ class CameraStreamSession:
         if not binary:
             return None
         cfg = self.config
+        rotation_180 = _as_bool(
+            (getattr(self.ctx, "info", None) or {}).get("camera_rotation_180", False),
+            False,
+        )
         return [
             binary,
             "--codec", "mjpeg",
@@ -1066,7 +1071,7 @@ class CameraStreamSession:
             "--height", str(cfg["height"]),
             "--framerate", str(cfg["fps"]),
             "--quality", str(cfg["quality"]),
-            "--rotation", "180",
+            "--rotation", "180" if rotation_180 else "0",
             "--nopreview",
             "--timeout", "0",
             "--output", "-",
