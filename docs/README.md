@@ -24,7 +24,7 @@ measured validation records.
 - [Contributor and Agent Notes](../AGENTS.md) - repository conventions,
   verification workflow, and mandatory no-gaps closure rules
 - [Brand Guide](../brand/README.md) - visual identity, assets, and usage rules
-- [3D-Printable Enclosure CAD](../cad/README.md) - OpenSCAD sources (`cad/scad/`), production STLs (`cad/stl/`), print guide, and [Head V2 Draft](../cad/docs/HEAD_V2_DRAFT.md)
+- [3D-Printable Enclosure CAD](../cad/README.md) - OpenSCAD sources (`cad/scad/`), production STLs (`cad/stl/`), print guide, and [Head V2.3 Flat-Pi Draft](../cad/docs/HEAD_V2_DRAFT.md)
 
 ## Plans and roadmaps
 

@@ -970,7 +970,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 </tr>
 </table>
 
-3D printable enclosure files (OpenSCAD sources, production STLs, and Head V2 draft) are included in [`cad/`](cad/README.md).
+3D printable enclosure files (OpenSCAD sources, production STLs, and Head V2.3 flat-Pi camera-above draft) are included in [`cad/`](cad/README.md).
 
 ---
 
@@ -988,7 +988,7 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 | `tools/phase1-gates/` | Curated Phase 1 gate/soak/acoustic regression harnesses; not installed at runtime (see its `README.md`) |
 | `tools/vision-nav-bench.py` | Reproducible nav capture/VLM latency and answer benchmark harness |
 | `brand/` | Visual identity: Rox mascot, Shatrox lockups, app icon, brand sheet, SIL OFL fonts, vector sources, build script, and usage rules |
-| `cad/` | Complete 3D-printable enclosure: OpenSCAD sources (`cad/scad/`), production STLs (`cad/stl/`), print guide (`cad/README.md`), and Head V2 Poly Calisto 3200 draft (`cad/docs/`) |
+| `cad/` | Complete 3D-printable enclosure: OpenSCAD sources (`cad/scad/`), production STLs (`cad/stl/`), print guide (`cad/README.md`), and Head V2.3 flat-Pi camera-above Poly Calisto 3200 draft (`cad/docs/`) |
 | `tests/` | Unit, contract, privacy, and mocked-E2E suites |
 | `docs/` | [Documentation Index](docs/README.md): current reference docs at top level (`HARDWARE_CONNECTIONS.md`, `BOM.md`, `VOICE_ARCHITECTURE.md`, `ANDROID_APP.md`), plans/roadmaps in `plans/`, and baselines/results/validation records in `results/` |
 | `.github/workflows/ci.yml` | Continuous integration |

@@ -1,75 +1,124 @@
 // ============================================================================
-// SHATROX RPi 5 AI ROBOT - HEAD V2.2 ("APEX MECHA HELM" + CALISTO 3200 CROWN)
+// SHATROX RPi 5 AI ROBOT - HEAD V2.3 ("LEAN CALISTO MECHA HEAD - FLAT PI + CAM ABOVE")
 // ============================================================================
-// 4-Part 100% Support-Free Sculpted Industrial Design:
-//   1. PRINT_BASE    - Sculpted mecha helm base (upright, zero supports):
+// 4-Part 100% Support-Free Lean Enclosure (+ Fast Split Fit Coupons):
+//   1. PRINT_BASE    - Compact two-zone mecha helm base (upright on Z=0):
 //                      * 100% body-compatible neck (150x100, 4x M3, 100x20 slot)
-//                      * Wide faceted cybernetic visor mask framing 9 deg tilted
-//                        3.5" SPI display (side-only rails, zero center blocking)
-//                      * Sculpted chin sensor jaw + grounded rear-load Camera 3
-//                        cradle (full-height floor-grounded detents, 0 overhangs)
-//                      * Symmetrical 45 deg chamfered cheek armor "ear-pods":
-//                        -X pod frames open-bottom 8-key dock (9-pin header 100%
-//                        free); +X pod houses angled mecha exhaust louvers
-//                      * Split 2-bay arched rear Pi 5 I/O (Power/USB-C + 2x HDMI)
-//   2. PRINT_PI_TRAY - Lift-out horizontal electronics sled (flat, zero supports)
-//   3. PRINT_LID     - Sculpted magnetic helmet crown & visor brow (upside-down,
-//                      zero supports): integrated 6 mm front visor sun-hood/eyebrow
-//                      closes 4-sided bezel without any bridge on PRINT_BASE +
-//                      45 deg chamfered shear interlock lip + twin shoulder vents
-//   4. PRINT_CUP     - Tactile Amber halo-crown collar & recessed Calisto 3200
-//                      cup (108.6 x 31.1 mm, upright, 0.00 mm^2 overhangs)
+//                      * 1.6 mm lean shell with local neck/magnet pads and a
+//                        single large hidden open floor with thick (2.8 mm) wide (8 mm)
+//                        ribs/side shelves, all fully connected into the base body
+//                      * Two-zone front profile:
+//                        - Lower visor (z=6..64 mm, 8.5 deg upward tilt) for
+//                          3.5" SPI display (side-only floor-grounded rails,
+//                          wide-open top insertion path after camera plate off)
+//                        - Upper forehead (z=64..92 mm, 0 deg vertical) with a
+//                          90 mm wide opening covered by the camera forehead plate
+//                      * FLAT HORIZONTAL RPi 5 + NVMe + Armor + GPIO / Motor HAT stack:
+//                        NVMe down, fan up, USB-C + micro-HDMI out single wide rear bay,
+//                        4x USB-A + Ethernet on +X side bay, PCIe/SD on -X side,
+//                        REAR-MOUNTED screwless drop-in 4-corner L-cradle for the
+//                        measured 88.2 x 57.6 mm case (0.4 mm clearance, rear wall
+//                        0.4 mm from shell inner wall, rear corner shelves + front
+//                        pedestals, open top), GPIO/expander/breakout rising forward
+//                        clear of the fan; 60.1 mm total stack
+//                      * Cheek cutouts for external button pod: 24 x 10 mm wire slot +
+//                        2x M3 through-bolt holes on robot-left (-X) cheek
+//                      * Wide 45 deg chamfered intake/exhaust slots (fast print)
+//   2. PRINT_CAM_PLATE - Front-mounted Camera Module 3 forehead plate (flat face-
+//                        down on Z=0, zero supports):
+//                        * Covers the 90 mm wide forehead opening with 2x M2.5
+//                          screws into internal base bosses; 11.4 x 11.4 mm square
+//                          lens/VCM opening, no PCB mounting holes, 0 deg vertical
+//                          (--rotation 180)
+//                        * Removable forward after lid off -> display slides up
+//                          along its 8.5-degree tilted rails
+//                        * Camera pocket open at rear + bottom side for CSI ribbon
+//   3. PRINT_BTN_POD - External screw-on 8 Push Buttons V1.1 cheek pod (flat face-
+//                      down on Z=0, zero supports):
+//                      * 48 x 40 x 4 mm bezel + rear locating tray for 33.8 x 31.4 mm
+//                        PCB; 28.6 x 16.4 mm switch window; open bottom below window
+//                        for right-angle header + Dupont plugs/wires
+//                      * 2x M3 through-bolts into nuts inside cheek; wire slot below
+//                        routes Dupont leads into the head
+//   4. PRINT_LID     - Magnetic crown lid with integrated Poly Calisto 3200 dock
+//                      (auto-flipped upside-down on Z=0, zero supports):
+//                      * Deep tapered tape seat: 7.5 mm depth = full 4.5 mm red
+//                        base (98.4 -> 106) + 3 mm silver band (106 -> 108),
+//                        socket 99.2 -> 106.8 -> 108.8 (0.4 mm radial tape gap),
+//                        7.5 mm side wall for double-sided tape, conical stop rim
+//                        98.4 -> 81.4 center opening; all slopes <=45 deg
+//                      * Rear-right roof shoulder drop-port (18.5 x 10.5 mm)
+//                        outside puck rim for Calisto USB-A plug to +X Pi bay
+//                      * Exterior front forehead brow + 45 deg perimeter shear lip
+//   5. TEST_CALISTO  - Fit coupon: deep-seat socket ring (prints upside-down)
+//   6. TEST_CAM      - Fit coupon: camera plate mounting frame + screw bosses
 // ============================================================================
 
 $fn = 72;
 
 /* [Render Mode] */
-// ASSEMBLY | EXPLODED | INTERNALS | SECTION_X | PRINT_BASE | PRINT_PI_TRAY | PRINT_LID | PRINT_CUP
+// ASSEMBLY | EXPLODED | INTERNALS | SECTION_X | PRINT_BASE | PRINT_LID | PRINT_CAM_PLATE | PRINT_BTN_POD | TEST_CALISTO | TEST_CAM
 render_mode = "ASSEMBLY";
 show_mockups = true;
 embedded_magnets = false;
 
-/* [Speakerphone Parameters - Poly / Plantronics Calisto 3200 (USB-A)] */
-speaker_dia = 108.6;          // Official Poly Calisto 3200 diameter (mm)
-speaker_h = 31.1;             // Official Poly Calisto 3200 height (mm)
-speaker_tol = 1.0;            // Play inside cup (ID = speaker_dia + tol = 109.6 mm)
-cup_recess_depth = 8.0;       // Sinks 8 mm base/cord-wrap; leaves 23.1 mm LED/rim clear
-cup_wall = 2.4;
-cup_floor = 2.4;
-cup_standoff_h = 2.0;         // Airflow/drainage ribs under puck
-usb_slot_w = 22.0;            // Captive USB-A molded plug drop-through width
-usb_slot_d = 13.0;            // Captive USB-A molded plug drop-through depth
+/* [Speakerphone Parameters - Poly / Plantronics Calisto 3200 (Measured)] */
+speaker_dia = 108.6;          // Upper body diameter (mm)
+speaker_h = 31.1;             // Total height (mm)
+speaker_base_dia = 98.4;      // Red rubber base bottom diameter (mm)
+speaker_base_h = 4.5;         // Red base height up to silver band start (mm)
+speaker_silver_start_dia = 106.0; // Silver band OD at its start (mm)
+speaker_silver_3mm_dia = 108.0;   // Silver band OD 3 mm above start (mm)
+speaker_silver_insert = 3.0;  // Desired silver-band insertion depth (mm)
+dock_seat_depth = speaker_base_h + speaker_silver_insert; // 7.5 mm total seat depth
+dock_clear = 0.4;             // Radial tape/clearance allowance (side wall)
+dock_socket_depth = 16.0;     // Socket spans full lid height z=92..108
+dock_funnel_wall = 2.2;       // Outer socket wall thickness (support-free inverted)
+usb_plug_w = 15.0;            // Calipered molded USB-A plug width (mm)
+usb_plug_t = 7.3;             // Calipered molded USB-A plug thickness (mm)
+usb_port_w = 18.5;            // Roof shoulder drop-port length (15.0 + 3.5 mm)
+usb_port_d = 10.5;            // Roof shoulder drop-port width  (7.3 + 3.2 mm)
 
-/* [Outer Hull Dimensions] */
-head_h = 118.0;               // Total height from neck plate (z=0) to crown top
-split_z = 98.0;               // Magnetic lid seam (above 4-sided display bezel)
-chin_h = 34.0;                // Vertical lower chin height (Camera Module 3 zone)
-visor_tilt = 9.0;             // Upward screen visor tilt (degrees)
-wall = 2.4;
+/* [Outer Hull Dimensions - Lean Two-Zone Camera-Above Profile] */
+head_h = 108.0;               // Total height from neck plate z=0 (17 mm shorter than V1!)
+split_z = 92.0;               // Magnetic lid seam (lid height = 16.0 mm)
+chin_lip_h = 6.0;             // Vertical 0 deg lower chin lip under tilted visor
+forehead_z = 64.0;            // Transition from 8.5 deg tilted visor to 0 deg vertical forehead
+visor_tilt = 8.5;             // Upward 3.5" display visor tilt (degrees)
+wall = 1.6;                   // Lean 4-perimeter FDM wall (matches robot-body-mecha)
 
-// Floor & cheek silhouette (clears body lid M3 bosses at x=+/-81, y=+/-63.5)
-w_bot = 184.0;
-w_chin = 192.0;
-w_split = 180.0;
-w_top = 172.0;
+// Compact octagon footprint (covers 150x100 neck, clears body-lid M3 bosses +/-81,+/-63.5)
+w_bot = 172.0;
+w_chin = 174.0;               // At z = chin_lip_h (6 mm)
+w_mid = 176.0;                // Subtle cheek swell at z = 30 mm
+w_forehead = 172.0;           // At z = forehead_z (64 mm)
+w_split = 168.0;              // At z = split_z (92 mm)
+w_top = 160.0;                // At z = head_h (108 mm)
 
-y_front_bot = 68.0;           // Vertical lower chin (+Y = Front)
-y_rear_bot = -70.0;           // Vertical rear wall (-Y = Rear)
-y_rear_top = -70.0;
+y_front_bot = 66.0;           // +Y = Front (vertical z=0..6 mm)
+y_rear_bot = -66.0;           // -Y = Rear
+y_rear_top = -66.0;
 
-bevel_bot = 36.0;             // Clears body lid corner M3 screw bosses (>6.5 mm)
-bevel_chin = 22.0;
-bevel_split = 18.0;
+bevel_bot = 28.0;             // Corner diag 124 mm: covers neck (119.1) & clears bosses (136.4)
+bevel_chin = 24.0;
+bevel_mid = 20.0;
+bevel_forehead = 18.0;
+bevel_split = 16.0;
 bevel_top = 14.0;
 
-// Derived front Y positions along the tilted visor
-y_front_split = y_front_bot - (split_z - chin_h) * tan(visor_tilt);
-y_front_top = y_front_bot - (head_h - chin_h) * tan(visor_tilt);
+// Derived front Y along lower tilted visor & vertical forehead
+y_front_forehead = y_front_bot - (forehead_z - chin_lip_h) * tan(visor_tilt);  // +57.33 mm
+y_front_split = y_front_forehead;                                              // Vertical 0 deg!
+y_front_top = y_front_forehead;                                                // Vertical 0 deg!
 
-// Top crown center Y for the speakerphone halo dock
+// Top crown center Y for the Calisto 3200 funnel dock (123.3 mm deep -> 6.7 mm front/rear rim!)
 top_d = y_front_top - y_rear_top;
-dock_y = (y_front_top + y_rear_top) / 2;
-dock_cutout_dia = speaker_dia + speaker_tol + 2 * cup_wall + 0.6;
+dock_y = (y_front_top + y_rear_top) / 2;   // -4.33 mm
+
+// Roof shoulder USB-A drop-port center (rear-right +X, directly over flat Pi 5
+// USB-A bay, strictly outside the 110 mm funnel rim!)
+usb_port_x = 53.5;
+usb_port_y = -41.5;
 
 /* [Body Neck Interface - Locked to robot-body-mecha.scad] */
 neck_plate_w = 150.0;
@@ -77,61 +126,135 @@ neck_plate_d = 100.0;
 neck_slot_w = 100.0;
 neck_slot_d = 20.0;
 neck_screw_dia = 3.4;         // M3 clearance
-neck_pad_dia = 12.0;
-neck_pad_h = 4.0;
+neck_pad_dia = 11.5;
+neck_pad_h = 3.2;
 
 /* [Magnetic Lid & Shear Interlock Lip] */
 mag_diam = 6.5;
 mag_height = 2.2;
 mag_cover_thick = 0.6;
-lip_h = 3.5;
-lip_thick = 1.6;
+lip_h = 3.2;
+lip_thick = 1.4;
 lip_tol = 0.35;
 
-/* [3.5" SPI Display - MHS-3.5inch (Side-Rail Drop-In, Open Center Bottom)] */
+/* [3.5" SPI Display - MHS-3.5inch (Lower Tilted Visor, Side-Rail Drop-In)] */
 disp_pcb_w = 85.5;
 disp_pcb_h = 55.6;
 disp_pcb_thick = 7.0;
 disp_win_w = 75.0;
 disp_win_h = 50.0;
-disp_center_z = 67.0;         // Full 4-sided bezel; zero overlap with camera zone
+disp_center_z = 35.0;         // PCB z=7.5..62.5 mm, active window z=10.3..59.7 mm
 
-/* [Camera Module 3 - Rear-Loading Horizontal Chin Cradle] */
+/* [Camera Module 3 Front-Mounted Forehead Plate] */
 cam_pcb_w = 25.4;
 cam_pcb_h = 25.4;
-cam_pcb_thick = 2.2;          // PCB + rear components clearance inside rear-load slot
-cam_depth = 13.0;             // Lens + VCM housing forward clearance
-cam_lens_d = 11.4;
-cam_z = 18.0;                 // Vertical 0 deg pitch, preserves --rotation 180
+cam_pcb_thick = 2.2;
+cam_depth = 12.5;
+cam_square_w = 11.0;          // Square lens/VCM housing measured on module
+cam_square_clear = 0.4;       // 0.2 mm/side print clearance -> 11.4 x 11.4 opening
+cam_square_opening = cam_square_w + cam_square_clear;
+cam_lens_z_offset = -2.47;    // Shift opening down/away from top wall (lens-side orientation used in head)
+cam_z = 78.0;                 // 0 deg vertical (--rotation 180)
+cam_bay_w = 90.0;             // Clear forehead opening for 85.5 mm display PCB slide
+cam_plate_w = 104.0;          // Front plate overlap (7 mm each side of opening)
+cam_plate_h = split_z - forehead_z - 0.2; // 27.8 mm (top at z=91.8)
+cam_plate_t = 2.0;
+cam_plate_z_bot = forehead_z; // 64.0 mm
+cam_plate_z_top = split_z - 0.2; // 91.8 mm
+cam_plate_offset = 0.1;       // 0.1 mm assembly clearance behind plate (no coplanar clash)
+cam_plate_front_y = y_front_forehead + cam_plate_offset + cam_plate_t; // 59.43 mm
+cam_screw_dx = 49.0;          // 2x M2.5 plate screws into base bosses at x=+/-49.0
+cam_screw_clear_d = 2.8;      // M2.5 clearance through plate & wall
+cam_pilot_d = 2.0;            // M2.5 self-tap pilot in base bosses
+cam_boss_d = 7.0;
+cam_boss_len = 6.0;           // Internal mounting boss behind front wall
+cam_boss_min_x = cam_screw_dx - cam_boss_d / 2; // 45.5 mm > 45.0 mm clear opening!
+cam_gusset_w = 7.0;           // 45-deg support-free gusset under each boss
+cam_front_stop_d = 6.2;       // Plate front face to Camera PCB front face
+cam_pocket_depth = 10.8;      // Plate front face to rear of camera housing
+cam_pocket_inner = cam_pcb_w + 0.4;  // 25.8 mm PCB pocket
+cam_pocket_wall = 0.9;        // 27.6 mm outer housing (fits 28 mm opening)
+cam_pocket_outer = cam_pocket_inner + 2 * cam_pocket_wall;
 
-/* [8 Push Buttons V1.1 PCB - Open-Bottom Slide-In Cheek Dock (37 x 32 mm)] */
-btn_side = -1;                // -1 = robot's left (viewer's right, same as V1)
-btn_pcb_w = 37.0;             // Along Y
-btn_pcb_h = 32.0;             // Along Z
-btn_pcb_thick = 2.0;          // 1.6 mm PCB + 0.4 mm slide clearance
-btn_hole_dx = 30.0;           // 4x M3 corner hole spacing (verify w/ calipers)
-btn_hole_dy = 25.0;
-btn_win_w = 31.5;             // 4x2 tactile button array window (clears +/-15 mm M3 holes!)
-btn_win_h = 18.0;             // Clears +/-12.5 mm M3 holes cleanly (no clipped bosses!)
-btn_center_y = 11.0;          // Forward thumb reach, clear of front magnet post & HAT
-btn_center_z = 74.0;          // High on cheek -> 40+ mm open air below 9-pin header!
+/* [8 Push Buttons V1.1 PCB - External Screw-On Cheek Pod] */
+btn_side = -1;                // -1 = robot's left cheek (viewer's right, same as V1)
+btn_pcb_w = 33.8;             // Calipered width along Y (mm)
+btn_pcb_h = 31.4;             // Calipered height along Z (mm)
+btn_pcb_thick = 1.6;          // Standard FR4 PCB thickness (mm)
+btn_slot_tol = 0.5;           // PCB pocket clearance (total)
+btn_win_w = 28.6;             // Exposes all 4x2 tactile switches cleanly
+btn_win_h = 16.4;             // Matches asymmetric 2-row switch zone
+btn_win_z_off = 2.4;          // Switch array sits +2.4 mm above PCB geometric center
+btn_center_y = 14.0;          // Forward thumb reach, clear of rear USB-A bay & front magnet
+btn_center_z = 66.0;          // Forward cheek mounting center
+// External pod (local frame: x=0 outer cheek surface, -x outward, +x inward)
+btn_pod_w = 48.0;             // Bezel width along Y
+btn_pod_h = 40.0;             // Bezel height along Z
+btn_plate_t = 2.4;            // Front bezel thickness
+btn_pcb_back_gap = 0.2;       // Gap from PCB back to cheek outer surface
+btn_pcb_x_back = -btn_pcb_back_gap;             // -0.2
+btn_pcb_x_front = btn_pcb_x_back - btn_pcb_thick; // -1.8
+btn_plate_x_in = btn_pcb_x_front;               // -1.8
+btn_plate_x_out = btn_plate_x_in - btn_plate_t; // -4.2
+btn_tray_depth = 1.6;         // Rear locating tray wall depth (from plate back toward shell)
+btn_tray_wall = 2.2;          // Tray perimeter wall thickness
+btn_tray_inner_w = btn_pcb_w + btn_slot_tol;    // 34.3
+btn_tray_inner_h = btn_pcb_h + 0.4;             // 31.8
+btn_screw_y = 20.5;           // 2x M3 through-bolt positions (local +/-Y)
+btn_screw_d = 3.4;            // M3 clearance
+btn_wire_slot_z = -26.0;      // Cheek wire pass-through center (local Z)
+btn_wire_slot_w = 24.0;
+btn_wire_slot_h = 10.0;
 
-/* [Removable Electronics Tray - Horizontal RPi 5 + NVMe + Motor HAT] */
-rpi_len = 89.0;               // Along X (PCIe -X, 4x USB-A + Ethernet +X)
-rpi_wid = 58.0;               // Along Y (USB-C/HDMI -Y rear, GPIO/CSI +Y front)
-rpi_thick = 30.0;             // Along Z (NVMe + Pi 5 + Armor Heatsink/Fan)
-rpi_deck_z = 21.0;            // 21 mm open under-deck cable tunnel over neck slot
-rpi_center_x = -8.0;          // Leaves ~55 mm open bay on +X for USB-A & Ethernet
-rpi_rear_gap = 2.5;           // Close to rear I/O bay -> easy USB-C/Power access + extra front room
-rpi_center_y = (y_rear_bot + wall) + rpi_rear_gap + rpi_wid / 2;
+/* [Pi 5 + NVMe + Armor + GPIO Stack - FLAT HORIZONTAL] */
+// Flat orientation: NVMe bottom, Pi middle, Armor/fan top; GPIO/expander/HAT rises up.
+//   - Rear (-Y):  USB-C power + 2x micro-HDMI through rear wall port windows
+//   - Front (+Y): 40-pin GPIO header; 90-deg expander / Motor HAT / breakout up
+//   - Right (+X): 4x USB-A + Gigabit Ethernet (open side bay / Calisto USB)
+//   - Left (-X):  PCIe NVMe FFC + microSD + Wi-Fi antenna
+rpi_len = 88.2;               // Along X (measured Pi 5 + case length)
+rpi_wid = 57.6;               // Along Y (measured Pi 5 + case depth)
+rpi_thick = 30.0;             // Along Z (NVMe + Pi 5 + Armor heatsink/fan)
+rpi_stack_total = 60.1;       // Calipered total height incl. GPIO expander/breakout plug
+rpi_center_x = 0.0;           // Spans x=-44.1..+44.1 -> clears all 4 neck M3 screws (+/-65)
+rpi_bottom_z = 10.0;          // NVMe/case bottom height above floor (corner shelf top)
+rpi_center_y = -32.8;         // Rear cradle wall y=-64.0 (0.4 mm off shell inner wall)
+rpi_top_z = rpi_bottom_z + rpi_thick;                    // 40.0 mm
+rpi_stack_top_z = rpi_bottom_z + rpi_stack_total;        // 70.1 mm
+rpi_exp_h = rpi_stack_total - rpi_thick;                 // 30.1 mm above Armor top
+// Rigid 90-deg GPIO expander + blue breakout stack footprint (rotated from caliper).
+// Placed FORWARD of the GPIO front edge, away from the fan/CPU, into the open bay:
+exp_w = 62.0;
+exp_d = 38.0;
+exp_center_x = rpi_center_x - 8.0;                     // spans x=-39..+23 mm
+exp_rear_y = rpi_center_y + rpi_wid / 2 - 8.0;         // 8 mm overlap on Pi front edge, clear of fan
+exp_center_y = exp_rear_y + exp_d / 2.0;               // spans y=-11.2..+26.8 mm
+exp_bottom_z = rpi_top_z;
+exp_top_z = rpi_stack_top_z;
+exp_h = exp_top_z - exp_bottom_z;
 
-tray_tol = 0.4;
-tray_leg_h = rpi_deck_z - wall;
+/* [Pi 5 + Case Screwless Drop-In Corner Cradle] */
+pi_clear = 0.4;               // Snug clearance around 88.2 x 57.6 mm Pi/case per side
+pi_cradle_wall = 4.0;         // Thicker outer corner walls (grow OUTSIDE; inside unchanged)
+pi_rear_wall_t = 2.5;         // Rear wall limited by shell: 2.4 mm + 0.1 mm fused into shell wall
+pi_cradle_block = 14.0;       // Corner shelf block = wall + clearance + 9.6 mm under case
+pi_cradle_h = 26.0;           // Total wall height from floor (16 mm tall above case seat)
+pi_arm_front = 2.0;           // Front corner arm length along X (printable front support slope)
+pi_arm_rear = 4.0;            // Rear corner arm length along X (clear of rear port bay)
+pi_arm_side = 3.5;            // Side corner arm length along Y (clear of neck slot + side ports)
+// Two front support pedestals behind the neck slot (top at z = 10 mm case seat)
+pi_ped_x = 36.5;
+pi_ped_y = -14.3;
+pi_ped_w = 14.0;
+pi_ped_d = 7.4;
 
-/* [Waveshare Motor Driver HAT - 65 x 30 mm (Optional Side Cradle on Tray)] */
-hat_len = 65.0;
-hat_h = 30.0;
-hat_thick = 16.0;
+/* [Floor Save Cutout - Single Hidden Open Area on Top of Body Lid] */
+// Keep perimeter ring + front strip + pads/rails tied by thickened one-ended tabs.
+floor_ring_w = 10.0;          // Continuous perimeter floor flange (widened for structure)
+floor_front_keep = 15.0;      // Front floor strip for display rail feet (y > 51 mm)
+floor_rib_w = 8.0;            // Wider reinforced floor ribs/tabs/rails
+floor_h = 2.8;                // Thickened floor rib height (base sheet remains 1.6)
+neck_keep_r = 9.0;            // Floor keep radius around 4x neck M3 pads (+/-65,+/-40)
 
 // ============================================================================
 // UTILITY & PROFILE MODULES
@@ -163,70 +286,94 @@ module teardrop_hole(d, h) {
     linear_extrude(h, center = true) teardrop_2d(d);
 }
 
-// Outer mecha hull: overlapping 0.4 mm collar at z=chin_h eliminates CGAL coplanar warnings
+// Fast-printing vertical slot with 45 deg top & bottom pointed caps (zero overhang!)
+module chamfered_slot_2d(w, h) {
+    hw = w / 2;
+    body_hh = max(0.5, h / 2 - hw);
+    polygon([
+        [  0,  body_hh + hw],
+        [ hw,  body_hh],
+        [ hw, -body_hh],
+        [  0, -body_hh - hw],
+        [-hw, -body_hh],
+        [-hw,  body_hh]
+    ]);
+}
+
+function visor_y_at(z) =
+    (z <= chin_lip_h) ? y_front_bot
+    : (z <= forehead_z) ? y_front_bot - (z - chin_lip_h) * tan(visor_tilt)
+    : y_front_forehead;
+
+// Two-zone mecha hull:
+//   z = 0..6 mm:     vertical chin lip
+//   z = 6..64 mm:    8.5 deg upward-tilted lower visor (subtle cheek swell at z=30)
+//   z = 64..108 mm:  0 deg vertical forehead (Camera Module 3 level & deep crown!)
 module head_hull_outer(inset = 0) {
+    z_mid = 30.0;
+    y_mid = visor_y_at(z_mid);
     union() {
-        // Lower frustum (vertical chin & rear, subtle cheek flare)
+        // Zone 1: vertical chin lip (z = 0..6)
         hull() {
             translate([0, 0, inset])
                 linear_extrude(0.2)
-                oct_profile_2d(
-                    w_bot - 2 * inset,
-                    y_rear_bot + inset,
-                    y_front_bot - inset,
-                    max(bevel_bot - inset, 4),
-                    max(bevel_bot - inset, 4)
-                );
-            translate([0, 0, chin_h - 0.1])
+                oct_profile_2d(w_bot - 2 * inset, y_rear_bot + inset, y_front_bot - inset,
+                               max(bevel_bot - inset, 4), max(bevel_bot - inset, 4));
+            translate([0, 0, chin_lip_h - 0.1])
                 linear_extrude(0.4)
-                oct_profile_2d(
-                    w_chin - 2 * inset,
-                    y_rear_bot + inset,
-                    y_front_bot - inset,
-                    max(bevel_chin - inset, 4),
-                    max(bevel_chin - inset, 4)
-                );
+                oct_profile_2d(w_chin - 2 * inset, y_rear_bot + inset, y_front_bot - inset,
+                               max(bevel_chin - inset, 4), max(bevel_chin - inset, 4));
         }
-        // Upper frustum (9 deg raked visor, sculpted temple taper)
+        // Zone 2a: lower visor cheek swell (z = 6..30)
         hull() {
-            translate([0, 0, chin_h - 0.1])
+            translate([0, 0, chin_lip_h - 0.1])
                 linear_extrude(0.4)
-                oct_profile_2d(
-                    w_chin - 2 * inset,
-                    y_rear_bot + inset,
-                    y_front_bot - inset,
-                    max(bevel_chin - inset, 4),
-                    max(bevel_chin - inset, 4)
-                );
+                oct_profile_2d(w_chin - 2 * inset, y_rear_bot + inset, y_front_bot - inset,
+                               max(bevel_chin - inset, 4), max(bevel_chin - inset, 4));
+            translate([0, 0, z_mid - 0.1])
+                linear_extrude(0.4)
+                oct_profile_2d(w_mid - 2 * inset, y_rear_bot + inset, y_mid - inset,
+                               max(bevel_mid - inset, 4), max(bevel_mid - inset, 4));
+        }
+        // Zone 2b: upper visor taper (z = 30..64)
+        hull() {
+            translate([0, 0, z_mid - 0.1])
+                linear_extrude(0.4)
+                oct_profile_2d(w_mid - 2 * inset, y_rear_bot + inset, y_mid - inset,
+                               max(bevel_mid - inset, 4), max(bevel_mid - inset, 4));
+            translate([0, 0, forehead_z - 0.1])
+                linear_extrude(0.4)
+                oct_profile_2d(w_forehead - 2 * inset, y_rear_bot + inset, y_front_forehead - inset,
+                               max(bevel_forehead - inset, 4), max(bevel_forehead - inset, 4));
+        }
+        // Zone 3: vertical 0 deg forehead & crown (z = 64..108)
+        hull() {
+            translate([0, 0, forehead_z - 0.1])
+                linear_extrude(0.4)
+                oct_profile_2d(w_forehead - 2 * inset, y_rear_bot + inset, y_front_forehead - inset,
+                               max(bevel_forehead - inset, 4), max(bevel_forehead - inset, 4));
             translate([0, 0, split_z])
                 linear_extrude(0.2)
-                oct_profile_2d(
-                    w_split - 2 * inset,
-                    y_rear_bot + inset,
-                    y_front_split - inset,
-                    max(bevel_split - inset, 4),
-                    max(bevel_split - inset, 4)
-                );
+                oct_profile_2d(w_split - 2 * inset, y_rear_bot + inset, y_front_split - inset,
+                               max(bevel_split - inset, 4), max(bevel_split - inset, 4));
             translate([0, 0, head_h - inset - 0.2])
                 linear_extrude(0.2)
-                oct_profile_2d(
-                    w_top - 2 * inset,
-                    y_rear_top + inset,
-                    y_front_top - inset,
-                    max(bevel_top - inset, 4),
-                    max(bevel_top - inset, 4)
-                );
+                oct_profile_2d(w_top - 2 * inset, y_rear_top + inset, y_front_top - inset,
+                               max(bevel_top - inset, 4), max(bevel_top - inset, 4));
         }
     }
 }
 
 function cheek_x_at(z) =
-    (z <= split_z)
-    ? (w_chin / 2) + ((w_split - w_chin) / 2) * ((z - chin_h) / (split_z - chin_h))
+    (z <= 30.0)
+    ? (w_chin / 2) + ((w_mid - w_chin) / 2) * max(0, (z - chin_lip_h) / (30.0 - chin_lip_h))
+    : (z <= forehead_z)
+    ? (w_mid / 2) + ((w_forehead - w_mid) / 2) * ((z - 30.0) / (forehead_z - 30.0))
+    : (z <= split_z)
+    ? (w_forehead / 2) + ((w_split - w_forehead) / 2) * ((z - forehead_z) / (split_z - forehead_z))
     : (w_split / 2) + ((w_top - w_split) / 2) * ((z - split_z) / (head_h - split_z));
 
-function cheek_tilt_deg() = atan(((w_chin - w_split) / 2) / (split_z - chin_h));
-function visor_y_at(z) = y_front_bot - (z - chin_h) * tan(visor_tilt);
+function cheek_tilt_deg() = atan(((w_forehead - w_split) / 2) / (split_z - forehead_z));
 
 // ============================================================================
 // BODY NECK INTERFACE (EXACT MATCH TO robot-body-mecha.scad)
@@ -234,10 +381,15 @@ function visor_y_at(z) = y_front_bot - (z - chin_h) * tan(visor_tilt);
 
 module neck_mount_holes() {
     drill_h = 30;
+    // Central 100 x 20 mm cable slot: cut through the floor slab only
+    // (z = -0.5..1.9 mm), preserving the exact body-neck slot while allowing
+    // rear-mounted Pi corner supports above the floor.
+    slot_cut_h = 2.4;
+    translate([0, 0, 0.7])
     hull() {
         for (sx = [-1, 1], sy = [-1, 1]) {
             translate([sx * (neck_slot_w / 2 - 10), sy * (neck_slot_d / 2 - 10), 0])
-                cylinder(r = 10, h = drill_h, center = true);
+                cylinder(r = 10, h = slot_cut_h, center = true);
         }
     }
     hx = neck_plate_w / 2 - 10;
@@ -258,30 +410,29 @@ module neck_mounting_pads() {
 }
 
 // ============================================================================
-// MAGNET CORNERS & INTERLOCK LIP (CLEARS SPEAKERPHONE DOCK)
+// MAGNET CORNERS, INTERLOCK LIP & FRONT CAMERA-POD KEEPER LEDGE
 // ============================================================================
 
 mag_corners = [
-    [-73,  43],
-    [ 73,  43],
-    [-74, -55],
-    [ 74, -55]
+    [-67,  41],
+    [ 67,  41],
+    [-68, -53],
+    [ 68, -53]
 ];
 
 module corner_magnet_brackets_base() {
-    // <=40 deg sloped undersides anchored deep into corner walls -> 100% support-free
     for (pt = mag_corners) {
         sx = sign(pt[0]);
         sy = sign(pt[1]);
         hull() {
             translate([pt[0], pt[1], split_z - 1.2])
-                cylinder(r = 8.5, h = 2.4, center = true);
-            translate([sx * (w_split / 2 - wall + 0.5), pt[1], split_z - 22])
-                cube([2, 8, 0.2], center = true);
-            translate([pt[0], (sy > 0 ? y_front_split - wall + 1.0 : y_rear_bot + wall), split_z - 22])
-                cube([8, 2, 0.2], center = true);
-            translate([sx * (w_split / 2 - wall - 1.0), (sy > 0 ? y_front_split - wall + 2.0 : y_rear_bot + wall + 1.0), split_z - 34])
-                sphere(r = 2);
+                cylinder(r = 7.0, h = 2.4, center = true);
+            translate([sx * (w_split / 2 - wall + 0.5), pt[1], split_z - 18])
+                cube([2, 7, 0.2], center = true);
+            translate([pt[0], (sy > 0 ? y_front_split - wall + 0.8 : y_rear_bot + wall), split_z - 18])
+                cube([7, 2, 0.2], center = true);
+            translate([sx * (w_split / 2 - wall - 0.8), (sy > 0 ? y_front_split - wall + 1.5 : y_rear_bot + wall + 0.8), split_z - 28])
+                sphere(r = 1.8);
         }
     }
 }
@@ -300,7 +451,7 @@ module magnet_posts_lid_solid() {
     post_h = head_h - split_z;
     for (pt = mag_corners) {
         translate([pt[0], pt[1], split_z + post_h / 2])
-            cylinder(r = 8.5, h = post_h, center = true);
+            cylinder(r = 7.0, h = post_h, center = true);
     }
 }
 
@@ -315,12 +466,10 @@ module magnet_holes_lid() {
 }
 
 module lid_shear_lip() {
-    // 45 deg chamfered transition into lid wall -> 0 mm^2 overhang when printed upside-down!
     lip_inset = wall + lip_tol;
     lip_inner = lip_inset + lip_thick;
     difference() {
         union() {
-            // Vertical interlock skirt extending lip_h below split_z
             translate([0, 0, split_z - lip_h])
                 linear_extrude(lip_h + 0.6)
                 oct_profile_2d(
@@ -330,29 +479,27 @@ module lid_shear_lip() {
                     bevel_split - lip_inset,
                     bevel_split - lip_inset
                 );
-            // Smooth 45 deg ramp fusing skirt cleanly into lid wall above split_z
             hull() {
                 translate([0, 0, split_z + 0.2])
                     linear_extrude(0.4)
                     oct_profile_2d(
-                        w_split - 2 * (wall - 0.6),
-                        y_rear_bot + (wall - 0.6),
-                        y_front_split - (wall - 0.6),
-                        bevel_split - (wall - 0.6),
-                        bevel_split - (wall - 0.6)
+                        w_split - 2 * (wall - 0.4),
+                        y_rear_bot + (wall - 0.4),
+                        y_front_split - (wall - 0.4),
+                        bevel_split - (wall - 0.4),
+                        bevel_split - (wall - 0.4)
                     );
-                translate([0, 0, split_z + 3.2])
+                translate([0, 0, split_z + 2.8])
                     linear_extrude(0.4)
                     oct_profile_2d(
-                        w_split - 2 * (wall - 0.6),
-                        y_rear_bot + (wall - 0.6),
-                        y_front_split - (wall - 0.6),
-                        bevel_split - (wall - 0.6),
-                        bevel_split - (wall - 0.6)
+                        w_split - 2 * (wall - 0.4),
+                        y_rear_bot + (wall - 0.4),
+                        y_front_split - (wall - 0.4),
+                        bevel_split - (wall - 0.4),
+                        bevel_split - (wall - 0.4)
                     );
             }
         }
-        // Tapered inner bore: vertical along skirt, widening at 45 deg above split_z
         union() {
             translate([0, 0, split_z - lip_h - 1.0])
                 linear_extrude(lip_h + 1.4)
@@ -373,7 +520,7 @@ module lid_shear_lip() {
                         bevel_split - lip_inner,
                         bevel_split - lip_inner
                     );
-                translate([0, 0, split_z + 3.4])
+                translate([0, 0, split_z + 3.0])
                     linear_extrude(0.4)
                     oct_profile_2d(
                         w_split - 2 * (wall + 0.1),
@@ -386,60 +533,86 @@ module lid_shear_lip() {
         }
         for (pt = mag_corners) {
             translate([pt[0], pt[1], split_z])
-                cylinder(r = 10.5, h = lip_h * 2 + 10, center = true);
+                cylinder(r = 9.0, h = lip_h * 2 + 10, center = true);
         }
-        translate([0, y_front_split - 8, split_z])
-            cube([disp_pcb_w + 18, 22, lip_h * 2 + 10], center = true);
+        // Clear front camera plate / opening zone
+        translate([0, y_front_split - 6.0, split_z])
+            cube([cam_plate_w + 4.0, 20.0, lip_h * 2 + 10], center = true);
     }
 }
 
-// Top visor bezel eyebrow + sculpted forward sun-hood brow on PRINT_LID:
-// Prints upside-down at <=40 deg (zero supports!), shades the 3.5" screen from
-// overhead glare, and closes the 4-sided visor mask cleanly with zero bridge on BASE.
-module display_top_eyebrow_lid() {
-    eyebrow_bot_z = disp_center_z + disp_win_h / 2;  // ~92.0 mm
-    // 1. Flush inner visor closing bar (z = 92..98 mm)
-    intersection() {
-        difference() {
-            head_hull_outer(0);
-            head_hull_outer(wall);
-        }
-        translate([0, visor_y_at(split_z), (eyebrow_bot_z + split_z) / 2])
-            cube([disp_win_w - 0.5, 24, (split_z - eyebrow_bot_z) + 0.8], center = true);
-    }
-    // 2. Sculpted angled mecha helmet brow hood (protrudes +7 mm forward at z=split_z,
-    //    tapers smoothly at <=38 deg up to roof -> 100% support-free when printed upside-down!)
+// Subtle exterior forehead crown brow on PRINT_LID (zero overhang upside-down).
+// The camera plate is screw-mounted to PRINT_BASE, so no internal lid keeper is needed.
+module lid_front_brow() {
     difference() {
         hull() {
-            // Peak forward brow ridge just above the visor seam (z = 98..101)
-            translate([0, visor_y_at(split_z) + 5.8, split_z + 1.8])
-                cube([disp_win_w + 34.0, 2.0, 3.2], center = true);
-            // Inner fusion root at visor seam
-            translate([0, visor_y_at(split_z) - 1.5, split_z + 1.8])
-                cube([disp_win_w + 46.0, 2.0, 3.6], center = true);
-            // Tapered crown merge flush to build plate at z = head_h (0 mm^2 brow overhang!)
-            translate([0, visor_y_at(head_h) - 0.5, head_h - 0.5])
-                cube([disp_win_w + 24.0, 2.0, 1.0], center = true);
-            // Lower visor eyebrow lip down to eyebrow_bot_z (prints upward when flipped!)
-            translate([0, visor_y_at(eyebrow_bot_z + 1.2) + 2.2, eyebrow_bot_z + 1.2])
-                cube([disp_win_w + 22.0, 2.0, 2.0], center = true);
+            translate([0, y_front_split + 3.2, split_z + 1.4])
+                cube([cam_plate_w + 10.0, 1.4, 2.6], center = true);
+            translate([0, y_front_split - 1.2, split_z + 1.4])
+                cube([cam_plate_w + 18.0, 1.4, 2.8], center = true);
+            translate([0, y_front_top - 0.3, head_h - 0.4])
+                cube([cam_plate_w + 6.0, 1.4, 0.8], center = true);
         }
         head_hull_outer(wall);
         translate([0, 0, head_h + 25]) cube([300, 300, 50], center = true);
+        translate([0, 0, split_z - 25]) cube([300, 300, 50], center = true);
     }
 }
 
 // ============================================================================
-// SCULPTED EXTERIOR MECHA ARMOR (VISOR MASK, CHEEK EAR-PODS, CHIN JAW)
+// LOWER TILTED VISOR: 3.5" DISPLAY SIDE RAILS (TOP INSERTION PATH WIDE OPEN)
 // ============================================================================
-// Every exterior relief uses <=42 deg bottom & top chamfers -> 0 supports!
+// Floor-grounded 8.5 deg tilted side channels for the 3.5" display. Above
+// z=64 the forehead opening is 90 mm wide with NO rails/shoulders, so the
+// 85.5 mm PCB drops straight in from the top once the camera plate is removed.
 
-module visor_mask_armor_base() {
-    // Bold chamfered outer visor frame giving the face deep helmet dimension
-    mask_w_outer = disp_win_w + 44.0;   // 119 mm wide cybernetic mask
-    mask_w_inner = disp_win_w + 32.0;   // 107 mm proud face
-    mask_z_bot = chin_h + 3.0;          // z = 37 mm
-    mask_z_top = split_z - 0.2;         // z = 97.8 mm
+module display_rails_tilted() {
+    // 1. Lower 8.5 deg tilted display rails (grounded straight to z = 1.6 mm floor!)
+    rail_depth = 11.5;
+    rail_w = 7.5;
+    slot_w = 4.2;
+    x_rail = (disp_pcb_w + 1.0) / 2 + (rail_w / 2 - slot_w);   // ~44.9 mm
+    rail_len = (forehead_z - chin_lip_h) / cos(visor_tilt) + 1.0;
+    slot_bot_local = -(disp_pcb_h / 2 + 0.4);
+
+    intersection() {
+        translate([0, visor_y_at(disp_center_z), disp_center_z])
+        rotate([visor_tilt, 0, 0]) {
+            for (sx = [-1, 1]) {
+                translate([sx * x_rail, -wall - rail_depth / 2 + 0.4, 0])
+                difference() {
+                    // Extends solidly down to floor (clipped cleanly at z=0 & z=forehead_z)
+                    translate([0, 0, -2.5])
+                        cube([rail_w, rail_depth, rail_len + 10.0], center = true);
+                    // Display PCB drop-in slot (stops at slot_bot_local -> built-in rest!)
+                    slot_h = (rail_len / 2 - slot_bot_local) + 14.0;
+                    translate([-sx * (rail_w / 2 - slot_w / 2 + 0.2),
+                               rail_depth / 2 - (disp_pcb_thick + 1.0) / 2 - 0.8,
+                               slot_bot_local + slot_h / 2])
+                        cube([slot_w + 0.4, disp_pcb_thick + 1.0, slot_h], center = true);
+                }
+            }
+        }
+        // Clip cleanly inside lower visor zone (z = 1.0..forehead_z + 0.2)
+        intersection() {
+            head_hull_outer(0.4);
+            translate([0, 0, forehead_z / 2]) cube([300, 300, forehead_z + 0.4], center = true);
+        }
+    }
+}
+
+// Front forehead opening (90 mm wide x z=64..92) for camera release + display top insertion
+module forehead_opening_cutout() {
+    translate([0, y_front_forehead - 2.0, (forehead_z + split_z) / 2])
+        cube([cam_bay_w, 16.0, (split_z - forehead_z) + 2.0], center = true);
+}
+
+module visor_bezel_frame_base() {
+    // Slim 2.2 mm sculpted exterior bezel framing the lower 8.5 deg visor (<=40 deg bottom ramp)
+    mask_w_outer = disp_win_w + 24.0;
+    mask_w_inner = disp_win_w + 16.0;
+    mask_z_bot = chin_lip_h + 1.0;
+    mask_z_top = forehead_z;
     mask_h = mask_z_top - mask_z_bot;
     mask_zc = (mask_z_bot + mask_z_top) / 2;
 
@@ -447,492 +620,466 @@ module visor_mask_armor_base() {
         translate([0, visor_y_at(mask_zc), mask_zc])
         rotate([visor_tilt, 0, 0])
         hull() {
-            // Proud faceted visor bezel cheeks (+4.5 mm forward)
-            translate([0, 3.8, 2.5])
-                cube([mask_w_inner, 1.6, mask_h - 7.0], center = true);
-            // Wide root embedded into front hull (<=42 deg bottom & side chamfers)
-            translate([0, -2.0, 0])
-                cube([mask_w_outer, 2.0, mask_h], center = true);
+            translate([0, 2.0, 1.0])
+                cube([mask_w_inner, 1.0, mask_h - 6.0], center = true);
+            translate([0, -1.6, 0])
+                cube([mask_w_outer, 1.6, mask_h], center = true);
         }
-        // Keep interior cavity 100% untouched
         head_hull_outer(wall);
-        // Clip cleanly at split_z
-        translate([0, 0, split_z + 50]) cube([300, 300, 100], center = true);
+        translate([0, 0, forehead_z + 50]) cube([300, 300, 100], center = true);
     }
 }
 
-module cheek_ear_pods_armor() {
-    // Symmetrical sculpted mecha "ear-pods" on BOTH cheeks (-X: 8-key tactical pod,
-    // +X: matching exhaust-gill pod). All ramps <=40 deg -> 100% support-free!
-    tilt = cheek_tilt_deg();
-    pod_z = btn_center_z - 3.0;  // z = 71 mm
-    pod_y = btn_center_y;        // y = 11 mm (symmetric on both sides!)
-    pod_w_base = 60.0;           // Along Y at hull surface
-    pod_w_top  = 46.0;           // Along Y on outer facet
-    pod_h_base = 56.0;           // Along Z at hull surface (11 mm ramp / 5 mm proj -> ~28 deg!)
-    pod_h_top  = 34.0;           // Along Z on outer facet
-    pod_proj   = 5.0;            // Proud relief depth
-    cx = cheek_x_at(pod_z);
-
-    difference() {
-        for (side = [-1, 1]) {
-            translate([side * cx, pod_y, pod_z])
-            rotate([0, side * tilt, 0])
-            hull() {
-                // Outer chamfered octagonal armor face
-                translate([side * pod_proj, 0, 0])
-                rotate([0, 90, 0])
-                linear_extrude(1.0, center = true)
-                    polygon([
-                        [-pod_h_top / 2,     -pod_w_top / 2 + 5],
-                        [-pod_h_top / 2 + 5, -pod_w_top / 2],
-                        [ pod_h_top / 2 - 5, -pod_w_top / 2],
-                        [ pod_h_top / 2,     -pod_w_top / 2 + 5],
-                        [ pod_h_top / 2,      pod_w_top / 2 - 5],
-                        [ pod_h_top / 2 - 5,  pod_w_top / 2],
-                        [-pod_h_top / 2 + 5,  pod_w_top / 2],
-                        [-pod_h_top / 2,      pod_w_top / 2 - 5]
-                    ]);
-                // Wide root merged solidly into cheek wall
-                translate([-side * 2.0, 0, 0])
-                rotate([0, 90, 0])
-                linear_extrude(1.0, center = true)
-                    polygon([
-                        [-pod_h_base / 2,     -pod_w_base / 2 + 6],
-                        [-pod_h_base / 2 + 6, -pod_w_base / 2],
-                        [ pod_h_base / 2 - 6, -pod_w_base / 2],
-                        [ pod_h_base / 2,     -pod_w_base / 2 + 6],
-                        [ pod_h_base / 2,      pod_w_base / 2 - 6],
-                        [ pod_h_base / 2 - 6,  pod_w_base / 2],
-                        [-pod_h_base / 2 + 6,  pod_w_base / 2],
-                        [-pod_h_base / 2,      pod_w_base / 2 - 6]
-                    ]);
-            }
-        }
-        head_hull_outer(wall);
-        translate([0, 0, split_z + 50]) cube([300, 300, 100], center = true);
-    }
-}
-
-module chin_sensor_jaw_armor() {
-    // Sculpted mecha chin plate framing Camera Module 3 (flat on Z=0, <=40 deg top bevel!)
-    difference() {
-        hull() {
-            // Proud central optic armor pad (+3.5 mm forward)
-            translate([0, y_front_bot + 3.0, 16.0])
-                cube([42.0, 1.2, 22.0], center = true);
-            // Grounded base at z=0 (zero bottom overhang!)
-            translate([0, y_front_bot + 2.0, 0.5])
-                cube([48.0, 2.0, 1.0], center = true);
-            // Wide root embedded into vertical chin wall
-            translate([0, y_front_bot - 1.5, 16.5])
-                cube([56.0, 2.0, 33.0], center = true);
-        }
-        head_hull_outer(wall);
-        translate([0, 0, -25]) cube([300, 300, 50], center = true);
-    }
-}
-
-// ============================================================================
-// FRONT VISOR: SIDE-ONLY DISPLAY RAILS (NO CENTER BOTTOM LEDGE!)
-// ============================================================================
-// Display drops smoothly from above into the two side channels and rests on
-// integrated bottom end-stops inside the side rails only.
-// The entire center 76 mm beneath the display stays 100% OPEN!
-
-module display_rails_tilted() {
-    rail_len = (split_z - chin_h) / cos(visor_tilt) - 2.0;
-    rail_depth = 13.0;
-    rail_w = 9.0;
-    slot_w = 5.0;
-    x_rail = (disp_pcb_w + 1.0) / 2 + (rail_w / 2 - slot_w);
-    slot_bot_local = -(disp_pcb_h / 2 + 0.4); // Built-in stop inside each side rail
-
+module front_display_and_forehead_cutout() {
+    // 1. Lower tilted 3.5" display window (open upward into forehead bay -> ZERO bridge!)
     translate([0, visor_y_at(disp_center_z), disp_center_z])
     rotate([visor_tilt, 0, 0]) {
-        for (sx = [-1, 1]) {
-            translate([sx * x_rail, -wall - rail_depth / 2 + 0.5, 0])
-            difference() {
-                // <=36 deg self-supporting bottom taper (drops 18 mm below slot bottom)
-                hull() {
-                    translate([0, 0, 3.0])
-                        cube([rail_w, rail_depth, rail_len - 6.0], center = true);
-                    translate([0, rail_depth / 2 - 1.0, -(rail_len / 2 + 14.0)])
-                        cube([rail_w, 2.0, 0.4], center = true);
-                    translate([0, 0, (rail_len / 2) - 0.5])
-                        cube([rail_w, rail_depth, 1.0], center = true);
-                }
-                // Slide-in slot STOPS cleanly at slot_bot_local -> supports PCB
-                // edges without needing any center bottom bar!
-                slot_h = (rail_len / 2 - slot_bot_local) + 12.0;
-                translate([-sx * (rail_w / 2 - slot_w / 2 + 0.2),
-                           rail_depth / 2 - (disp_pcb_thick + 1.2) / 2 - 1.0,
-                           slot_bot_local + slot_h / 2])
-                    cube([slot_w + 0.4, disp_pcb_thick + 1.2, slot_h], center = true);
-            }
-        }
-    }
-}
-
-module display_cutout_tilted() {
-    // Open to split_z on PRINT_BASE (zero 75 mm bridge!); closed cleanly by
-    // display_top_eyebrow_lid() when the magnetic lid snaps on!
-    translate([0, visor_y_at(disp_center_z), disp_center_z])
-    rotate([visor_tilt, 0, 0]) {
-        translate([0, 0, 6.0])
-            cube([disp_win_w, 24, disp_win_h + 12.0], center = true);
+        translate([0, 0.5, 4.0])
+            cube([disp_win_w, 10.0, disp_win_h + 8.0], center = true);
         hull() {
-            translate([0, 1.2, 6.0]) cube([disp_win_w + 4.0, 1.0, disp_win_h + 16.0], center = true);
-            translate([0, -1.2, 6.0]) cube([disp_win_w, 1.0, disp_win_h + 12.0], center = true);
+            translate([0, 1.4, 4.0]) cube([disp_win_w + 3.4, 1.0, disp_win_h + 10.0], center = true);
+            translate([0, -1.2, 4.0]) cube([disp_win_w, 1.0, disp_win_h + 8.0], center = true);
+        }
+    }
+    // 2. Wide-open forehead bay: 90 x 28 mm for display top insertion + camera housing
+    forehead_opening_cutout();
+}
+
+// ============================================================================
+// PART 3: FRONT-MOUNTED CAMERA MODULE 3 FOREHEAD PLATE (PRINT_CAM_PLATE)
+// ============================================================================
+// Prints 100% FLAT FACE-DOWN on Z=0 (0.00 mm^2 overhang, textured outer finish!):
+//   - 104 x 27.8 x 2.0 mm exterior plate covers the 90 x 28 mm forehead opening
+//     and sits 2 mm proud of the forehead face (screws from front, 2x M2.5)
+//   - Rear camera housing (27.6 x 27.6 x 8.8 mm) passes through the 90 x 28 mm
+//     opening, with 0.2/0.3 mm clearance; 100% open rear for straight CSI exit
+//   - Camera PCB sits behind the front stop: 25.8 mm square pocket, no PCB
+//     mounting holes (pocket retention), 11.4 mm square lens/VCM opening
+//   - Bottom side of the camera pocket is open for the CSI ribbon connector/cable
+//   - Service: remove lid -> remove 2 screws -> pull plate straight forward ->
+//     slide 3.5" display straight up through the now-unobstructed 90 mm opening
+
+module camera_forehead_plate() {
+    plate_zc = (cam_plate_z_bot + cam_plate_z_top) / 2;
+    y_pf = cam_plate_front_y;                 // outer face (front, +Y)
+    y_pb = y_front_forehead + cam_plate_offset; // plate back (0.1 mm off forehead wall)
+    housing_rear_y = y_pf - cam_pocket_depth; // 48.63 mm
+    pcb_front_y = y_pf - cam_front_stop_d;    // 53.23 mm (front stop inner face)
+    pcb_center_y = pcb_front_y - cam_pcb_thick / 2;
+    housing_len = y_pb - housing_rear_y;      // 8.8 mm behind plate
+
+    color("#F5A623")
+    difference() {
+        union() {
+            // 1. Exterior forehead plate (covers 90 mm opening with 7 mm overlap/side)
+            translate([0, y_pb + cam_plate_t / 2, plate_zc])
+                cube([cam_plate_w, cam_plate_t, cam_plate_h], center = true);
+
+            // 2. Camera rear housing box passing through the forehead opening
+            translate([0, housing_rear_y + housing_len / 2, cam_z])
+                cube([cam_pocket_outer, housing_len + 0.2, cam_pocket_outer], center = true);
+
+            // 3. 2x M2.5 front plate mounting ears integrated into the 2 mm plate
+            // (already part of the 104 mm plate; screws pass into base bosses)
+        }
+
+        // Camera PCB pocket, open at the rear (-Y) for the CSI ribbon
+        translate([0, housing_rear_y - 1.0 + (pcb_front_y - (housing_rear_y - 1.0)) / 2, cam_z])
+            cube([cam_pocket_inner, (pcb_front_y - housing_rear_y) + 1.0, cam_pocket_inner], center = true);
+
+        // Square lens/VCM opening through front stop + plate (11.4 x 11.4 for 11 x 11 housing)
+        // Shifted -2.47 mm in Z (away from top wall) for the module orientation in the head.
+        translate([0, y_pf - cam_front_stop_d / 2, cam_z + cam_lens_z_offset])
+            cube([cam_square_opening, cam_front_stop_d + 2.0, cam_square_opening], center = true);
+
+        // Open bottom side of the camera pocket for the CSI connector/ribbon
+        // (removes only the bottom wall between the side walls; plate + front stop stay intact)
+        translate([0, (housing_rear_y - 1.0 + pcb_front_y) / 2, 64.65])
+            cube([cam_pocket_inner, (pcb_front_y - (housing_rear_y - 1.0)) + 0.2, 1.5], center = true);
+
+        // 2x M2.5 clearance holes through the exterior plate
+        for (sx = [-1, 1]) {
+            translate([sx * cam_screw_dx, y_pb + cam_plate_t / 2, cam_z])
+                rotate([90, 0, 0])
+                cylinder(d = cam_screw_clear_d, h = cam_plate_t + 2.0, center = true, $fn = 24);
         }
     }
 }
 
 // ============================================================================
-// CAMERA MODULE 3: REAR-LOADING HORIZONTAL CHIN CRADLE (INDEPENDENT OF SCREEN)
+// 8 PUSH BUTTONS V1.1: SCREWLESS INTERNAL SLIDE-IN POCKET (ZERO EXPOSED WIRES)
 // ============================================================================
-// Push Camera Module 3 horizontally forward (+Y) from behind into the vertical
-// chin shroud, even while the 3.5" display is installed!
-// Built-in side guide arms + M2 mounting bosses (21 x 12.5 mm RPi Cam v3 holes
-// or flexible friction rails) + completely open rear for straight CSI ribbon run.
 
-module camera_holder_rear_load() {
-    inner_w = cam_pcb_w + 0.8;   // 26.2 mm
-    inner_h = cam_pcb_h + 0.8;   // 26.2 mm
-    arm_w = 4.2;
-    cradle_d = cam_depth + 1.5;  // 14.5 mm deep pocket forward to lens face
-    front_stop_d = 7.5;          // Brings lens front glass ~flush with chin face (>125 deg FoV!)
-    shelf_h = cam_z - inner_h / 2;
+module btn_local_frame() {
+    // Local frame: x=0 at outer cheek surface (center), -x outward, +x inward.
+    // Corrected tilt sign so the frame is flush with the tapered cheek.
+    translate([btn_side * cheek_x_at(btn_center_z), btn_center_y, btn_center_z])
+    rotate([0, -btn_side * cheek_tilt_deg(), 0])
+        children();
+}
 
-    translate([0, y_front_bot - wall + 0.6, cam_z]) {
-        // Left & right horizontal side guide rails (flush top, grounded to floor -> ZERO overhangs!)
-        for (sx = [-1, 1]) {
-            translate([sx * (inner_w / 2 + arm_w / 2), -cradle_d / 2, -shelf_h / 2])
-                cube([arm_w, cradle_d, inner_h + shelf_h], center = true);
+module button_pod_local() {
+    // External screw-on button bezel + rear locating tray.
+    // Prints face-down (outer bezel face on Z=0, tray walls grow +Z).
+    plate_xc = (btn_plate_x_in + btn_plate_x_out) / 2;
+    tray_x_front = btn_plate_x_in;
+    tray_x_rear = btn_plate_x_in + btn_tray_depth;
+    tray_xc = (tray_x_front + tray_x_rear) / 2;
+    tray_outer_w = btn_tray_inner_w + 2 * btn_tray_wall;
+    tray_outer_h = btn_tray_inner_h + 2 * btn_tray_wall;
+    win_z_bottom = btn_win_z_off - btn_win_h / 2;  // -5.8
 
-            // Full-height floor-grounded rear detent ribs (grow straight up from bottom shelf ->
-            // ZERO floating underside, snaps cleanly behind Camera Module 3 PCB!)
-            rib_h = inner_h * 0.78 + shelf_h;
-            translate([sx * (inner_w / 2 + 0.3), -(front_stop_d + cam_pcb_thick + 0.9), -cam_z + rib_h / 2])
-                cylinder(d = 2.4, h = rib_h, center = true, $fn = 16);
+    color("#F5A623")
+    difference() {
+        union() {
+            // 1. Front bezel plate (48 x 40 x 2.4)
+            translate([plate_xc, 0, 0])
+                cube([btn_plate_t, btn_pod_w, btn_pod_h], center = true);
+
+            // 2. Rear locating tray walls around PCB (open back toward shell)
+            translate([tray_xc, 0, 0])
+                cube([btn_tray_depth, tray_outer_w, tray_outer_h], center = true);
         }
 
-        // Bottom shelf rail under camera PCB (connected straight to floor, zero overhang)
-        if (shelf_h > 0.5) {
-            translate([0, -cradle_d / 2, -(inner_h / 2 + shelf_h / 2)])
-                cube([inner_w + 2 * arm_w, cradle_d, shelf_h + 1.0], center = true);
-        }
+        // PCB pocket, open toward rear/shell
+        translate([tray_xc + 0.1, 0, 0])
+            cube([btn_tray_depth + 0.4, btn_tray_inner_w, btn_tray_inner_h], center = true);
 
-        // Front-most lens collar ring with 45 deg pitched roof aperture (support-free!)
-        translate([0, -front_stop_d / 2, 0])
-        difference() {
-            cube([inner_w + 0.6, front_stop_d, inner_h], center = true);
-            // Wide opening for Camera Module 3 VCM square module (16x16 + 45 deg roof)
+        // Switch window through front bezel
+        translate([plate_xc, 0, btn_win_z_off])
+            cube([btn_plate_t + 1.0, btn_win_w, btn_win_h], center = true);
+
+        // Open bottom of bezel below the switch window for right-angle header/Duponts
+        translate([plate_xc - 0.1, 0, (win_z_bottom - btn_pod_h / 2) / 2])
+            cube([btn_plate_t + 0.2, btn_tray_inner_w, (win_z_bottom + btn_pod_h / 2) + 0.4], center = true);
+
+        // 2x M3 through-bolt clearance holes (local Y = +/-20.5, Z = 0)
+        for (sy = [-1, 1])
+            translate([plate_xc, sy * btn_screw_y, 0])
+                rotate([0, 90, 0])
+                cylinder(d = btn_screw_d, h = btn_plate_t + 2.0, center = true, $fn = 24);
+    }
+}
+
+module button_pod_assembly() {
+    btn_local_frame() button_pod_local();
+}
+
+module button_pod_mount_cutouts() {
+    btn_local_frame() {
+        // Cheek wire pass-through slot below the pod
+        translate([0.8, 0, btn_wire_slot_z])
+            cube([4.0, btn_wire_slot_w, btn_wire_slot_h], center = true);
+        // 2x M3 through-bolt holes through cheek
+        for (sy = [-1, 1])
+            translate([0.8, sy * btn_screw_y, 0])
+                rotate([0, 90, 0])
+                cylinder(d = btn_screw_d, h = 4.0, center = true, $fn = 24);
+    }
+}
+
+// ============================================================================
+// CAMERA PLATE MOUNTING BOSSES (SUPPORT-FREE 45-DEG GUSSETS UNDER BOSSES)
+// ============================================================================
+
+module y_cylinder(d, y0, y1, x, z) {
+    // Cylinder along +Y from y0 to y1 (y1 > y0)
+    translate([x, y0, z])
+        rotate([-90, 0, 0])
+        cylinder(d = d, h = y1 - y0, $fn = 32);
+}
+
+module cam_plate_bosses_base() {
+    y_inner = y_front_forehead - wall;  // 55.73 mm
+    for (sx = [-1, 1]) {
+        x = sx * cam_screw_dx;
+        // Horizontal M2.5 self-tap boss behind the front wall (0.2 mm embedded)
+        translate([x, y_inner - cam_boss_len / 2 + 0.1, cam_z])
             rotate([90, 0, 0])
-            linear_extrude(front_stop_d + 4.0, center = true)
-                polygon([
-                    [-8.0, -8.0], [8.0, -8.0],
-                    [ 8.0,  6.0], [2.0, 12.0],
-                    [-2.0, 12.0], [-8.0,  6.0]
-                ]);
-        }
-    }
-}
-
-module camera_cutout_vertical() {
-    // Wide >125 deg unobstructed optic cone (zero vignetting even on Wide Camera Module 3!)
-    // Teardrop bore + 60 deg wide outward-flared octagonal bezel (<=45 deg top overhang)
-    translate([0, y_front_bot, cam_z]) {
-        // Clean through-bore (16 mm teardrop) from inside collar through chin wall
-        translate([0, 2.0, 0])
-            rotate([90, 0, 0]) teardrop_hole(cam_lens_d + 4.6, 20);
-        // Wide outward-flared front optic shroud (28x24 mm at chin jaw face -> >125 deg FoV!)
-        rotate([90, 0, 0])
+            cylinder(d = cam_boss_d, h = cam_boss_len + 0.2, center = true, $fn = 32);
+        // 45-deg printable gusset underneath the boss (zero supports upright):
+        // underside slopes from wall z=67.0 up to boss bottom z~74.5 over ~5.3 mm Y.
         hull() {
-            // Outer jaw face (y = y_front_bot + 4.5)
-            translate([0, 0, -4.5])
-                linear_extrude(0.4)
-                polygon([
-                    [-14.0, -11.5], [14.0, -11.5], [14.0, 4.5], [6.0, 12.5], [-6.0, 12.5], [-14.0, 4.5]
-                ]);
-            // Inner wall root (y = y_front_bot - 2.6)
-            translate([0, 0, 2.6])
-                linear_extrude(0.4)
-                polygon([
-                    [-8.5, -8.0], [8.5, -8.0], [8.5, 2.5], [3.0, 8.0], [-3.0, 8.0], [-8.5, 2.5]
-                ]);
+            translate([x, y_inner - 0.2, 72.75])
+                cube([cam_gusset_w, 1.2, 11.5], center = true);
+            translate([x, y_inner - cam_boss_len + 0.5, 74.1])
+                cube([cam_gusset_w, 1.0, 1.4], center = true);
         }
     }
 }
 
-// ============================================================================
-// 8 PUSH BUTTONS V1.1: INSIDE PUSH-IN CHEEK BAY (OPEN BOTTOM, ZERO CLIPPING!)
-// ============================================================================
-// Wire the 6 Dupont jumpers on your desk, then push the 37 x 32 mm PCB straight
-// outward (-X) onto the 2 bottom corner stops and 2 intact upper M3 standoffs.
-// The 8 red tactile button caps pop cleanly out through the thin 2.2 mm front
-// face of the sculpted ear-pod, and the 9-pin bottom header + Dupont plugs hang
-// 100% free in 45+ mm of open air!
+module cam_plate_mount_holes_base() {
+    for (sx = [-1, 1]) {
+        x = sx * cam_screw_dx;
+        // M2.5 clearance through the 1.6 mm front wall
+        y_cylinder(cam_screw_clear_d, 55.4, 62.0, x, cam_z);
+        // Blind M2.5 self-tap pilot into the boss (leaves 0.67 mm cap at tip)
+        y_cylinder(cam_pilot_d, 50.4, 56.2, x, cam_z);
+    }
+}
 
-module button_dock_open_bottom() {
-    tilt = cheek_tilt_deg();
-    cx = cheek_x_at(btn_center_z);
-    guide_w = 4.0;
-    guide_depth = 5.5;           // Outer alignment cheeks framing PCB edges cleanly
-    pcb_setback = 1.6;           // Standoff height (keeps red button caps ~3 mm proud!)
+// ============================================================================
+// FLAT HORIZONTAL RPi 5 + NVMe + ARMOR CRADLE (ZERO TRAY!)
+// ============================================================================
 
-    translate([btn_side * cx, btn_center_y, btn_center_z])
-    rotate([0, btn_side * tilt, 0]) {
-        // Left & right alignment side cheeks (push-in guide, NOT a blocking slot!)
-        for (sy = [-1, 1]) {
-            y_guide = sy * ((btn_pcb_w + 0.8) / 2 + guide_w / 2);
-            translate([-btn_side * (wall + guide_depth / 2 - 0.5), y_guide, 0])
+module flat_pi_cradle() {
+    // Screwless drop-in cradle: 4 corner L-walls locate the measured 88.2 x 57.6 mm
+    // Pi + case with 0.4 mm clearance, open top. Rear corner blocks carry 12 x 12 mm
+    // shelves under the case; front walls are carried by sloped wedges from the side
+    // floor shelves; two front pedestals support the case bottom at z = 10.
+    outer_x = rpi_len / 2 + pi_clear + pi_cradle_wall;      // 48.5 mm (inside unchanged)
+    inner_x = rpi_len / 2 + pi_clear;                       // 44.5 mm
+    outer_y_front = rpi_center_y + rpi_wid / 2 + pi_clear + pi_cradle_wall; // +0.4
+    outer_y_rear = rpi_center_y - rpi_wid / 2 - pi_clear - pi_rear_wall_t;  // -64.5 (fused to shell)
+    inner_y_front = rpi_center_y + rpi_wid / 2 + pi_clear;  // -3.6
+    inner_y_rear = rpi_center_y - rpi_wid / 2 - pi_clear;   // -62.0
+    wall_h = pi_cradle_h - rpi_bottom_z;                    // 16.0 mm above shelf
+
+    for (sx = [-1, 1], sy = [-1, 1]) {
+        outer_y = sy > 0 ? outer_y_front : outer_y_rear;
+        inner_y = sy > 0 ? inner_y_front : inner_y_rear;
+        arm_edge = sy > 0 ? pi_arm_front : pi_arm_rear;
+
+        // Rear corners: solid 12 x 12 shelf block (z = 0..10) under case corner.
+        // Front corners: L-wall rises directly from the floor (clear of neck slot).
+        if (sy < 0) {
+            x_shelf_edge = outer_x - pi_cradle_block;
+            y_shelf_edge = outer_y - sy * pi_cradle_block;
+            xc = sx * (outer_x - pi_cradle_block / 2);
+            yc = (outer_y + y_shelf_edge) / 2;
+            translate([xc, yc, rpi_bottom_z / 2])
+                cube([pi_cradle_block, pi_cradle_block, rpi_bottom_z], center = true);
+        }
+
+        wall_z0 = rpi_bottom_z;
+        wall_h_actual = pi_cradle_h - wall_z0;
+
+        // Wall B: runs along front/rear edge (normal Y)
+        x_wall_inner = inner_x - arm_edge;
+        xb_min = min(sx * outer_x, sx * x_wall_inner);
+        xb_max = max(sx * outer_x, sx * x_wall_inner);
+        yb_min = min(outer_y, inner_y);
+        yb_max = max(outer_y, inner_y);
+        translate([(xb_min + xb_max) / 2, (yb_min + yb_max) / 2,
+                   wall_z0 + wall_h_actual / 2])
+            cube([xb_max - xb_min, yb_max - yb_min, wall_h_actual], center = true);
+
+        // Wall A: runs along side edge (normal X)
+        xa_min = min(sx * inner_x, sx * outer_x);
+        xa_max = max(sx * inner_x, sx * outer_x);
+        y_wall_end = inner_y - sy * pi_arm_side;
+        ya_min = min(outer_y, y_wall_end);
+        ya_max = max(outer_y, y_wall_end);
+        translate([(xa_min + xa_max) / 2, (ya_min + ya_max) / 2,
+                   wall_z0 + wall_h_actual / 2])
+            cube([xa_max - xa_min, ya_max - ya_min, wall_h_actual], center = true);
+
+        // Front corners: sloped support wedge from the thickened side floor
+        // rail (x = 50.5..58.5) up to the front corner shelf/walls at z = 10.
+        // Outer skirt slope is < 45 deg from vertical (support-free upright).
+        if (sy > 0) {
             hull() {
-                cube([guide_depth, guide_w, btn_pcb_h + 2.0], center = true);
-                translate([btn_side * (guide_depth / 2 - 0.6), 0, -(btn_pcb_h / 2 + 9.5)])
-                    cube([1.2, guide_w, 0.4], center = true);
-            }
-        }
-
-        // Upper pair of intact full-circle M3 screw bosses (clear of button window!)
-        // 45 deg bottom teardrop tail eliminates overhang completely
-        for (sy = [-1, 1]) {
-            translate([-btn_side * (wall + pcb_setback / 2 - 0.3), sy * btn_hole_dx / 2, btn_hole_dy / 2])
-                difference() {
-                    hull() {
-                        rotate([0, 90, 0])
-                            cylinder(d = 6.2, h = pcb_setback + 1.0, center = true);
-                        translate([btn_side * (pcb_setback / 2), 0, -4.8])
-                            cube([0.8, 3.6, 0.4], center = true);
-                    }
-                    rotate([0, 90, 0])
-                        cylinder(d = 2.9, h = pcb_setback + 4.0, center = true);
-                }
-        }
-
-        // Small bottom corner rest shelves ONLY at extreme outer corners (+/-16.5 mm):
-        // Center 28 mm stays 100% OPEN below the 22.9 mm 9-pin header + Dupont plugs!
-        for (sy = [-1, 1]) {
-            translate([-btn_side * (wall + guide_depth / 2 - 0.5), sy * (btn_pcb_w / 2 - 1.5), -(btn_pcb_h / 2 + 1.6)])
-            hull() {
-                cube([guide_depth, 3.8, 3.0], center = true);
-                translate([btn_side * (guide_depth / 2 - 0.6), 0, -9.0])
-                    cube([1.2, 3.8, 0.4], center = true);
+                translate([sx * 54.5, -3.0, 1.65])
+                    cube([floor_rib_w, 7.0, 0.1], center = true);
+                translate([(xb_min + xb_max) / 2, (ya_min + ya_max) / 2, 9.95])
+                    cube([xb_max - xb_min, ya_max - ya_min, 0.1], center = true);
             }
         }
     }
+
+    // Front support pedestals behind the neck slot (top z = 10.0 case seat)
+    for (sx = [-1, 1])
+        translate([sx * pi_ped_x, pi_ped_y, rpi_bottom_z / 2])
+            cube([pi_ped_w, pi_ped_d, rpi_bottom_z], center = true);
 }
 
-module button_dock_cutout() {
-    tilt = cheek_tilt_deg();
-    cx = cheek_x_at(btn_center_z);
+// ============================================================================
+// OPEN FLOOR: PERIMETER RING + PADS + RIBS (HIDDEN CUTOUTS ON BODY LID)
+// ============================================================================
 
-    // 1. Clean button array window (31.5 x 18.0 mm) -- leaves upper M3 bosses 100% intact!
-    // 2. Outer recessed bezel pad inside the +5 mm ear-pod so wall in front of PCB is thin (~2.2 mm)
-    //    and all 8 red tactile caps protrude comfortably for thumb clicks!
-    translate([btn_side * cx, btn_center_y, btn_center_z])
-    rotate([0, btn_side * tilt, 0]) {
-        // Through-window for the 4x2 tactile switch array
-        translate([btn_side * 1.0, 0, 0])
-            cube([14, btn_win_w, btn_win_h], center = true);
-        // Outer recessed thumb pad carved into the proud +5 mm ear-pod (starts outside wall!)
-        // Stops cleanly at x_local = +0.2 mm so inner wall & M3 bosses stay untouched!
-        hull() {
-            translate([btn_side * 6.5, 0, 0])
-                cube([1.0, btn_win_w + 7.0, btn_win_h + 6.0], center = true);
-            translate([btn_side * 0.4, 0, 0])
-                cube([1.0, btn_win_w + 1.0, btn_win_h + 1.0], center = true);
+module floor_keep_solids(h) {
+    y_front_rib_end = y_front_bot - floor_front_keep;  // 51.0 mm
+    // Each kept floor shape is a separate CSG solid so OpenSCAD 2021 difference()
+    // performs a true union subtraction (no overlapping raw meshes).
+    // Front floor strip (display rail feet)
+    linear_extrude(h)
+        translate([0, (y_front_rib_end + 80.0) / 2])
+        square([220.0, 80.0 - y_front_rib_end], center = true);
+    // SINGLE LARGE OPEN FLOOR AREA: only short one-ended peninsulas keep the
+    // pads tied to the nearest perimeter (no full-span dividing ribs/cells).
+    // Neck pads: front pair tied to front strip; rear pair tied to rear ring.
+    for (sx = [-1, 1]) {
+        linear_extrude(h)
+            translate([sx * 65.0, (40.0 + y_front_rib_end) / 2])
+            square([floor_rib_w, (y_front_rib_end - 40.0) + 4.0], center = true);
+        linear_extrude(h)
+            translate([sx * 65.0, -50.0])
+            square([floor_rib_w, 21.0], center = true);
+    }
+    // Pi corner-cradle floor pads + one-ended thickened rails to the side ring.
+    outer_x = rpi_len / 2 + pi_clear + pi_cradle_wall;
+    outer_y_rear = rpi_center_y - rpi_wid / 2 - pi_clear - pi_rear_wall_t;
+    yc_r = outer_y_rear + pi_cradle_block / 2;
+    for (sx = [-1, 1]) {
+        // Thickened longitudinal side rail (x = 50.5..58.5, clear of floor slot
+        // x = +/-50) ties rear block pad, front pedestal pad, and front corner
+        // support wedge; one lateral band ties pedestal -> rail -> side ring.
+        linear_extrude(h) {
+            translate([sx * 65.25, -30.0])
+                square([29.5, 62.0], center = true);
+            // Rear shelf block pad (12 x 12)
+            translate([sx * (outer_x - pi_cradle_block / 2), yc_r])
+                square([pi_cradle_block, pi_cradle_block], center = true);
+            // Bridge pad -> rail
+            translate([sx * 49.0, yc_r])
+                square([5.5, floor_rib_w], center = true);
+            // Front pedestal pad
+            translate([sx * pi_ped_x, pi_ped_y])
+                square([pi_ped_w, pi_ped_d], center = true);
+            // Single continuous lateral tie: pedestal pad -> rail -> side ring
+            translate([sx * 61.25, pi_ped_y])
+                square([38.5, floor_rib_w], center = true);
         }
     }
+    // Pads under neck bolts
+    for (mx = [-1, 1], my = [-1, 1])
+        linear_extrude(h)
+        translate([mx * 65.0, my * 40.0]) circle(r = neck_keep_r, $fn = 40);
 }
 
-// ============================================================================
-// FLOOR TRAY RECEIVER RAILS (INSIDE BASE - ALLOWS LIFT-OUT ELECTRONICS TRAY!)
-// ============================================================================
-
-tray_mount_pts = [
-    [rpi_center_x - rpi_len / 2 - 5.0, rpi_center_y - rpi_wid / 2 + 12.0],
-    [rpi_center_x + rpi_len / 2 + 5.0, rpi_center_y - rpi_wid / 2 + 12.0],
-    [rpi_center_x - rpi_len / 2 - 5.0, rpi_center_y + rpi_wid / 2 - 14.0],
-    [rpi_center_x + rpi_len / 2 + 5.0, rpi_center_y + rpi_wid / 2 - 14.0]
-];
-
-module tray_floor_bosses() {
-    // 4 tall M3 standoffs on the head floor supporting the flat lift-out PRINT_PI_TRAY
-    // Leaves an open 18 mm under-deck cable tunnel & airflow bay over the neck slot!
-    deck_t = 3.2;
-    boss_top = rpi_deck_z - deck_t;
-    boss_h = boss_top - wall;
-    for (pt = tray_mount_pts) {
-        translate([pt[0], pt[1], wall + boss_h / 2 - 0.5])
-        difference() {
-            cylinder(d = 9.5, h = boss_h + 1.0, center = true);
-            translate([0, 0, boss_h / 2 - 4.0]) cylinder(d = 2.9, h = 10.0, center = true);
-        }
-    }
-}
-
-// ============================================================================
-// PART 2: LIFT-OUT HORIZONTAL ELECTRONICS TRAY (PRINT_PI_TRAY - 100% FLAT!)
-// ============================================================================
-// Completely flat bottom (prints upright in ~18 min, zero supports/bridges!).
-// Wire RPi 5 + NVMe + GPIO Expander + Motor HAT on your desk, then drop the
-// tray onto the 4 floor standoffs inside the head and fasten with M3 screws.
-
-module pi_electronics_tray() {
-    deck_t = 3.2;
-    deck_w = rpi_len + 16.0;     // 105 mm (spans 4 mounting bosses)
-    deck_d = rpi_wid + 8.0;      // 66 mm
-    lip_h_pi = 6.0;
-
-    color("#2f855a")
-    translate([rpi_center_x, rpi_center_y, 0]) {
-        difference() {
-            union() {
-                // Main ventilated horizontal deck (flat bottom at z = rpi_deck_z - deck_t)
-                translate([0, 0, rpi_deck_z - deck_t / 2])
-                    cube([deck_w, deck_d, deck_t], center = true);
-
-                // Pi 5 corner retention clips (hold armor case snugly without blocking ports!)
-                for (sx = [-1, 1], sy = [-1, 1]) {
-                    translate([sx * (rpi_len / 2 + 1.6), sy * (rpi_wid / 2 - 7.0), rpi_deck_z + lip_h_pi / 2 - 0.2])
-                        cube([2.8, 12.0, lip_h_pi], center = true);
-                }
-                // Front (+Y) low retention lip (below GPIO pins)
-                translate([0, rpi_wid / 2 + 1.6, rpi_deck_z + 2.5])
-                    cube([rpi_len - 20.0, 2.8, 5.0], center = true);
-
-                // Built-in Motor Driver HAT support outrigger on front-left (-X, +Y)
-                translate([-(rpi_len / 2 - 14.0), rpi_wid / 2 + 11.0, rpi_deck_z - deck_t / 2])
-                    cube([34.0, 22.0, deck_t], center = true);
-            }
-
-            // Large open thermal window under Pi 5 / NVMe SSD (maximizes upward airflow!)
-            translate([0, 0, rpi_deck_z - deck_t / 2])
-                cube([rpi_len - 18.0, rpi_wid - 16.0, deck_t + 4.0], center = true);
-
-            // 4x M3 clearance holes aligning with floor standoffs
-            for (pt = tray_mount_pts) {
-                lx = pt[0] - rpi_center_x;
-                ly = pt[1] - rpi_center_y;
-                translate([lx, ly, rpi_deck_z - deck_t / 2])
-                    cylinder(d = 3.4, h = deck_t + 6.0, center = true);
-            }
-
-            // Zip-tie / strap slots on the Motor HAT support outrigger
-            for (sx = [-1, 1]) {
-                translate([-(rpi_len / 2 - 14.0) + sx * 10.0, rpi_wid / 2 + 13.0, rpi_deck_z - deck_t / 2])
-                    cube([3.0, 10.0, deck_t + 4.0], center = true);
-            }
-        }
+module floor_cutout_solid() {
+    // 8 mm perimeter flange + keep shapes; cut through full 1.6 mm floor slab only.
+    cut_h = wall + 0.8;
+    translate([0, 0, -0.5])
+    difference() {
+        linear_extrude(cut_h)
+            oct_profile_2d(
+                w_bot - 2 * floor_ring_w,
+                y_rear_bot + floor_ring_w,
+                y_front_bot - floor_ring_w,
+                bevel_bot - floor_ring_w,
+                bevel_bot - floor_ring_w
+            );
+        translate([0, 0, -0.2])
+            floor_keep_solids(cut_h + 0.4);
     }
 }
 
 // ============================================================================
-// COOLING LOUVERS & REAR I/O BAY (ALL SUPPORT-FREE TEARDROPS / SLOTS)
+// REAR USB-C / MICRO-HDMI WINDOWS, BATTERY PASS-THROUGH & COOLING SLOTS
 // ============================================================================
+
+module rear_window(w, h, x, z) {
+    translate([x, y_rear_bot + 0.5, z])
+        cube([w, 6.0, h], center = true);
+}
 
 module rear_io_and_exhaust() {
-    // 1. Rear Pi 5 I/O Bays (split into 2 self-supporting 45 deg pitched arches -> ZERO 48 mm bridge!)
-    // Exact RPi 5 rear ports at rpi_center_x = -8:
-    //   Power btn = -50.5, USB-C = -39.3  --> Bay A: x = -54..-31 (23 mm wide, 45 deg pitched roof)
-    //   HDMI0 = -24.7,     HDMI1 = -11.2  --> Bay B: x = -28..-4  (24 mm wide, 45 deg pitched roof)
-    bay_z_bot = rpi_deck_z + 5.0;  // z = 26 mm (covers Pi PCB with or without NVMe base)
-    bay_z_mid = rpi_deck_z + 19.0; // z = 40 mm
-    bay_z_top = rpi_deck_z + 27.0; // z = 48 mm (45 deg peak)
+    // Flat Pi 5 rear short-edge ports: board 85 mm wide inside 88.2 mm case.
+    // One continuous wide-open bay for USB-C power + 2x micro-HDMI (no separators):
+    // x = -40.5..+5.5 mm, z = 14..34 mm. Ports sit above the old z=15..25 bay,
+    // behind the strip between the bay top and lower vent tips; this raises the
+    // top edge 9 mm (and bottom edge 10 mm) to expose the real port plane.
+    rear_window(46.0, 20.0, -17.5, 24.0);
 
-    // Bay A: Power Button + USB-C Power
-    translate([0, y_rear_bot, 0])
-    rotate([90, 0, 0])
-    linear_extrude(24, center = true)
-        polygon([
-            [-54.0, bay_z_bot], [-31.0, bay_z_bot],
-            [-31.0, bay_z_mid], [-39.0, bay_z_top],
-            [-46.0, bay_z_top], [-54.0, bay_z_mid]
-        ]);
+    // Lower rear motor-battery pass-through (clear of flat Pi envelope x=+/-44.5)
+    translate([58.0, y_rear_bot, 14.0])
+        rotate([90, 0, 0]) teardrop_hole(11.0, 18.0);
 
-    // Bay B: 2x micro-HDMI
-    translate([0, y_rear_bot, 0])
-    rotate([90, 0, 0])
-    linear_extrude(24, center = true)
-        polygon([
-            [-28.0, bay_z_bot], [-4.0, bay_z_bot],
-            [ -4.0, bay_z_mid], [-12.0, bay_z_top],
-            [-20.0, bay_z_top], [-28.0, bay_z_mid]
-        ]);
-
-    // 2. Lower Rear Motor-Battery Wire Pass-Through (above body battery slot)
-    translate([36.0, y_rear_bot, 14.0])
-        rotate([90, 0, 0]) teardrop_hole(12.0, 24);
-
-    // 3. Upper Rear Thermal Exhaust Grille (behind Pi 5 active fan plume)
-    for (ix = [-4 : 4]) {
-        for (iz = [0 : 2]) {
-            x_v = ix * 14.0 + (iz % 2) * 7.0;
-            z_v = 56.0 + iz * 13.0;
-            if (abs(x_v) <= 58.0) {
-                translate([x_v, y_rear_bot, z_v])
-                    rotate([90, 0, 0]) teardrop_hole(7.5, 24);
-            }
-        }
+    // Clean aligned row of 5 wide 45 deg chamfered exhaust slots above the port bay:
+    // z = 38..66 mm (4 mm solid bridge above bay top z=34), no merged comb shape.
+    for (ix = [-2 : 2]) {
+        translate([ix * 16.0, y_rear_bot, 52.0])
+            rotate([90, 0, 0])
+            linear_extrude(18.0, center = true)
+            chamfered_slot_2d(8.0, 28.0);
     }
 }
 
 module side_intake_exhaust_vents() {
-    // Lower side cool-air intake vents (feed cool air directly under the 21 mm Pi tray!)
     for (side = [-1, 1]) {
-        for (iy = [-1.5, -0.5, 0.5, 1.5]) {
-            translate([side * (w_chin / 2), -2 + iy * 14, 19])
+        for (iy = [-1, 0, 1]) {
+            translate([side * (w_mid / 2), -14.0 + iy * 16.0, 22.0])
                 rotate([0, 90, 0]) rotate([0, 0, 90])
-                teardrop_hole(7.5, 24);
+                linear_extrude(18.0, center = true)
+                chamfered_slot_2d(7.5, 22.0);
         }
     }
-    // Opposite cheek (+X) upper exhaust louvers centered inside sculpted +X ear-pod!
     vent_side = -btn_side;
-    for (iy = [-1.5, -0.5, 0.5, 1.5]) {
-        for (iz = [0 : 1]) {
-            translate([vent_side * (w_chin / 2 + 2.0), btn_center_y + iy * 9.5, btn_center_z - 7.0 + iz * 11.0])
-                rotate([0, 90, 0]) rotate([0, 0, 90])
-                teardrop_hole(6.5, 34);
-        }
-    }
-}
-
-module lid_wing_vents() {
-    for (side = [-1, 1]) {
-        for (iy = [-2 : 2]) {
-            vx = side * (dock_cutout_dia / 2 + 12.0);
-            vy = dock_y + iy * 14.0;
-            if (abs(vy - dock_y) <= 28.0) {
-                translate([vx, vy, head_h])
-                    cylinder(d = 7.0, h = 16, $fn = 6, center = true);
-            }
-        }
-    }
-}
-
-module mecha_panel_lines() {
-    // Crisp sculpted mecha armor seam grooves across chin & visor cheeks
-    for (sx = [-1, 1]) {
-        // Flanking chin jaw accents
-        translate([sx * 34, y_front_bot + 0.4, chin_h / 2])
-            cube([1.6, 1.8, chin_h - 8], center = true);
-        // Diagonal temple accent grooves flanking the visor mask
-        translate([sx * 64, visor_y_at(68) + 0.2, 68])
-            rotate([visor_tilt, 0, 0])
-            cube([1.6, 1.6, 44], center = true);
+    for (iy = [-1, 0, 1]) {
+        translate([vent_side * (w_split / 2 + 2.0), btn_center_y + iy * 14.0, btn_center_z])
+            rotate([0, 90, 0]) rotate([0, 0, 90])
+            linear_extrude(18.0, center = true)
+            chamfered_slot_2d(7.0, 28.0);
     }
 }
 
 // ============================================================================
-// PART 1: BASE UNIT (PRINTS UPRIGHT AT Z=0, ZERO SUPPORTS)
+// INTEGRATED CALISTO 3200 45-DEG SELF-CENTERING FUNNEL (DIRECTLY ON PRINT_LID)
+// ============================================================================
+
+// Calisto 3200 deeper tape seat (all slopes <= 45 deg from vertical when lid
+// is printed upside-down; no flat horizontal shelf):
+//   z_roof-7.5..z_roof-3.0: red base flare 98.4 -> 106.0 (+0.8 clearance)
+//   z_roof-3.0..z_roof:     silver band 106.0 -> 108.0 (+0.8 clearance)
+//   below seat: conical stop rim at 98.4 narrowing to 81.4 at split
+module calisto_funnel_solid(z_roof = head_h) {
+    z_seat = z_roof - dock_seat_depth;          // speaker bottom = 100.5
+    // Outer wall radii stay <= 45 deg from vertical when flipped for printing
+    translate([0, 0, z_roof - dock_socket_depth])
+        cylinder(d1 = 86.6, d2 = 103.6, h = 8.5);   // z=92..100.5 (45 deg)
+    translate([0, 0, z_seat])
+        cylinder(d1 = 103.6, d2 = 111.2, h = speaker_base_h); // z=100.5..105
+    translate([0, 0, z_roof - speaker_silver_insert])
+        cylinder(d1 = 111.2, d2 = 113.2, h = speaker_silver_insert); // z=105..108
+}
+
+module calisto_funnel_bore(z_roof = head_h) {
+    z_seat = z_roof - dock_seat_depth;          // 100.5
+    d0 = speaker_base_dia + 2 * dock_clear;     // 99.2 at bottom of red base
+    d1 = speaker_silver_start_dia + 2 * dock_clear; // 106.8 at silver start
+    d2 = speaker_silver_3mm_dia + 2 * dock_clear;   // 108.8 at roof
+    d_stop_bot = 81.4;                          // at split z=92
+    // Main socket segments
+    translate([0, 0, z_seat])
+        cylinder(d1 = d0, d2 = d1, h = speaker_base_h); // 100.5..105
+    translate([0, 0, z_roof - speaker_silver_insert])
+        cylinder(d1 = d1, d2 = d2, h = speaker_silver_insert); // 105..108
+    // Lower stop cone: rim D98.4 at z=100.5 narrowing at ~44 deg to split
+    translate([0, 0, z_roof - dock_socket_depth])
+        cylinder(d1 = d_stop_bot, d2 = speaker_base_dia, h = 8.5);
+    // Clean cuts above roof / below split
+    translate([0, 0, z_roof]) cylinder(d = d2, h = 1.5);
+    translate([0, 0, z_roof - dock_socket_depth - 1.2])
+        cylinder(d = d_stop_bot, h = 1.3);
+}
+
+module lid_usb_drop_port() {
+    dx = max(0, (usb_port_w - usb_port_d) / 2);
+    translate([usb_port_x, usb_port_y, head_h])
+    rotate([0, 0, -35])
+    hull() {
+        translate([-dx, 0, 0]) cylinder(d = usb_port_d, h = 16, center = true);
+        translate([ dx, 0, 0]) cylinder(d = usb_port_d, h = 16, center = true);
+    }
+}
+
+module lid_shoulder_vents() {
+    for (iy = [-1, 0, 1]) {
+        translate([63.0, dock_y + iy * 16.0, head_h])
+            linear_extrude(14, center = true)
+            chamfered_slot_2d(6.5, 11.0);
+    }
+}
+
+// ============================================================================
+// PART 1: BASE UNIT (PRINTS UPRIGHT ON Z=0, ZERO SUPPORTS)
 // ============================================================================
 
 module base_unit() {
     color("#3a4554")
     difference() {
         union() {
-            // Hollow outer mecha shell clipped below split_z
             difference() {
                 intersection() {
                     head_hull_outer(0);
@@ -941,58 +1088,42 @@ module base_unit() {
                 head_hull_outer(wall);
             }
 
-            // Sculpted exterior mecha armor plates (<=42 deg chamfers, 0 supports)
-            visor_mask_armor_base();
-            cheek_ear_pods_armor();
-            chin_sensor_jaw_armor();
+            visor_bezel_frame_base();
 
-            // Corner magnet brackets
             intersection() {
                 corner_magnet_brackets_base();
                 head_hull_outer(0);
                 translate([0, 0, split_z / 2]) cube([300, 300, split_z], center = true);
             }
 
-            // Internal fixed mounts (clean, open floor for lift-out Pi tray!)
             neck_mounting_pads();
-            tray_floor_bosses();
+            cam_plate_bosses_base();
             intersection() {
-                display_rails_tilted();
-                head_hull_outer(0.4);
+                floor_keep_solids(floor_h);
+                head_hull_outer(0);
             }
-            camera_holder_rear_load();
-            intersection() {
-                button_dock_open_bottom();
-                head_hull_outer(0.4);
-            }
+            flat_pi_cradle();
+            display_rails_tilted();
         }
 
-        // Cutouts
         neck_mount_holes();
         magnet_holes_base();
-        display_cutout_tilted();
-        camera_cutout_vertical();
-        button_dock_cutout();
+        cam_plate_mount_holes_base();
+        front_display_and_forehead_cutout();
+        button_pod_mount_cutouts();
         rear_io_and_exhaust();
         side_intake_exhaust_vents();
-        mecha_panel_lines();
+        floor_cutout_solid();
 
-        // Keep bottom completely flat at z=0
         translate([0, 0, -25]) cube([300, 300, 50], center = true);
     }
 }
 
 // ============================================================================
-// PART 3: MAGNETIC HALO LID (PRINTS UPSIDE-DOWN, ZERO SUPPORTS)
+// PART 2: MAGNETIC CROWN LID WITH INTEGRATED CALISTO DOCK (UPSIDE-DOWN ON Z=0)
 // ============================================================================
 
-cup_ear_r = dock_cutout_dia / 2 + 7.5;
-cup_ear_angles = [38, 142, 218, 322];
-
 module lid_unit() {
-    cup_total_h = cup_recess_depth + cup_floor;
-    standoff_h = cup_total_h - wall;
-
     color("#232931")
     difference() {
         union() {
@@ -1011,142 +1142,112 @@ module lid_unit() {
             }
 
             intersection() {
-                for (a = cup_ear_angles) {
-                    translate([cup_ear_r * cos(a), dock_y + cup_ear_r * sin(a), head_h - wall / 2 - standoff_h / 2])
-                        cylinder(d = 9.0, h = standoff_h + wall, center = true);
-                }
-                head_hull_outer(0.4);
+                translate([0, dock_y, 0]) calisto_funnel_solid(head_h);
+                head_hull_outer(0);
+                translate([0, 0, split_z + 100]) cube([300, 300, 200], center = true);
             }
 
             lid_shear_lip();
-            display_top_eyebrow_lid();
+            lid_front_brow();
         }
 
-        translate([0, dock_y, head_h])
-            cylinder(d = dock_cutout_dia, h = 24, center = true);
-
-        for (a = cup_ear_angles) {
-            translate([cup_ear_r * cos(a), dock_y + cup_ear_r * sin(a), head_h - wall - standoff_h / 2 - 1.0])
-                cylinder(d = 2.9, h = standoff_h + 1.0, center = true);
-        }
-
-        lid_wing_vents();
+        translate([0, dock_y, 0]) calisto_funnel_bore(head_h);
+        lid_usb_drop_port();
+        lid_shoulder_vents();
         magnet_holes_lid();
     }
 }
 
 // ============================================================================
-// PART 4: MODULAR DROP-IN SPEAKERPHONE CUP (PRINTS UPRIGHT, ZERO SUPPORTS)
+// FAST SPLIT FIT COUPONS (TEST_CALISTO, TEST_CAM - solid PLA)
 // ============================================================================
 
-module speaker_dock_cup() {
-    cup_id = speaker_dia + speaker_tol;
-    cup_od = cup_id + 2 * cup_wall;
-    cup_total_h = cup_recess_depth + cup_floor;
-    collar_h = 3.8;              // Proud amber halo collar rising above head_h (fits UP through dock_cutout_dia!)
-    ear_h = 3.0;
+module test_calisto_coupon() {
+    // Exact new deeper Calisto 3200 socket ring (prints upside-down like the lid;
+    // tests red-base seat + 3 mm silver entry + 7.5 mm side wall / tape clearance).
+    color("#F5A623")
+    difference() {
+        calisto_funnel_solid(head_h);
+        calisto_funnel_bore(head_h);
+    }
+}
 
-    translate([0, dock_y, head_h - cup_total_h]) {
-        color("#F5A623")
-        difference() {
-            union() {
-                // Main recessed barrel + proud Tactile Amber halo bezel ring (outer dia = cup_od
-                // so cup installs cleanly UP from underneath lid while collar rises 3.8 mm proud!)
-                cylinder(d = cup_od, h = cup_total_h + collar_h);
-                // 4 bottom-flush M3 mounting ears (flat on Z=0, zero supports)
-                for (a = cup_ear_angles) {
-                    hull() {
-                        translate([(cup_od / 2 - 2.0) * cos(a), (cup_od / 2 - 2.0) * sin(a), 0])
-                            cylinder(d = 10.0, h = ear_h);
-                        translate([cup_ear_r * cos(a), cup_ear_r * sin(a), 0])
-                            cylinder(d = 10.0, h = ear_h);
-                    }
-                }
-            }
-
-            // Inner cylindrical puck pocket + crisp 45 deg top lead-in bevel
-            translate([0, 0, cup_floor])
-                cylinder(d = cup_id, h = cup_total_h + collar_h + 4);
-            translate([0, 0, cup_total_h + collar_h - 1.4])
-                cylinder(d1 = cup_id, d2 = cup_id + 2.8, h = 1.6);
-
-            // 4 sculpted mecha crown notches on the proud amber collar (0/90/180/270 deg)
-            for (a = [0, 90, 180, 270]) {
-                rotate([0, 0, a])
-                translate([cup_od / 2, 0, cup_total_h + collar_h])
-                    rotate([0, 45, 0])
-                    cube([3.2, 16.0, 3.2], center = true);
-            }
-
-            for (a = cup_ear_angles) {
-                translate([cup_ear_r * cos(a), cup_ear_r * sin(a), -1])
-                    cylinder(d = 3.4, h = ear_h + 4);
-            }
-
-            // Rear-right USB-A drop-slot directly above Pi 5's open +X USB-A bay
-            // Center (26, -28) -> outer radius 44.7 mm < 54.8 mm (>10 mm solid floor margin!)
-            slot_dx = max(0, (usb_slot_w - usb_slot_d) / 2);
-            translate([26.0, -28.0, -1])
-            hull() {
-                translate([-slot_dx, 0, 0]) cylinder(d = usb_slot_d, h = cup_floor + 4);
-                translate([ slot_dx, 0, 0]) cylinder(d = usb_slot_d, h = cup_floor + 4);
-            }
-
-            // Ventilated spoke openings (skip 300 deg sector occupied by USB-A drop-slot)
-            for (a = [0, 60, 120, 180, 240]) {
-                rotate([0, 0, a])
-                translate([cup_id * 0.28, 0, -1])
-                    cylinder(d = 14.0, h = cup_floor + 4, $fn = 6);
+module test_cam_coupon() {
+    // Compact forehead-wall + 90 x 28 mm opening + 2x M2.5 boss coupon for
+    // PRINT_CAM_PLATE. Prints 100% flat on Z=0 (front wall down z=0..1.6,
+    // bosses grow +Z to z=7.6). Verifies screw alignment, boss thread feel,
+    // camera housing clearance in the 90 mm opening, and display PCB slide width.
+    slab_w = cam_plate_w;                 // 104.0 mm
+    slab_h = 44.0;
+    color("#F5A623")
+    difference() {
+        union() {
+            // 1.6 mm forehead wall slab, outer face on Z=0
+            translate([0, 0, wall / 2])
+                cube([slab_w, slab_h, wall], center = true);
+            // 2x M2.5 bosses behind the wall (6.0 mm long, d=7.0, 0.2 mm embedded)
+            for (sx = [-1, 1]) {
+                translate([sx * cam_screw_dx, 0, wall - 0.2])
+                    cylinder(d = cam_boss_d, h = cam_boss_len + 0.2, $fn = 32);
             }
         }
-
-        // 4 radial airflow ribs strictly between hex vents [0,60,120,180,240] and clear of USB-A slot
-        color("#F5A623")
-        for (a = [30, 90, 150, 210]) {
-            rotate([0, 0, a])
-            translate([cup_id * 0.26, 0, cup_floor + cup_standoff_h / 2 - 0.1])
-                cube([cup_id * 0.34, 3.0, cup_standoff_h], center = true);
+        // Clear 90 x 28 mm forehead opening
+        translate([0, 0, wall / 2])
+            cube([cam_bay_w, split_z - forehead_z, wall + 2.0], center = true);
+        // Clearance through wall + blind pilot in bosses (0.6 mm tip cap)
+        for (sx = [-1, 1]) {
+            translate([sx * cam_screw_dx, 0, wall / 2])
+                cylinder(d = cam_screw_clear_d, h = wall + 2.0, center = true, $fn = 24);
+            translate([sx * cam_screw_dx, 0, wall + (cam_boss_len - 0.6) / 2])
+                cylinder(d = cam_pilot_d, h = cam_boss_len - 0.6, $fn = 24);
         }
     }
 }
 
 // ============================================================================
-// HARDWARE MOCKUPS (INCLUDING 8-KEY HEADER + DUPONT CLEARANCE VISUALIZATION!)
+// HARDWARE MOCKUPS (EXACT CALIPERED ENVELOPES)
 // ============================================================================
 
-module hardware_mockups_geom(include_speaker = true) {
-    // 1. Poly / Plantronics Calisto 3200 USB-A speakerphone puck (108.6 x 31.1 mm)
-    if (include_speaker) {
-        translate([0, dock_y, head_h - cup_recess_depth + cup_standoff_h])
-            cylinder(d = speaker_dia, h = speaker_h);
+module calisto_mockup_geom() {
+    translate([0, dock_y, head_h - dock_seat_depth]) {
+        // Red rubber base flares 98.4 -> 106 over 4.5 mm
+        cylinder(d1 = speaker_base_dia, d2 = speaker_silver_start_dia, h = speaker_base_h);
+        // Silver band start: 106 -> 108 over first 3 mm (inserted), then upper body
+        translate([0, 0, speaker_base_h])
+            cylinder(d1 = speaker_silver_start_dia, d2 = speaker_silver_3mm_dia, h = speaker_silver_insert);
+        translate([0, 0, speaker_base_h + speaker_silver_insert])
+            cylinder(d = speaker_dia, h = speaker_h - speaker_base_h - speaker_silver_insert);
     }
+}
 
-    // 2. 3.5" SPI Display PCB on tilted visor
+module hardware_mockups_geom(include_speaker = true) {
+    if (include_speaker) calisto_mockup_geom();
+
+    // 3.5" SPI Display PCB on lower 8.5 deg tilted visor
     translate([0, visor_y_at(disp_center_z), disp_center_z])
         rotate([visor_tilt, 0, 0])
-        translate([0, -wall - disp_pcb_thick / 2 - 1.0, 0])
+        translate([0, -wall - disp_pcb_thick / 2 - 0.8, 0])
         cube([disp_pcb_w, disp_pcb_thick, disp_pcb_h], center = true);
 
-    // 3. Camera Module 3 PCB seated in rear-load chin cradle
-    translate([0, y_front_bot - wall - 9.5, cam_z])
+    // Camera Module 3 PCB seated inside front forehead plate housing (cam_z = 78.0 mm)
+    translate([0, cam_plate_front_y - cam_front_stop_d - cam_pcb_thick / 2, cam_z])
         cube([cam_pcb_w, cam_pcb_thick, cam_pcb_h], center = true);
 
-    // 4. RPi 5 + NVMe + Armor Heatsink on removable horizontal tray
-    translate([rpi_center_x, rpi_center_y, rpi_deck_z + rpi_thick / 2])
+    // RPi 5 + NVMe + Armor Heatsink (Flat Horizontal: 89 x 58 x 30 mm)
+    translate([rpi_center_x, rpi_center_y, rpi_bottom_z + rpi_thick / 2])
         cube([rpi_len, rpi_wid, rpi_thick], center = true);
 
-    // 5. GPIO Expander + Waveshare Motor Driver HAT sitting above front-left of Pi
-    translate([rpi_center_x - 10.0, rpi_center_y + rpi_wid / 2 + 12.0, rpi_deck_z + 28.0])
-        cube([hat_len, 30.0, 18.0], center = true);
+    // Rigid GPIO Expander + Blue Breakout Stack (62 x 38 x 30.1 mm above Armor)
+    translate([exp_center_x, exp_center_y, (exp_bottom_z + exp_top_z) / 2])
+        cube([exp_w, exp_d, exp_h], center = true);
 
-    // 6. 8 Push Buttons V1.1 PCB + 9-pin bottom header + Dupont plug envelope!
-    translate([btn_side * cheek_x_at(btn_center_z), btn_center_y, btn_center_z])
-        rotate([0, btn_side * cheek_tilt_deg(), 0])
-        translate([-btn_side * (wall + 2.8), 0, 0]) {
-            cube([1.6, btn_pcb_w, btn_pcb_h], center = true);
-            translate([0, 0, -(btn_pcb_h / 2 + 11.0)])
-                cube([3.0, 23.0, 22.0], center = true);
-        }
+    // 8 Push Buttons V1.1 PCB seated in external button pod + front Dupont envelope
+    btn_local_frame() {
+        translate([(btn_pcb_x_back + btn_pcb_x_front) / 2, 0, 0])
+            cube([btn_pcb_thick, btn_pcb_w, btn_pcb_h], center = true);
+        translate([btn_pcb_x_front - 2.0, 0, -11.0])
+            cube([4.0, 23.0, 10.0], center = true);
+    }
 }
 
 module hardware_mockups(include_speaker = true) {
@@ -1159,33 +1260,33 @@ module hardware_mockups(include_speaker = true) {
 
 if (render_mode == "ASSEMBLY") {
     base_unit();
-    pi_electronics_tray();
+    button_pod_assembly();
+    camera_forehead_plate();
     lid_unit();
-    speaker_dock_cup();
     if (show_mockups) hardware_mockups(true);
 }
 else if (render_mode == "INTERNALS") {
     base_unit();
-    pi_electronics_tray();
+    button_pod_assembly();
+    camera_forehead_plate();
     if (show_mockups) hardware_mockups(false);
 }
 else if (render_mode == "EXPLODED") {
     base_unit();
-    translate([0, 0, 32]) pi_electronics_tray();
-    translate([0, 0, 66]) speaker_dock_cup();
-    translate([0, 0, 98]) lid_unit();
+    btn_local_frame() translate([-28, 0, 0]) button_pod_local();
+    translate([0, 30, 0]) camera_forehead_plate();
+    translate([0, 0, 74]) lid_unit();
     if (show_mockups) {
-        % translate([0, dock_y, head_h + 130])
-            cylinder(d = speaker_dia, h = speaker_h);
+        % translate([0, 0, 114]) calisto_mockup_geom();
     }
 }
 else if (render_mode == "SECTION_X") {
     difference() {
         union() {
             base_unit();
-            pi_electronics_tray();
+            button_pod_assembly();
+            camera_forehead_plate();
             lid_unit();
-            speaker_dock_cup();
         }
         translate([150, 0, 60]) cube([300, 300, 200], center = true);
     }
@@ -1199,16 +1300,29 @@ else if (render_mode == "SECTION_X") {
 else if (render_mode == "PRINT_BASE") {
     base_unit();
 }
-else if (render_mode == "PRINT_PI_TRAY") {
-    // 100% flat bottom directly on Z=0 (prints upright in ~18 min, zero supports!)
-    deck_t = 3.2;
-    translate([-rpi_center_x, -rpi_center_y, -(rpi_deck_z - deck_t)])
-        pi_electronics_tray();
-}
 else if (render_mode == "PRINT_LID") {
     translate([0, 0, head_h]) rotate([180, 0, 0]) lid_unit();
 }
-else if (render_mode == "PRINT_CUP") {
-    cup_total_h = cup_recess_depth + cup_floor;
-    translate([0, -dock_y, -(head_h - cup_total_h)]) speaker_dock_cup();
+else if (render_mode == "PRINT_CAM_PLATE") {
+    // Lies 100% FLAT FACE-DOWN on Z=0: outer plate face y=cam_plate_front_y -> z=0,
+    // rear camera housing grows +Z; centered in Y around plate midpoint.
+    plate_zc = (cam_plate_z_bot + cam_plate_z_top) / 2;
+    translate([0, -plate_zc, cam_plate_front_y])
+        rotate([-90, 0, 0])
+        camera_forehead_plate();
+}
+else if (render_mode == "PRINT_BTN_POD") {
+    // Lies flat face-down: outer bezel face on Z=0, tray walls grow +Z.
+    translate([0, 0, -btn_plate_x_out])
+        rotate([0, -90, 0])
+        button_pod_local();
+}
+else if (render_mode == "TEST_CALISTO") {
+    // Print upside-down like the lid: roof face on Z=0, socket grows +Z.
+    translate([0, 0, head_h])
+        rotate([180, 0, 0])
+        test_calisto_coupon();
+}
+else if (render_mode == "TEST_CAM") {
+    test_cam_coupon();
 }

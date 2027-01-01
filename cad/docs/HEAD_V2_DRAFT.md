@@ -1,171 +1,201 @@
-# Head V2 (Draft) - Speakerphone Crown & Modular Service-Bay Redesign
+# Head V2.3 (Draft) - Lean Calisto 3200 Mecha Head (Flat Pi + Camera-Above)
 
-> **Status: DRAFT (Unprinted / Pending Final Caliper Measurements & Efficiency Pass)**
+> **Status: READY FOR FIT PRINT (Unprinted source; Flat-Pi, Front Camera Plate, External Button Pod, Open Floor; CGAL-Verified & Interference-Checked)**
 >
 > Source file: [`robot-head-v2.scad`](../scad/robot-head-v2.scad)
 > Current production head remains [`robot-head-mecha.scad`](../scad/robot-head-mecha.scad).
 > Existing torso [`robot-body-mecha.scad`](../scad/robot-body-mecha.scad) requires **zero changes**.
 
-## 1. Motivation & Design Goals
+## 1. Motivation & Evolution (V1 -> V2.2 -> V2.3 Flat-Pi)
 
-Head V2 is a clean-sheet redesign of the robot head driven by an audio hardware upgrade and real-world assembly/serviceability lessons from Head V1:
+Head V2.3 is a caliper-grounded, print-efficiency redesign of the robot head for the installed **Poly / Plantronics Calisto 3200** USB conference speakerphone (`047f:014c`, `P3200`), addressing both the physical fit bugs and the filament bloat of earlier drafts:
 
-1. **Single USB conference speakerphone replacing legacy audio stack:**
-   - Removes the two internal side speakers (`40 x 33.6 x 21 mm`), coiled inline-volume cable bundle, USB sound card dongle, and front 3.5 mm mini-microphone.
-   - Integrates a top-mounted wired USB conference speakerphone sized to the **Poly / Plantronics Calisto 3200 (USB-A)** official datasheet (`108.6 mm` diameter, `31.1 mm` tall, `194 g`, pure USB bus-powered with no internal battery, full-duplex hardware AEC/DSP, 360-degree MEMS mic up to 3 m, integrated underside cable wrap; parameterized for easy swaps).
-2. **Fix V1 assembly and cable-routing bottlenecks:**
-   - Remove the 6 unused 14.5 mm front push-button holes and the bottom mini-mic hole.
-   - Replace the external taped 8-key PCB and exposed front ribbon with an internal, open-bottom cheek dock.
-   - Decouple display and camera insertion so Camera Module 3 can be installed or swapped without removing the 3.5-inch display.
-   - Expose all 4 Raspberry Pi 5 USB-A ports, Gigabit Ethernet, USB-C power, micro-HDMI, and power button instead of burying USB/Ethernet at the floor.
-   - Add proper lift-out service access to the Pi 5 stack and all 4 neck mounting screws.
-3. **Preserve thermal performance and quick-open lid:**
-   - Route Pi 5 cooling airflow around and behind the top speakerphone dock instead of venting directly underneath a blocked puck.
-   - Keep the magnetic quick-open lid while adding a mechanical shear lip to handle the extra top mass during braking.
+1. **Deep, tapeable Calisto 3200 roof seat (3 mm silver-band inset, no separate cup):**
+   - Measured Calisto 3200 lower profile: `98.4 mm` red rubber base bottom flaring to `106.0 mm` over `4.5 mm` height (start of the silver perforated band), then `106.0 -> 108.0 mm` over the first `3.0 mm` of the silver band; upper body `108.6 x 31.1 mm`, USB-A cable exits tangentially in a mid-body groove.
+   - V2.3 integrates a **deeper tapered socket** directly into `PRINT_LID` (no `PRINT_CUP`, no flat horizontal shelf): total seat depth `7.5 mm` = full `4.5 mm` red base + `3.0 mm` of the silver band, with `0.4 mm` radial clearance (`99.2 -> 106.8 -> 108.8 mm` socket diameters) around the full `7.5 mm` side wall for **double-sided tape**. Below the seat, a conical stop rim (`98.4 mm`) narrows at ~44 deg to the `81.4 mm` center opening for heat/Wi-Fi. All socket/outer-wall slopes are <=45 deg from vertical so the lid prints upside-down with zero supports.
+   - Routes the `15.0 x 7.3 mm` molded USB-A plug through the unchanged chamfered `18.5 x 10.5 mm` roof shoulder drop-port at `(x = +53.5, y = -41.5)` outside the `113.2 mm` socket rim and above the flat Pi USB-A/Ethernet bay.
+2. **Camera Module 3 above the 3.5" display with a front-mounted service plate:**
+   - `cam_z = 78.0 mm` (`+60.5 mm` vs the old chin camera), vertical `0 deg` framing (`--rotation 180` unchanged), `7.4 mm` forward of the Calisto rim with a clear `>125 deg` field of view.
+   - Uses a **front-mounted `PRINT_CAM_PLATE`** (`104 x 27.8 x 2.0 mm` exterior plate, `2x M2.5` front screws into internal bosses) covering a **90 x 28 mm** forehead opening. Its rear camera housing (`27.6 x 27.6 mm`) passes through the opening with clearance; the camera pocket is open at the rear and **open along its bottom side** for the CSI connector/ribbon to exit downward.
+   - Camera Module 3 pocket: same `25.8 mm` square PCB pocket and `6.2 mm` front-stop depth, **`11.4 x 11.4 mm` square optical opening** (0.2 mm/side clearance for the measured `11 x 11 mm` square lens/VCM housing), **shifted `-2.47 mm` in Z (down, away from the top wall)** for the camera orientation in the head and **no PCB mounting holes** (the pocket retains the PCB).
+   - Fixes the old dovetail pod blockage: with the lid off and the camera plate pulled straight forward, the `85.5 mm` display PCB slides up/out along its **8.5-degree tilted rail axis** through the unobstructed **90 mm** opening (`2.25 mm` clearance per side). No camera/display inversion is needed; camera stays above display.
+3. **Flat horizontal Pi 5 + NVMe + Active Cooler + GPIO/HAT stack with rear-mounted screwless drop-in corner cradle:**
+   - The Pi lies **flat** (NVMe below, Pi board middle, Active Cooler/fan above) at `z = 10..40 mm`: measured case footprint **`88.2 x 57.6 mm`**, modeled at `x = 0`, `y = -32.8 mm` (`x = -44.1..+44.1`, `y = -61.6..-4.0 mm`). The rear cradle wall sits at `y = -64.5 mm`, fused `0.1 mm` into the rear inner shell wall (`-64.4 mm`) - no wasted bay behind the Pi. Calipered total stack height is `60.1 mm` (`z = 10..70.1 mm`), well below `split_z = 92 mm`.
+   - **Screwless drop-in corner cradle:** four L-walls with **`0.4 mm` clearance per side** hug the corners of the `88.2 x 57.6 mm` case (`z = 10..26 mm`; open top, drop-in from above, lift straight up to service; no screws). Pocket inner faces: `x = +/-44.5`, `y = -62.0..-3.6` (`89.0 x 58.4 mm`); wall outer faces: `x = +/-48.5`, `y = -64.5..+0.4` (thicker `4.0 mm` walls outward; rear wall `2.5 mm` fused into shell; inside dimensions unchanged). Rear corners include solid `14 x 14 mm` shelf blocks (`z = 0..10 mm`) carrying the case bottom; front corner walls are carried by printable sloped support wedges rising from the thickened side floor shelves, and two `14 x 7.4 mm` front support pedestals (`x = +/-36.5, y = -14.3 mm`, top `z = 10 mm`) support the case bottom behind the neck slot.
+   - **Rear wall (`-Y`):** USB-C power, micro-HDMI 0 and micro-HDMI 1 plug straight out through **one continuous `46 x 20 mm` wide-open bay** (`x = -40.5..+5.5`, **`z = 14..34 mm`**, no separators), raised upward to match the real port plane above the old bay top. No upward cable bends and no old top drop-in slot.
+   - **`+X` side bay:** 4x USB-A + Gigabit Ethernet face the open side bay directly below the Calisto roof drop-port. **`-X` side:** PCIe NVMe FFC, microSD and Wi-Fi remain accessible through the open `-X` bay/cheek.
+   - **Front (`+Y`):** the 40-pin GPIO header faces up along the Pi front edge. The `62 x 38 x 30.1 mm` 90-degree GPIO expander + Motor HAT + blue breakout envelope sits forward (`x = -39..+23`, `y = -12.0..+26.0`, `z = 40..70.1 mm`), overlapping only the rear `8 mm` strip of the Pi front edge (clear of the fan/CPU); it is supported by the Pi/GPIO stack itself with no separate floor post. The display ribbon drops back to the GPIO/expander in the open center.
+   - All four neck M3 bolts at `x = +/-65, y = +/-40 mm` remain unobstructed with the Pi installed.
+4. **Single large open floor with thick, fully connected rails (hidden on top of the body lid):**
+   - The full `1.6 mm` floor plate is replaced by a wider `10 mm` perimeter flange, `15 mm` front rail strip, and **one continuous wide-open central floor area** - no full-span dividing ribs or detached cutout islands.
+   - All floor rails/ribs are **thicker and wider**: `8 mm` rib/tab width, `2.8 mm` rib height along the load paths, and solid side floor shelves tying the Pi corner pads, front pedestals and support wedges directly into the side ring. Every floor rail, rib, pad and tab is connected into the single base body (verified 1 connected watertight body; the open floor cutout itself is also 1 connected region).
+   - The 4 neck bolt pads (`r = 9 mm`) stay connected by short tabs to the front strip/rear ring.
+   - Floor cutout removes **`16.50 cm3`** (`126.59 -> 110.09 cm3`) while the remaining ribs/side shelves are substantially thicker than the previous draft.
+5. **External screw-on `8 Push Buttons V1.1` cheek pod (`PRINT_BTN_POD`):**
+   - Replaces the unusable internal top-slide pocket: the PCB now loads into a separate external bezel/tray from the outside, so the off-center button array, right-angle header and Dupont plugs no longer hit the shell wall above the window.
+   - `48 x 40 x 4.0 mm` (bbox `40 x 48 x 4 mm` print footprint): `2.4 mm` front bezel with the `28.6 x 16.4 mm` switch window at `+2.4 mm` Z offset, rear locating tray (`34.3 x 31.8 x 1.6 mm` pocket) around the `33.8 x 31.4 mm` PCB, and **open bottom** below the window for the right-angle header + Dupont connectors/wires.
+   - Mounts with **2x M3 through-bolts** (local `y = +/-20.5 mm`) through the pod and cheek into nuts inside; a `24 x 10 mm` cheek wire slot below the pod (`local z = -26 mm`) routes the Dupont leads into the head. Corrected cheek tilt frame (`4.09 deg`) so the pod sits flush on the tapered cheek.
+6. **Major filament & print-time reduction (`-52.1%` vs V2.2, `-33.1%` vs V1, `-12.6%` vs prior V2.3 draft):**
+   - Lean `1.6 mm` walls (4 perimeters on a `0.4 mm` nozzle), `108 mm` total height, wide 45-degree chamfered cooling slots, single open floor with reinforced thicker rails, zero separate `PRINT_CUP`/`PRINT_PI_TRAY`, and **zero supports** on all printable parts.
 
 ---
 
-## 2. Visual Previews
+## 2. Measured Material & Volume Comparison (CGAL Verified)
 
-| Front 3/4 on Existing Torso | Rear 3/4 on Existing Torso |
+All solid volumes measured directly from OpenSCAD CGAL STL exports (`Simple: yes`, each part a single watertight body in trimesh/manifold3d validation):
+
+| Build / Part | Solid Volume | Est. Solid Mass (PLA 1.24 g/cm3) | Bounding Box (mm) | Bed Orientation | Supports |
+|---|---:|---:|---|---|---|
+| **Head V1 (`cad/stl/rpi_robot_head_{base,lid}.stl`)** | `263.07 cm3` | `326.2 g` | `190 x 125 x 125` (2 parts) | Upright + Inverted | None |
+| **Head V2.2 draft (4 parts, deprecated)** | `367.20 cm3` | `455.3 g` | `199 x 142 x 118` (4 parts) | 4 parts | None |
+| **Head V2.3 `PRINT_BASE`** | **`110.09 cm3`** | `136.5 g` | `176.0 x 133.7 x 92.0` | Upright on `Z = 0` | **None** |
+| **Head V2.3 `PRINT_LID`** | **`54.70 cm3`** | `67.8 g` | `168.0 x 127.2 x 19.2` | Auto-flipped on `Z = 0` | **None** |
+| **Head V2.3 `PRINT_CAM_PLATE`** | **`8.49 cm3`** | `10.5 g` | `104.0 x 27.8 x 10.9` | Flat face-down on `Z = 0` | **None** |
+| **Head V2.3 `PRINT_BTN_POD`** | **`2.74 cm3`** | `3.4 g` | `40.0 x 48.0 x 4.0` | Flat face-down on `Z = 0` | **None** |
+| **Head V2.3 TOTAL (4 parts)** | **`176.01 cm3`** | **`218.3 g`** | **`176.0 x 133.7 x 108.0`** | **-52.1% vs V2.2 / -33.1% vs V1 / -12.6% vs prior V2.3** | **None** |
+| Fit Coupon: `TEST_CALISTO` | `11.96 cm3` | `14.8 g` | `113.2 x 113.2 x 16.0` | Inverted socket on `Z = 0` | None |
+| Fit Coupon: `TEST_CAM` | `3.70 cm3` | `4.6 g` | `105.0 x 44.0 x 7.6` | Flat front-wall down on `Z = 0` | None |
+
+*(Note: sliced print weight with typical 3-4 perimeters and 15-20% infill is lower than solid PLA mass above. The two coupons total ~`19.4 g`; add `PRINT_CAM_PLATE` (`10.5 g`) + `PRINT_BTN_POD` (`3.4 g`) for direct fit testing, ~`33.3 g` total.)*
+
+### Assembly Clearance Audit (Independent Boolean Checks)
+
+Reliable Boolean intersections were run with `manifold3d` against the final CGAL meshes (not just visual renders):
+
+| Check | Resolution / Geometry | After Fix |
+|---|---|---:|
+| `PRINT_BASE` & `PRINT_LID` | Front shear-lip relief widened to `108 mm`; base/lid seam at `split_z = 92` | **0.000 mm3** |
+| `PRINT_BASE` & `PRINT_CAM_PLATE` | `0.1 mm` plate-to-forehead assembly gap; `0.2/0.3 mm` housing clearance in `90 x 28 mm` opening | **0.000 mm3** |
+| `PRINT_LID` & `PRINT_CAM_PLATE` | Plate top `z = 91.8 mm`; `0.2 mm` gap below lid at `z = 92`; lid brow outside | **0.000 mm3** |
+| `PRINT_BASE` & seated 3.5" display envelope | Display retained on lower `8.5 deg` side rails (`z = 6.1..62.1 mm`) | **0.000 mm3** |
+| `PRINT_LID` / `PRINT_CAM_PLATE` & display | Independent checks with seated display | **0.000 mm3** |
+| `PRINT_BASE` & swept display extraction path | Swept `0..80 mm` along the **8.5-degree rail axis** (camera plate + lid removed) | **0.000 mm3** |
+| `PRINT_BASE` & flat Pi 5 + NVMe + Armor + case envelope | `88.2 x 57.6 x 30 mm` at `x=+/-44.1, y=-61.6..-4.0, z=10..40` inside `0.4 mm` clearance rear-mounted corner pockets (rear wall `0.4 mm` from shell inner wall) | **0.000 mm3** |
+| `PRINT_BASE` & `100 x 20 mm` neck slot floor opening | Exact stadium slot cut through floor slab (`z = 0..1.9` test prism empty); front corner support wedges start above the floor | **empty / 0.000 mm3** |
+| `PRINT_BASE` & GPIO expander / Motor HAT / breakout envelope | `62 x 38 x 30.1 mm` moved rear with Pi (`y=-12.0..+26.0`); no separate floor support post | **0.000 mm3** |
+| `PRINT_BASE` / `PRINT_LID` / `PRINT_CAM_PLATE` & camera PCB | Pocket clearance, 11.4 mm square optical opening, open bottom CSI exit, no PCB mounting holes | **0.000 mm3** |
+| `PRINT_CAM_PLATE` & `PRINT_BASE` camera bosses | 45-degree printable gussets under bosses, `0.5 mm` clear of `90 mm` opening | **0.000 mm3** |
+| `PRINT_BASE` / `PRINT_LID` / `PRINT_CAM_PLATE` & Calisto 3200 envelope | Integrated lid deep tape seat, roof port, and housing clearances | **0.000 mm3** |
+| `PRINT_BASE` & `PRINT_BTN_POD` | External pod mounted on cheek with `0.2 mm` rear tray gap; 2x M3 through-holes aligned | **0.000 mm3** |
+| `PRINT_BASE` / `PRINT_BTN_POD` & 8-key PCB / Dupont envelope | PCB seated in pod tray; bottom open for header/Duponts; wire slot clear | **0.000 mm3** |
+| `PRINT_BASE` open floor + cradle integrity | Single connected watertight body; one connected open floor region; all floor rails/ribs/pads connected | **1 body** |
+
+Physical fit still must be confirmed with the actual Pi/display/camera/button boards and printed parts; the envelope checks are conservative box models. The rear bay is `z = 14..34 mm`; dry-fit plug alignment with the real port plane before final print.
+
+---
+
+## 3. Visual Previews
+
+| Front 3/4 Assembly (Camera-Above + Calisto + Cheek Pod) | Rear 3/4 Assembly (Wide Low USB-C/HDMI Bay & Cooling Slots) |
 |---|---|
 | ![Front 3/4](images/head-v2/01-full-front-34.png) | ![Rear 3/4](images/head-v2/02-full-rear-34.png) |
 
-| Open-Top Internals (Lift-Out Pi Tray) | 4-Part Support-Free Exploded Stack |
+| Open-Top Internals (Flat Pi + HAT Stack + Corner Cradle) | 4-Part Support-Free Exploded Stack |
 |---|---|
 | ![Internals](images/head-v2/03-internals-open-top.png) | ![Exploded](images/head-v2/04-exploded-3parts.png) |
 
-| Orthographic Side Cross-Section | Camera Rear-Load & Side-Only Screen Rails |
+| Orthographic Side Cross-Section | Front-Left Interior (Camera Plate, Tilted Display & Cheek Pod) |
 |---|---|
-| ![Cross Section](images/head-v2/05-section-side.png) | ![Camera & Screen](images/head-v2/06-closeup-cam-screen-keys.png) |
+| ![Cross Section](images/head-v2/05-section-side.png) | ![Interior Front](images/head-v2/06-closeup-cam-screen-keys.png) |
 
-### Open-Bottom 8-Key Dock Interior Clearance
-![8-Key Open-Bottom Dock](images/head-v2/07-closeup-8key-dock.png)
+### `PRINT_CAM_PLATE` Face-Down Print Geometry (Square Opening, Open-Bottom CSI Exit)
+![Camera Forehead Plate](images/head-v2/07-closeup-cam-plate.png)
+
+### Screwless Pi + Case Drop-In Corner Cradle (`PRINT_BASE`, Pi removed)
+![Pi Cradle Closeup](images/head-v2/08-closeup-pi-cradle.png)
+
+### `PRINT_BTN_POD` Face-Down Print Geometry (Switch Window + Open Bottom + Bolt Holes)
+![External Button Pod](images/head-v2/09-closeup-button-pod.png)
 
 ---
 
-## 3. Body Compatibility Contract (Locked)
+## 4. Calipered Hardware Envelope & Compatibility Contract
 
-Head V2 bolts directly onto the existing [`robot-body-mecha.scad`](../scad/robot-body-mecha.scad) torso lid without modifying the body:
-
-| Interface Feature | Value | Compatibility Check |
+### Body Compatibility (Locked to `robot-body-mecha.scad`)
+| Interface Feature | Value | Head V2.3 Verification |
 |---|---|---|
-| Neck plate footprint | `150 x 100 mm`, `r = 10 mm` corners | 100% covered inside `184 x 138 mm` head floor (`bevel_bot = 36 mm` gives corner diagonal `124..126 mm` vs neck `119.1 mm`) |
-| Head-to-body bolts | 4x M3 at `x = +/-65 mm, y = +/-40 mm` | `3.4 mm` clearance holes + `12 x 4 mm` internal reinforcement pads; 100% unobstructed when `PRINT_PI_TRAY` is lifted out |
-| Center cable slot | `100 x 20 mm` stadium slot at `(0, 0)` | Exact match; sits directly beneath the 21 mm elevated under-deck cable tunnel |
-| Body-lid corner M3 bosses | 4x bosses at `x = +/-81 mm, y = +/-63.5 mm` (`11.4 mm` dia, `3 mm` tall) | `bevel_bot = 36 mm` leaves >6.5 mm open clearance around all 4 exposed screw heads |
+| Neck plate footprint | `150 x 100 mm`, `r = 10 mm` corners (`119.14 mm` diag) | Covered inside `172 x 132 mm` floor (`bevel_bot = 28 mm` -> `124.0 mm` diag, `+4.86 mm` solid margin) |
+| Head-to-body bolts | 4x M3 at `x = +/-65 mm, y = +/-40 mm` | `3.4 mm` holes + `11.5 x 3.2 mm` internal pads in kept floor islands; **all 4 unobstructed with Pi installed** (`Pi x = -44.1..+44.1`) |
+| Center cable slot | `100 x 20 mm` stadium slot at `(0, 0)` | Exact floor slot verified clear (`z = 0..1.9` test prism empty); thickened side floor shelves start at `x = +/-50.5` and front corner support wedges rise above the floor |
+| Body-lid corner M3 bosses | 4x at `x = +/-81 mm, y = +/-63.5 mm` (`11.4 mm` dia, `136.44 mm` inner diag) | `bevel_bot = 28 mm` leaves **`8.8 mm` radial clearance** around all 4 exposed screw heads |
 
----
-
-## 4. Weight & Stability Analysis
-
-- **Added mass:** `194 g` Poly Calisto 3200 speakerphone + ~25 g modular cup (~219 g).
-- **Removed mass:** 2x side speakers (~45-60 g + cable/volume pod), USB sound card (~15-20 g), mini-mic (~10 g), and side speaker rails (~15-20 g PLA).
-- **Net change:** **~+100 to +130 g**.
-- **Design mitigations:**
-  - Speakerphone sits **recessed 8 mm** into the top crown (`head_h = 118 mm`, 7 mm shorter than V1's 125 mm; leaves `23.1 mm` of the `31.1 mm` Calisto 3200 exposed so the upper LED ring, touch bezel, and 360-degree mic vents remain completely unobstructed).
-  - Magnetic lid retains the 4x `6.5 x 2.2 mm` quick-open magnets and adds a **3.5 mm inner perimeter shear interlock lip** (`lid_shear_lip()`) bridged solidly into the lid wall above `split_z` so lateral inertia during hard stops or reversals cannot slide the lid off the magnets.
-
----
-
-## 5. Architecture & Key Design Decisions
-
-Head V2 splits into **4 support-free printable parts** with dedicated, non-overlapping spatial zones:
-
-### Part 1: `PRINT_BASE` - Outer Mecha Shell (Upright on `Z = 0`)
-- **Two-plane mecha front face:**
-  - **Lower chin (`z = 0..34 mm`, vertical `0 deg`):** Houses **Camera Module 3** completely level (`0 deg` pitch, preserving upside-down `--rotation 180` software configuration and horizontal framing).
-  - **Upper visor (`z = 34..98 mm`, tilted `9 deg` upward):** Houses the **3.5-inch SPI display** (`85.5 x 55.6 x 7.0 mm` PCB, `75 x 50 mm` active window) inside a **full 4-sided enclosed bezel** (angling the face upward toward a standing viewer). To eliminate a 75 mm support-requiring top bridge on `PRINT_BASE`, the top 6 mm visor eyebrow (`z = 92..98 mm`) is integrated onto `PRINT_LID` (prints upside-down at 9 deg with zero supports) and closes seamlessly when the magnetic lid snaps shut.
-- **Sculpted exterior ("Apex Mecha Helm"):**
-  - Wide faceted **cybernetic visor mask** framing the 9-degree tilted 3.5-inch display, topped by an angled **sun-hood brow** on `PRINT_LID` (shades the screen from overhead glare, prints upside-down with zero supports, and closes the 4-sided bezel without any 75 mm bridge on `PRINT_BASE`).
-  - Symmetrical 45-degree chamfered **cheek armor ear-pods** (`~28 deg` bottom ramps): `-X` frames the recessed 8-key tactical pad, `+X` mirrors it with 2x4 teardrop exhaust louvers.
-  - Grounded **sculpted chin sensor jaw** framing a wide **60-degree outward-flared octagonal optic shroud** (`> 125 deg` unobstructed cone -- zero vignetting even for Wide Camera Module 3).
-- **Side-only display rails (zero center blocking):**
-  - Display slides down from `split_z` into left/right angled side channels with integrated bottom end-stops inside the side rails only (`<= 36 deg` bottom taper, zero supports). There is no center bottom ledge, keeping the middle 76 mm beneath the display completely open.
-- **Independent rear-loading Camera Module 3 cradle:**
-  - Instead of dropping down from the top beneath the screen, Camera Module 3 pushes **horizontally forward (`+Y`) from behind** into a chin cradle (`front_stop_d = 7.5 mm` placing lens glass nearly flush with the chin jaw) with a 45-degree pitched collar aperture and **full-height floor-grounded rear detent ribs** (zero floating undersides). The camera can be inserted or removed with the display already installed, and the CSI ribbon exits straight rearward (`-Y`) ~70 mm to the Pi 5.
-- **Open-bottom inside push-in 8-key cheek bay (`8 Push Buttons V1.1`, `37 x 32 mm`):**
-  - Mounted internally on the `-X` cheek (`btn_center_y = 11.0`, `btn_center_z = 74.0`, clearing front magnet post by >3 mm; switchable via `btn_side`).
-  - Uses outer left/right alignment cheeks, **2 intact full-circle upper M3 screw bosses** (45-deg teardrop support tails), and 2 outer bottom corner rest shelves (`+/-16.5 mm`), leaving a **28 mm wide open bottom gap** directly below the `22.9 mm` 9-pin right-angle header (`K1..K8, G`).
-  - Outer thumb-pad recess carved into the `+5 mm` ear-pod keeps the front face around the switches thin (`~2.2 mm`) so the red button caps sit comfortably proud.
-  - Dupont jumpers are plugged onto the board outside the robot, then the wired PCB pushes straight outward (`-X`) into the bay and fastens with 2x M3x6 screws. The 9-pin header + Dupont plugs hang in 40+ mm of open air (~5 cm wire run, zero external cables).
-- **Rear I/O bays & cross-flow cooling:**
-  - Two split 45-degree arched rear I/O bays (`y = -70 mm`, `z = 26..48 mm`, zero supports) align directly to the Pi 5's real port coordinates at `rpi_center_x = -8`: Bay A (`x = -54..-31 mm`) exposes the **Power Button (`-50.5 mm`) and USB-C power (`-39.3 mm`)**, and Bay B (`x = -28..-4 mm`) exposes **both micro-HDMI ports (`-24.7`, `-11.2 mm`)**.
-  - Lower rear teardrop (`x = +36, z = 14 mm`) passes the 7.2 V motor battery wire directly above the torso's NiMH battery slot.
-  - Lower side intakes (`z = 19 mm`) draw cool air underneath the elevated Pi tray (cooling the bottom NVMe SSD), rising across the Pi 5 active heatsink/fan and exhausting through the upper rear teardrop grille (`z = 56..82 mm`), opposite cheek upper louvers (`+X`), and top-wing crown hex vents outside the speakerphone puck.
-
-### Part 2: `PRINT_PI_TRAY` - Lift-Out Horizontal Electronics Sled (Flat Upright on `Z = 0`)
-- Mounts the **Raspberry Pi 5 + bottom NVMe base + top armor heatsink/fan** horizontally at `z = 21 mm` on 4 tall floor standoffs (`tray_floor_bosses()`).
-- **Completely flat bottom** (`3.2 mm` thick ventilated frame with large center thermal cutout and corner retention clips) so it prints flat in ~18 minutes with zero supports or bridges.
-- **Port & cable orientation:**
-  - Rear (`-Y`): USB-C power, 2x micro-HDMI, Power button -> aligned with rear I/O bay.
-  - Right (`+X`): **all 4x USB-A + Gigabit Ethernet** face a ~55 mm wide open chamber -> speakerphone USB cable drops straight down from the crown cup with zero strain, and 3 USB-A ports + Ethernet stay accessible under the magnetic lid.
-  - Left (`-X`): PCIe NVMe FFC + microSD fully unobstructed.
-  - Front (`+Y`): 40-pin GPIO header + 2x MIPI CSI slots face straight toward the display, camera, and 8-key dock.
-- **Motor Driver HAT support outrigger:** Front-left extension with zip-tie slots supports the rigid 90-degree GPIO expander + Waveshare Motor Driver HAT (`65 x 30 mm`) directly over the neck cable slot without covering the Pi 5 radial fan (~52 mm vertical clearance above the Pi to the speakerphone cup floor).
-- **Serviceability:** Assemble and wire the Pi + expander + Motor HAT on your desk, then drop the tray onto the 4 floor standoffs (M3 screws). Lift it out anytime for unobstructed access to the 4 neck mounting screws.
-
-### Part 3: `PRINT_LID` - Magnetic Halo Lid (Upside-Down on `Z = 0`)
-- Auto-flips upside-down in `PRINT_LID` mode so the flat crown roof sits directly on the build plate (zero supports; 45-degree chamfered transition on `lid_shear_lip()` eliminates internal shelf overhangs).
-- Includes the 6 mm front visor top eyebrow (`display_top_eyebrow_lid()`) so `PRINT_BASE` prints without a 75 mm display bridge while keeping a seamless 4-sided display bezel when closed.
-- Circular halo opening (`dock_cutout_dia`) with 4 internal M3 standoffs growing straight up from the roof (when inverted) at `[38, 142, 218, 322]` degrees inside the wide diagonal roof wings.
-- Top-wing hex vents sit strictly outside the speakerphone footprint (`|x| = dock_cutout_dia/2 + 12 mm`).
-
-### Part 4: `PRINT_CUP` - Tactile Amber Halo Collar & Modular Calisto 3200 Cup (Upright on `Z = 0`)
-- Sinks the Poly Calisto 3200 **8 mm** below the crown top (`cup_recess_depth = 8.0`, `cup_id = 109.6 mm` for the `108.6 mm` puck) and raises a **3.8 mm proud notched halo bezel collar** (`d = cup_od`) above the roof so the cup still slides cleanly upward through `dock_cutout_dia` from underneath the lid.
-- **4 bottom-flush M3 mounting ears** sit flat on `Z = 0` (zero overhangs) and bolt upward into the lid's 4 internal M3 standoffs from underneath.
-- Ventilated hex spoke floor (5 openings) + 4 radial 2 mm stand-off ribs at `[30, 90, 150, 210]` deg (0.00 mm^2 overhang).
-- Rear-right USB-A drop-slot (`22 x 13 mm` at `(26, -28)`) passes the captive USB-A plug straight down into the Pi 5's open `+X` USB-A chamber while excess cable stays coiled in the Calisto 3200's built-in underside cord wrap.
-- **Future-proof modularity:** If caliper measurements differ slightly or you swap speakerphone models later, update `speaker_dia` and reprint only this ~25 g cup.
-
----
-
-## 6. Key Parameters (`robot-head-v2.scad`)
-
-| Parameter | Default | Purpose |
+### Calipered Component Envelopes & Clearances
+| Component | Measured / Official Dimensions | Head V2.3 Fit & Clearance |
 |---|---|---|
-| `render_mode` | `"ASSEMBLY"` | `ASSEMBLY`, `INTERNALS`, `EXPLODED`, `SECTION_X`, `PRINT_BASE`, `PRINT_PI_TRAY`, `PRINT_LID`, `PRINT_CUP` |
-| `show_mockups` | `true` | Toggle translucent hardware envelopes (speakerphone, display, camera, Pi 5, HAT, 8-key PCB + Dupont plugs) |
-| `speaker_dia` / `speaker_h` | `108.6` / `31.1` | Official Poly Calisto 3200 outer diameter and height (mm) |
-| `cup_recess_depth` | `8.0` | Recess depth inside crown (leaves `23.1 mm` upper LED ring & touch rim clear) |
-| `usb_slot_w` / `usb_slot_d` | `22.0` / `13.0` | Rear-right captive USB-A plug drop-through slot in cup floor |
-| `visor_tilt` | `9.0` | Upward screen tilt angle in degrees |
-| `btn_side` | `-1` | `-1` = robot's left cheek (viewer's right, same as V1); `+1` = opposite cheek |
-| `btn_pcb_w` / `btn_pcb_h` | `37.0` / `32.0` | `8 Push Buttons V1.1` PCB dimensions |
-| `btn_hole_dx` / `btn_hole_dy` | `30.0` / `25.0` | Estimated M3 mounting hole pitch on 8-key PCB (verify with calipers) |
-| `rpi_deck_z` | `21.0` | Height of Pi 5 tray top surface above head floor (`Z = 0`) |
+| **Poly Calisto 3200 (`P3200`)** | `98.4 mm` red base bottom, `4.5 mm` tall flaring to `106.0 mm` silver-band start; silver `106 -> 108 mm` over 3 mm; upper `108.6 x 31.1 mm`; `15.0 x 7.3 mm` USB-A plug | Deep tapered seat `7.5 mm` total (full red base `4.5 mm` + `3 mm` silver band), socket `99.2 -> 106.8 -> 108.8 mm` (`0.4 mm` radial clearance/tape gap), full `7.5 mm` side-wall tape area, conical stop rim `98.4 -> 81.4 mm` to split, outer socket wall `2.2 mm`; `18.5 x 10.5 mm` roof drop-port at `(+53.5, -41.5)` outside `113.2 mm` rim |
+| **Pi 5 + NVMe + Armor + GPIO Stack** | **Measured case `88.2 x 57.6 x 30 mm`**; **`60.1 mm` calipered total stack** incl. GPIO expander/breakout plug | **Flat horizontal, rear-mounted** (`x = -44.1..+44.1`, `y = -61.6..-4.0`, `z = 10..40 mm`); rear cradle wall `y = -64.5` (fused into shell inner wall); four screwless corner L-pockets with **`0.4 mm`/side clearance** (`z = 10..26`; rear `14 x 14 mm` shelves + front pedestals at `x = +/-36.5, y = -14.3` support the bottom; front walls carried by sloped wedges from thickened side floor shelves); single wide-open rear bay `46 x 20 mm` (`x = -40.5..+5.5`, `z = 14..34`, no separators); expander `62 x 38 x 30.1 mm` (`x = -39..+23`, `y = -12.0..+26.0`, `z = 40..70.1 mm`, `8 mm` front-edge overlap, clear of fan; no separate floor support post), `21.9 mm` lid headroom above stack |
+| **3.5" SPI Display (`MHS-3.5inch`)** | `85.5 x 55.6 x 7.0 mm` PCB, `75 x 50 mm` active window | Lower `8.5 deg` tilted visor (`disp_center_z = 35.0 mm`, window `z = 10.3..59.7 mm`, `10.3 mm` solid chin below screen); floor-grounded side rails; `2.25 mm` clearance/side through `90 mm` forehead opening for top extraction |
+| **Camera Module 3 (IMX708)** | `25.4 x 25.4 mm` PCB, `11 x 11 mm` square lens/VCM housing, ribbon connector at bottom PCB edge | Front plate `cam_z = 78.0 mm`, vertical `0 deg` (`--rotation 180`), `7.4 mm` forward of Calisto rim; housing `27.6 x 27.6 mm` through `90 x 28 mm` opening; `25.8 mm` square pocket, **no PCB mounting holes**, `11.4 x 11.4 mm` square optical opening (0.2 mm/side clearance) shifted `-2.47 mm` below pocket center (away from top wall), pocket open at rear and bottom side for CSI ribbon exit |
+| **`8 Push Buttons V1.1` PCB** | `33.8 x 31.4 x 1.6 mm` PCB (`22.5 mm` inner / `28.0 mm` outer corner holes -> `25.25 mm` pitch) | **External `PRINT_BTN_POD`**: `48 x 40 x 4 mm` bezel + locating tray; `28.6 x 16.4 mm` switch window at `+2.4 mm` Z offset; open bottom for right-angle header/Duponts; 2x M3 through-bolts (`local y = +/-20.5`) + nuts; `24 x 10 mm` cheek wire slot below pod (`local z = -26`); corrected `4.09 deg` cheek tilt |
 
 ---
 
-## 7. Pre-Print Verification Checklist (Do Before Slicing)
+## 5. Architecture & Serviceability
 
-### Hardware Caliper Checks
-- [ ] **`8 Push Buttons V1.1` PCB:** Confirm outer size (`37 x 32 mm`), switch array window (`32 x 18.5 mm`), button cap protrusion height (~5.5 mm above PCB so caps sit ~2 mm proud of the outer cheek), and exact corner M3 hole spacing (`btn_hole_dx`, `btn_hole_dy` - currently estimated `30 x 25 mm` from the 2.54 mm header scale).
-- [ ] **Poly Calisto 3200 (once delivered):** Spot-check outer diameter (`108.6 mm` datasheet) and molded USB-A plug dimensions (`22 x 13 mm` drop-slot) + underside cord exit bend clearance before printing `PRINT_CUP`.
-- [ ] **GPIO Expander + Motor Driver HAT stack height:** Verify your exact 90-degree GPIO expander + Waveshare Motor Driver HAT clears the ~52 mm vertical plenum above the horizontal Pi 5 (`rpi_deck_z + rpi_thick = 51 mm` to cup underside `z = 106.6 mm`).
-- [ ] **Pi 5 Armor Case + NVMe Base dimensions:** Confirm `89 x 58 x 30 mm` envelope fits inside the `PRINT_PI_TRAY` corner clips (and check USB-C right-angle plug alignment with the rear I/O slot at `x = -14, z = 35 mm`).
-- [ ] **Display ribbon & Camera CSI length:** Confirm your existing 26-pin display ribbon and CSI camera ribbon comfortably reach the front-facing Pi 5 GPIO/CSI edges in the horizontal orientation.
+### 4-Part Support-Free Assembly
+1. **`PRINT_BASE` (Upright on `Z = 0`, `110.09 cm3`):**
+   - Two-zone front profile: `6 mm` vertical chin lip -> `8.5 deg` upward-tilted lower visor (`z = 6..64 mm`) -> `0 deg` vertical forehead (`z = 64..92 mm`) left completely open at the top (zero `75 mm` horizontal bridge).
+   - Floor-grounded tilted display side rails (`z = 1.6..64 mm`) only; the forehead above `z = 64` is a clean **`90 x 28 mm`** opening with zero rails/shoulders in the display extraction path.
+   - Front camera-plate mounting bosses behind the wall at `x = +/-49, z = 78 mm` with **45-degree printable gussets** (support-free upright); plate `0.1 mm` clearance; M2.5 clearance through wall and blind self-tap pilots in bosses.
+   - **Rear-mounted screwless Pi + case drop-in cradle:** four corner L-walls (`4.0 mm` thick outward, `z = 10..26 mm`; `0.4 mm` clearance; open top) with rear `14 x 14 mm` solid shelf blocks (`z = 0..10 mm`, outer wall `y = -64.5`; rear wall `2.5 mm` fused into shell) under the case rear corners; front corner walls carried by printable sloped support wedges rising from the thickened side floor shelves to `z = 10`; two `14 x 7.4 mm` front pedestals behind the neck slot (`x = +/-36.5, y = -14.3 mm`, top `z = 10 mm`) support the case bottom. Pocket inner faces remain `x = +/-44.5`, `y = -62.0..-3.6` for the `88.2 x 57.6 mm` case.
+   - Thick connected floor: `10 mm` perimeter flange + `15 mm` front rail strip + one large central opening; `8 mm` wide ribs/tabs thickened to `2.8 mm` height (`floor_h`) and solid side floor shelves (`x = +/-50.5` outward) tie rear shelf pads, front pedestals and front support wedges directly into the side ring; neck pads connect by short tabs. All rails/ribs are connected into the single base body; no separate HAT post/pad remains. Floor cutout removes `16.50 cm3` (`126.59 -> 110.09 cm3`).
+   - Cheek cutouts for external button pod: `2x M3` through-bolt holes (`local y = +/-20.5, z = 0`) and a `24 x 10 mm` wire-pass slot below the pod (`local z = -26`); no internal button pocket/window/blister remains.
+   - Rear wall: **one continuous `46 x 20 mm` wide-open bay** (`x = -40.5..+5.5`, `z = 14..34`) for USB-C power + 2x micro-HDMI with no separators, lower rear battery teardrop at `x = +58, z = 14 mm` clear of the Pi, and 5 aligned 45-degree chamfered exhaust slots (`z = 38..66`, 4 mm bridge above the port bay).
+2. **`PRINT_CAM_PLATE` (Flat Face-Down on `Z = 0`, `8.49 cm3`):**
+   - `104 x 27.8 x 2.0 mm` exterior forehead plate with `7 mm` overlap per side over the `90 x 28 mm` opening; `2x M2.5` clearance holes at `x = +/-49, z = 78 mm` (plate-to-base mounting only).
+   - Rear housing `27.6 x 27.6 x 8.8 mm` passes through the opening; `25.8 mm` square camera pocket with the same `6.2 mm` front-stop depth; **`11.4 x 11.4 mm` square optical opening**, **no PCB mounting holes**, and the pocket is open at the rear plus **open along the bottom side** for the CSI connector/ribbon.
+   - Prints with zero overhang (plate on bed, housing grows `+Z`); no lid keeper needed because the plate is screwed to `PRINT_BASE`.
+3. **`PRINT_BTN_POD` (Flat Face-Down on `Z = 0`, `2.74 cm3`):**
+   - `48 x 40 mm` bezel, `2.4 mm` front plate, `1.6 mm` rear locating tray (`34.3 x 31.8 mm` pocket) for the `33.8 x 31.4 mm` button PCB; `28.6 x 16.4 mm` switch window at `+2.4 mm` Z offset; open bottom below the window for the right-angle header and Dupont plugs/wires.
+   - `2x M3` through-bolt clearance holes at local `y = +/-20.5, z = 0`; mounts externally over the cheek with nuts inside. The PCB loads from the open back of the pod before mounting; switches face outward through the window; Dupont leads exit the open bottom and pass into the cheek wire slot.
+   - Prints with zero overhang (outer bezel face on bed, tray walls grow `+Z`).
+4. **`PRINT_LID` (Auto-Flipped Upside-Down on `Z = 0`, `54.70 cm3`):**
+   - Integrated Calisto 3200 deep tape seat: `7.5 mm` depth, socket `99.2 -> 106.8 -> 108.8 mm` (red base flare + 3 mm silver band, `0.4 mm` radial clearance), full `7.5 mm` side wall for double-sided tape, lower stop rim `98.4 mm` narrowing to `81.4 mm` at split, outer wall `2.2 mm`; all slopes <=45 deg for support-free inverted printing. Plus `(+53.5, -41.5)` `18.5 x 10.5 mm` USB-A roof drop-port, `+X` roof shoulder vents, 4x `6.5 x 2.2 mm` corner magnet posts, `3.2 mm` perimeter shear interlock lip with `108 mm` front relief, and exterior forehead brow.
 
-### Software Check (Completed 2026-12-31)
-- [x] Verified live on Pi 5 with Poly Calisto 3200 (`047f:014c`, `P3200`): native `16000 Hz` mono capture / `48000 Hz` stereo playback, ALSA `PCM` (`0..20`) playback + `Headset` capture switch, HID `Consumer Control` `+`/`-` bridged to ALSA `PCM`, symbolic `CARD=P3200` `/etc/asound.conf`, and `usb_max_current_enable=1` + `wifi.powersave = 2`.
+### Fast Service Sequence (Lid Off, Minimal Tools)
+1. Lift the magnetic `PRINT_LID` off (unplug the Calisto USB-A connector from the Pi first; the captive cable passes through the lid roof drop-port, thread the connector through the slot if full lid separation is needed). No cable is electrically attached to the lid itself.
+2. Remove the `2x M2.5` front screws at `x = +/-49, z = 78 mm`; pull `PRINT_CAM_PLATE` straight forward (`+Y`) out of the `90 x 28 mm` opening (keep the CSI service loop connected if desired, or unplug at the Pi).
+3. Slide the 3.5" SPI Display up along its **8.5-degree tilted side-rail axis** (top moves slightly rearward as it rises) and out through the now-open `90 mm` forehead opening. A pure vertical `+Z` pull binds on the tilted rails and is not the service path.
+4. Lift the flat Pi 5 + NVMe + Armor stack straight up out of the four screwless corner pockets (open top; front rests on the two pedestals, rear on the corner shelves; unplug GPIO/expander/ribbons as needed). All four neck M3 bolts are accessible with the Pi installed or removed.
+5. For buttons: remove the `2x M3` pod bolts from the `-X` cheek, lift the external `PRINT_BTN_POD` away, and service the PCB/header from the open back.
+
+The Calisto 3200 seats `7.5 mm` deep (full `4.5 mm` red base + `3 mm` silver band) with a `0.4 mm` radial gap over a `7.5 mm` side wall sized for double-sided tape; apply tape strips on the socket side wall to lock it in place. The remaining silver band stays above the roof.
 
 ---
 
-## 8. Support-Free Printing & STL Export
+## 6. Pre-Print Verification Checklist
 
-All 4 parts were verified with OpenSCAD CGAL STL export (`Simple: yes`, zero manifold warnings):
+1. **Print the fast fit parts first (`TEST_CALISTO` ~14.8 g, `TEST_CAM` ~4.6 g; `PRINT_CAM_PLATE` ~10.5 g, `PRINT_BTN_POD` ~3.4 g; ~`33.3 g` total):**
+   - `TEST_CALISTO` (`11.96 cm3`, ~14.8 g): verify the Calisto 3200 drops `7.5 mm` deep — full `4.5 mm` red base plus `3 mm` of the silver band — with a `0.4 mm` radial gap around the `7.5 mm` side wall for tape, and confirm the remaining silver band clears the roof. (The socket ring prints upside-down like the lid.)
+   - `TEST_CAM` (`3.70 cm3`, ~4.6 g) + `PRINT_CAM_PLATE` (`8.49 cm3`, ~10.5 g): place the camera plate against the coupon's front wall, check the `90 x 28 mm` opening clears the `27.6 mm` camera housing and an `85.5 mm` display PCB, and drive `2x M2.5 x 8-10 mm` screws from the front into the two bosses. Verify screw alignment, thread feel, plate `7 mm` side overlap, and that the `11.4 x 11.4 mm` square opening + `25.8 mm` pocket fit the real Camera Module 3 with the CSI ribbon exiting the open bottom side. No PCB mounting screws/pilots are used. If your filament makes the self-tap too tight, lightly chase the `2.0 mm` pilot; if too loose, use a slightly larger screw or thread-forming screw.
+   - `PRINT_BTN_POD` (`2.74 cm3`, ~3.4 g): load the `8 Push Buttons V1.1` PCB into the tray from the open back; verify switches clear the `28.6 x 16.4 mm` window, the right-angle header/Duponts clear the open bottom, and the `33.8 x 31.4 mm` board fits the `34.3 x 31.8 mm` pocket. Test the pod against the cheek: 2x M3 bolts align with the cheek holes and the wire slot sits below the pod.
+2. **Physical cable / Pi dry-fit before final base print:**
+   - Confirm the measured `88.2 x 57.6 mm` Pi case drops into the `89.0 x 58.4 mm` pocket (`0.4 mm`/side clearance), rests flat on the two rear corner shelves + two front pedestals (`z = 10 mm`), and cannot slide/rotate; the `88.2 x 57.6` update replaces the earlier `89 x 58` envelope.
+   - Place the Pi 5 flat (NVMe down, Active Cooler/fan up, GPIO at `+Y` front, USB-C + 2x micro-HDMI at `-Y` rear, USB-A/Ethernet at `+X`, PCIe/microSD at `-X`). Confirm all three real rear connectors align inside the `46 x 20 mm` rear bay (`z = 14..34 mm`); if your port plane differs, adjust `rear_window` height/center before final slicing.
+   - Confirm the 90-degree GPIO expander/HAT/breakout stack clears the fan (it sits forward, `y = -12.0..+26.0`; only the rear `8 mm` strip overlaps the Pi front footprint); there is no separate floor support post, so it relies on the Pi/GPIO stack.
+   - Verify the orange CSI ribbon reaches the forehead camera (`z = 78 mm`) from the Pi CSI connector with a small service loop, the 26-pin rainbow display ribbon reaches the lower tilted display (`z = 35 mm`) from the forward GPIO/expander, the Calisto USB-A cable reaches the `+X` USB-A bay through the lid roof drop-port `(+53.5, -41.5)`, and motor/battery wires pass through the `100 x 20 mm` neck slot (or the `x = +58` lower rear teardrop).
+3. **Display top-extraction dry-fit:** with the lid and camera plate removed, confirm the actual display PCB (`85.5 mm` wide) clears the `90 mm` opening (`2.25 mm`/side) and slides along the 8.5-degree rails without catching. If your display bezel or connector is wider than calipered, widen `cam_bay_w`/`cam_plate_w` or trim the bezel before final print.
+4. **Camera plate / CSI check:** verify Camera Module 3 seats in the `25.8 mm` pocket, the `11 x 11 mm` square lens/VCM housing clears the `11.4 x 11.4 mm` square opening shifted `-2.47 mm` below pocket center (away from top wall), no PCB mounting holes/screws are needed, and the bottom-edge CSI connector/ribbon exits through the open bottom side without sharp bends.
+5. **Button pod / cable check:** verify the pod bezel sits flush on the cheek with no shell interference, both M3 bolts pass through the pod and cheek, the `24 x 10 mm` wire slot below the pod passes all Dupont leads comfortably, and all 8 switches are clickable through the window.
+6. **Speaker / cable check:** apply thin double-sided tape to the `7.5 mm` socket side wall, press the Calisto into the `7.5 mm` seat (red base + 3 mm silver band), and confirm it sits level and does not rock under cable tension or sudden reversals; keep the USB-A drop-port clear and leave a small service loop at the Pi side.
+7. **Recommended FDM slicer baseline (0.4 mm nozzle, PLA/PETG; PETG recommended near Pi exhaust):**
+   - `0.20 mm` layer height, `4` wall loops (prints the `1.6 mm` shell as solid continuous perimeters with zero gap-fill chatter), `15-20%` gyroid infill, **supports OFF**.
+   - `PRINT_BASE` upright on `Z = 0` (floor ring/ribs first, 45-degree boss gussets and Pi front-corner support wedges self-support); `PRINT_LID` auto-flipped upside-down; `PRINT_CAM_PLATE` and `PRINT_BTN_POD` flat on `Z = 0` with the exterior face on the bed.
 
-| Part (`render_mode`) | Bed Orientation | Supports | CGAL Verification |
-|---|---|---|---|
-| `PRINT_BASE` | Upright on `Z = 0` | None | `Simple: yes, Volumes: 2` |
-| `PRINT_PI_TRAY` | Flat upright on `Z = 0` | None | `Simple: yes, Volumes: 2` |
-| `PRINT_LID` | Auto-flipped upside-down on `Z = 0` | None | `Simple: yes, Volumes: 2` |
-| `PRINT_CUP` | Upright on `Z = 0` (bottom-flush ears) | None | `Simple: yes, Volumes: 2` |
+---
 
-Export commands (run once caliper checks are complete):
+## 7. OpenSCAD Export Commands
+
 ```bash
-openscad -D 'render_mode="PRINT_BASE"'    -o cad/stl/head-v2-base.stl    cad/scad/robot-head-v2.scad
-openscad -D 'render_mode="PRINT_PI_TRAY"' -o cad/stl/head-v2-pi-tray.stl cad/scad/robot-head-v2.scad
-openscad -D 'render_mode="PRINT_LID"'     -o cad/stl/head-v2-lid.stl     cad/scad/robot-head-v2.scad
-openscad -D 'render_mode="PRINT_CUP"'     -o cad/stl/head-v2-cup.stl     cad/scad/robot-head-v2.scad
+# 1. Fast fit coupons (pre-exported in cad/stl/)
+openscad -D 'render_mode="TEST_CALISTO"'  -o cad/stl/head-v2-test-calisto.stl cad/scad/robot-head-v2.scad
+openscad -D 'render_mode="TEST_CAM"'      -o cad/stl/head-v2-test-cam.stl     cad/scad/robot-head-v2.scad
+
+# 2. Small fit-test final parts (pre-exported)
+openscad -D 'render_mode="PRINT_CAM_PLATE"' -o cad/stl/head-v2-cam-plate.stl cad/scad/robot-head-v2.scad
+openscad -D 'render_mode="PRINT_BTN_POD"'   -o cad/stl/head-v2-btn-pod.stl   cad/scad/robot-head-v2.scad
+
+# 3. Final Head V2.3 base/lid (pre-exported in cad/stl/)
+openscad -D 'render_mode="PRINT_BASE"'    -o cad/stl/head-v2-base.stl        cad/scad/robot-head-v2.scad
+openscad -D 'render_mode="PRINT_LID"'     -o cad/stl/head-v2-lid.stl         cad/scad/robot-head-v2.scad
 ```
