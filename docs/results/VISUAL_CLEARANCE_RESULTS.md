@@ -146,6 +146,8 @@ scenes:
 | Repo `shatrox-internals-overview.jpg` | `0.0` | `0.902` | `false` | moderate clearance |
 | Repo `shatrox-face-vision.jpg` | `-0.163` | `0.638` | `false` | left-biased scene |
 
+*Note: the repo-image rows above were measured against the pre-Head-V2.3 gallery files; `shatrox-robot-hero.jpg`, `shatrox-face-idle.jpg`, and `shatrox-internals-overview.jpg` were later refreshed with Head V2.3 hardware photos, so those exact values are historical.*
+
 - Warm model inference (`infer_columns` only, 5 samples on live frame):
   **`87.1-92.0 ms`** on 3 ORT threads while `llama-server` was loaded.
 - Degenerate/dark/non-finite hint math and 4-frame full-block confirmation are

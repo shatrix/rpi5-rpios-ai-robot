@@ -899,15 +899,64 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 ## Hardware Gallery
 
 <p align="center">
-  <img src="images/hardware/shatrox-robot-hero.jpg" alt="Shatrox AI Robot" width="460">
+  <img src="images/hardware/shatrox-robot-hero.jpg" alt="Shatrox Head V2.3 AI Robot with Poly Calisto 3200 speakerphone" width="460">
 </p>
+
+### Head V2.3 Hardware
+
+<table>
+<tr>
+<td width="50%">
+
+![Front 3/4](images/hardware/shatrox-front-34.jpg)
+*Head V2.3 front 3/4: Camera Module 3 plate, display, vented visor, and front ultrasonic sensors*
+
+</td>
+<td width="50%">
+
+![External button pod](images/hardware/shatrox-side-button-pod.jpg)
+*External screw-on 8-key button pod and side venting*
+
+</td>
+</tr>
+<tr>
+<td width="50%">
+
+![Rear power connections](images/hardware/shatrox-rear-battery-powerbank.jpg)
+*Rear: exhaust vents, wide USB-C/micro-HDMI bay, motor battery, and power bank*
+
+</td>
+<td width="50%">
+
+![Raspberry Pi and HAT stack](images/hardware/shatrox-internals-pi-hat.jpg)
+*Flat Pi 5 Active Cooler, 90-degree GPIO expander, and Waveshare Motor HAT stack*
+
+</td>
+</tr>
+<tr>
+<td width="50%">
+
+![Internal layout](images/hardware/shatrox-internals-overview.jpg)
+*Head V2.3 open-top layout: display, Camera Module 3, Pi/HAT stack, and wiring*
+
+</td>
+<td width="50%">
+
+![Camera and display cabling](images/hardware/shatrox-internals-camera-ribbon.jpg)
+*Top view of the display ribbon, camera/GPIO wiring, and Motor HAT*
+
+</td>
+</tr>
+</table>
+
+### Tactile Amber Face States
 
 <table>
 <tr>
 <td width="50%">
 
 ![Idle robot face](images/hardware/shatrox-face-idle.jpg)
-*Tactile Amber face in idle expression*
+*Head V2.3 idle face with Camera Module 3 above the display*
 
 </td>
 <td width="50%">
@@ -943,30 +992,6 @@ See [VERIFICATION_GUIDE.md](VERIFICATION_GUIDE.md) for hands-on voice, button, L
 ![Obstacle reflex](images/hardware/shatrox-face-obstacle.jpg)
 *Ultrasonic obstacle alert and face reflex*
 
-</td>
-</tr>
-<tr>
-<td width="50%">
-
-![Internal layout](images/hardware/shatrox-internals-overview.jpg)
-*Internal layout: display ribbon, Motor HAT, and wiring*
-
-</td>
-<td width="50%">
-
-![Raspberry Pi and HAT stack](images/hardware/shatrox-internals-pi-hat.jpg)
-*Raspberry Pi 5 Active Cooler and Motor HAT stack*
-
-</td>
-</tr>
-<tr>
-<td width="50%">
-
-![Rear power connections](images/hardware/shatrox-rear-battery-powerbank.jpg)
-*Rear power bay: motor battery and power bank connected*
-
-</td>
-<td width="50%">
 </td>
 </tr>
 </table>
